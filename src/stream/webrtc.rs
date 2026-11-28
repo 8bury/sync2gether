@@ -23,7 +23,11 @@ use sync2gether_core::{
 use tokio::{net::UdpSocket, sync::mpsc, task::JoinHandle};
 
 const OPEN_TIMEOUT: Duration = Duration::from_secs(20);
-const HIGH_WATER: usize = 1024 * 1024;
+const MIN_WINDOW: usize = 256 * 1024;
+const MAX_WINDOW: usize = 8 * 1024 * 1024;
+const WINDOW_SECONDS: f64 = 0.75;
+const WINDOW_SAMPLE: Duration = Duration::from_millis(100);
+const RATE_DECAY: f64 = 0.97;
 const TELEMETRY: Duration = Duration::from_millis(500);
 const MAX_QUEUE: usize = 64;
 
@@ -95,7 +99,9 @@ pub async fn prepare(
     let remux = remux.map(Arc::new);
     let subtitles = Arc::new(subtitles);
     let mut host = WebHost {
-        rtc: Rtc::builder().build(Instant::now()),
+        rtc: Rtc::builder()
+            .set_sctp_max_buffered_amount(MAX_WINDOW)
+            .build(Instant::now()),
         sockets: HashMap::new(),
         path,
         index,
@@ -226,7 +232,9 @@ impl WebHost {
         let started = Instant::now();
         let mut channel: Option<ChannelId> = None;
         let mut queue: VecDeque<Item> = VecDeque::new();
+        let mut window = SendWindow::new(Instant::now());
         let mut current: Option<Outgoing> = None;
+        let mut prepared: Option<Outgoing> = None;
         let mut reading: Option<JoinHandle<(Item, io::Result<Vec<u8>>)>> = None;
         let mut happenings = Vec::new();
         let mut report = tokio::time::interval(TELEMETRY);
@@ -240,6 +248,7 @@ impl WebHost {
                         Ok(Request::Cancel) => {
                             queue.clear();
                             current = None;
+                            prepared = None;
                             if let Some(task) = reading.take() {
                                 task.abort();
                             }
@@ -277,38 +286,46 @@ impl WebHost {
                 );
             }
             if let Some(open) = channel {
-                deadline = self.send_pending(open, &mut current, &mut happenings)?;
-                if current.is_none() && reading.is_none() {
-                    match queue.pop_front() {
+                deadline = self.send_pending(open, &mut current, &mut window, &mut happenings)?;
+                if current.is_none()
+                    && let Some(next) = prepared.take()
+                {
+                    current = Some(next);
+                    continue;
+                }
+                if prepared.is_none() && reading.is_none() {
+                    let immediate = match queue.pop_front() {
                         Some(Item::HashTable) => {
                             let table = self.index.serialize_hashes();
-                            current = Some(Outgoing {
-                                pieces: datachannel::fragments(Item::HashTable, &table).collect(),
-                            });
+                            Some(datachannel::fragments(Item::HashTable, &table).collect())
                         }
-                        Some(Item::MseIndex) => {
-                            let pieces = match &self.remux {
-                                Some(session) => {
-                                    let data = session.probe().encoded_index();
-                                    datachannel::fragments(Item::MseIndex, &data).collect()
-                                }
-                                None => VecDeque::from([datachannel::failure(Item::MseIndex)]),
-                            };
-                            current = Some(Outgoing { pieces });
-                        }
+                        Some(Item::MseIndex) => Some(match &self.remux {
+                            Some(session) => {
+                                let data = session.probe().encoded_index();
+                                datachannel::fragments(Item::MseIndex, &data).collect()
+                            }
+                            None => VecDeque::from([datachannel::failure(Item::MseIndex)]),
+                        }),
                         Some(Item::Chunk(index)) => {
                             reading = Some(self.read_chunk(&file, index));
+                            None
                         }
                         Some(Item::MseInit(track)) => {
                             reading = Some(self.remux_init(track));
+                            None
                         }
                         Some(Item::MseSegment { track, segment }) => {
                             reading = Some(self.remux_segment(track, segment));
+                            None
                         }
-                        None => {}
-                    }
-                    if current.is_some() {
-                        continue;
+                        None => None,
+                    };
+                    if let Some(pieces) = immediate {
+                        let fresh = current.is_none();
+                        queue_outgoing(&mut current, &mut prepared, Outgoing { pieces });
+                        if fresh {
+                            continue;
+                        }
                     }
                 }
             }
@@ -347,7 +364,7 @@ impl WebHost {
                         Ok((item, Err(_))) => VecDeque::from([datachannel::failure(item)]),
                         Err(_) => VecDeque::new(),
                     };
-                    current = Some(Outgoing { pieces });
+                    queue_outgoing(&mut current, &mut prepared, Outgoing { pieces });
                 }
                 _ = report.tick() => {
                     let phase = if channel.is_some() { StreamPhase::Streaming } else { StreamPhase::Connecting };
@@ -415,8 +432,12 @@ impl WebHost {
         &mut self,
         open: ChannelId,
         current: &mut Option<Outgoing>,
+        window: &mut SendWindow,
         happenings: &mut Vec<Happening>,
     ) -> Result<Instant, String> {
+        if let Some(mut handle) = self.rtc.channel(open) {
+            window.sample(handle.buffered_amount(), Instant::now());
+        }
         while let Some(outgoing) = current.as_mut() {
             let Some(piece) = outgoing.pieces.front() else {
                 *current = None;
@@ -425,7 +446,7 @@ impl WebHost {
             let Some(mut handle) = self.rtc.channel(open) else {
                 break;
             };
-            if handle.buffered_amount() >= HIGH_WATER {
+            if handle.buffered_amount() >= window.limit() {
                 break;
             }
             let accepted = handle
@@ -435,9 +456,63 @@ impl WebHost {
             if !accepted {
                 break;
             }
-            outgoing.pieces.pop_front();
+            if let Some(piece) = outgoing.pieces.pop_front() {
+                window.wrote(piece.len());
+            }
         }
         self.drain(happenings)
+    }
+}
+
+struct SendWindow {
+    written: u64,
+    acked: u64,
+    at: Instant,
+    rate: f64,
+}
+
+impl SendWindow {
+    fn new(now: Instant) -> Self {
+        Self {
+            written: 0,
+            acked: 0,
+            at: now,
+            rate: 0.0,
+        }
+    }
+
+    fn wrote(&mut self, bytes: usize) {
+        self.written += bytes as u64;
+    }
+
+    fn sample(&mut self, buffered: usize, now: Instant) {
+        let elapsed = now.duration_since(self.at);
+        if elapsed < WINDOW_SAMPLE {
+            return;
+        }
+        let acked = self.written.saturating_sub(buffered as u64);
+        let rate = acked.saturating_sub(self.acked) as f64 / elapsed.as_secs_f64();
+        self.rate = rate.max(self.rate * RATE_DECAY);
+        self.acked = acked;
+        self.at = now;
+    }
+
+    fn limit(&self) -> usize {
+        ((self.rate * WINDOW_SECONDS) as usize)
+            .saturating_add(MIN_WINDOW)
+            .min(MAX_WINDOW)
+    }
+}
+
+fn queue_outgoing(
+    current: &mut Option<Outgoing>,
+    prepared: &mut Option<Outgoing>,
+    outgoing: Outgoing,
+) {
+    if current.is_none() {
+        *current = Some(outgoing);
+    } else {
+        *prepared = Some(outgoing);
     }
 }
 
@@ -500,5 +575,49 @@ impl Telemetry {
             chunks_total: self.chunks_total,
             ..Default::default()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_send_window_follows_the_measured_rate() {
+        let start = Instant::now();
+        let mut window = SendWindow::new(start);
+        assert_eq!(window.limit(), MIN_WINDOW);
+
+        window.wrote(4 * 1024 * 1024);
+        window.sample(
+            4 * 1024 * 1024 - 1_000_000,
+            start + Duration::from_millis(50),
+        );
+        assert_eq!(
+            window.limit(),
+            MIN_WINDOW,
+            "amostras curtas demais são ignoradas"
+        );
+        window.sample(
+            4 * 1024 * 1024 - 1_000_000,
+            start + Duration::from_millis(500),
+        );
+        let expected = (2_000_000.0 * WINDOW_SECONDS) as usize + MIN_WINDOW;
+        assert_eq!(window.limit(), expected);
+
+        let mut at = start + Duration::from_millis(500);
+        for _ in 0..10 {
+            at += Duration::from_millis(200);
+            window.sample(4 * 1024 * 1024 - 1_000_000, at);
+        }
+        assert!(
+            window.limit() < expected,
+            "a janela encolhe quando nada é confirmado"
+        );
+        assert!(window.limit() > MIN_WINDOW, "mas encolhe devagar");
+
+        window.wrote(1 << 30);
+        window.sample(0, at + Duration::from_secs(1));
+        assert_eq!(window.limit(), MAX_WINDOW);
     }
 }

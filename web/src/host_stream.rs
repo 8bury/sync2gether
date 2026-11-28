@@ -6,6 +6,7 @@ use sync2gether_core::{
 };
 
 const MAX_QUEUE: usize = 64;
+const PREPARED_AHEAD: usize = 1;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -32,7 +33,7 @@ pub struct StreamServer {
     hash_table: Vec<u8>,
     remux_enabled: bool,
     queue: VecDeque<Item>,
-    outgoing: VecDeque<Vec<u8>>,
+    outgoing: VecDeque<VecDeque<Vec<u8>>>,
     in_flight: Option<Item>,
     unique_chunks: HashSet<u32>,
     sent_bytes: u64,
@@ -84,7 +85,7 @@ impl StreamServer {
     }
 
     pub fn next_action(&mut self) -> Option<ServerAction> {
-        if !self.outgoing.is_empty() || self.in_flight.is_some() {
+        if self.outgoing.len() > PREPARED_AHEAD || self.in_flight.is_some() {
             return None;
         }
         let item = self.queue.pop_front()?;
@@ -95,7 +96,7 @@ impl StreamServer {
             }
             Item::Chunk(index) => {
                 if index >= self.chunk_count {
-                    self.outgoing.push_back(datachannel::failure(item));
+                    self.push_failure(item);
                     return None;
                 }
                 let offset = u64::from(index) * u64::from(self.chunk_size);
@@ -112,7 +113,7 @@ impl StreamServer {
             }
             Item::MseIndex => {
                 if !self.remux_enabled {
-                    self.outgoing.push_back(datachannel::failure(item));
+                    self.push_failure(item);
                     return None;
                 }
                 self.in_flight = Some(item);
@@ -120,7 +121,7 @@ impl StreamServer {
             }
             Item::MseInit(track) => {
                 if !self.remux_enabled {
-                    self.outgoing.push_back(datachannel::failure(item));
+                    self.push_failure(item);
                     return None;
                 }
                 self.in_flight = Some(item);
@@ -128,7 +129,7 @@ impl StreamServer {
             }
             Item::MseSegment { track, segment } => {
                 if !self.remux_enabled {
-                    self.outgoing.push_back(datachannel::failure(item));
+                    self.push_failure(item);
                     return None;
                 }
                 self.in_flight = Some(item);
@@ -152,8 +153,7 @@ impl StreamServer {
             return;
         }
         self.in_flight = None;
-        self.outgoing
-            .push_back(datachannel::failure(Item::Chunk(index)));
+        self.push_failure(Item::Chunk(index));
     }
 
     pub fn provide_mse_index(&mut self, data: &[u8]) {
@@ -170,8 +170,7 @@ impl StreamServer {
             return;
         }
         self.in_flight = None;
-        self.outgoing
-            .push_back(datachannel::failure(Item::MseIndex));
+        self.push_failure(Item::MseIndex);
     }
 
     pub fn provide_mse_init(&mut self, track: u8, data: &[u8]) {
@@ -188,8 +187,7 @@ impl StreamServer {
             return;
         }
         self.in_flight = None;
-        self.outgoing
-            .push_back(datachannel::failure(Item::MseInit(track)));
+        self.push_failure(Item::MseInit(track));
     }
 
     pub fn provide_mse_segment(&mut self, track: u8, segment: u32, data: &[u8]) {
@@ -209,11 +207,16 @@ impl StreamServer {
             return;
         }
         self.in_flight = None;
-        self.outgoing.push_back(datachannel::failure(item));
+        self.push_failure(item);
     }
 
     pub fn take_fragment(&mut self) -> Option<Vec<u8>> {
-        self.outgoing.pop_front()
+        let front = self.outgoing.front_mut()?;
+        let fragment = front.pop_front();
+        if front.is_empty() {
+            self.outgoing.pop_front();
+        }
+        fragment
     }
 
     pub fn has_outgoing(&self) -> bool {
@@ -233,8 +236,12 @@ impl StreamServer {
     }
 
     fn push_fragments(&mut self, item: Item, payload: &[u8]) {
-        for piece in datachannel::fragments(item, payload) {
-            self.outgoing.push_back(piece);
-        }
+        self.outgoing
+            .push_back(datachannel::fragments(item, payload).collect());
+    }
+
+    fn push_failure(&mut self, item: Item) {
+        self.outgoing
+            .push_back(VecDeque::from([datachannel::failure(item)]));
     }
 }

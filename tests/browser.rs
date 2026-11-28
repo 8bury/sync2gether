@@ -812,7 +812,38 @@ async fn streaming_mkv(mut browser: Browser) {
             "document.getElementById('video').paused",
         )
         .await;
+
+    host_until(
+        &host,
+        &mut view,
+        "filme inteiro baixado pelo navegador",
+        |v| v.peer_stream.as_ref().is_some_and(|s| s.complete),
+    )
+    .await;
+    browser
+        .until(
+            "aviso de filme inteiro baixado",
+            "document.getElementById('stream-hud').textContent.includes('filme inteiro baixado')",
+        )
+        .await;
+    browser
+        .until(
+            "segmentos guardados no disco do navegador",
+            &format!("(async () => {{ const [dirs, files] = await {STREAM_CACHE}; return dirs === 1 && files >= 4; }})()"),
+        )
+        .await;
+    browser
+        .eval("document.getElementById('leave').click(); true")
+        .await;
+    browser
+        .until(
+            "cache do streaming apagado ao sair da sala",
+            &format!("(async () => {{ const [dirs, files] = await {STREAM_CACHE}; return dirs === 0 && files === 0; }})()"),
+        )
+        .await;
 }
+
+const STREAM_CACHE: &str = "(async () => { let dirs = 0; let files = 0; try { const root = await navigator.storage.getDirectory(); const base = await root.getDirectoryHandle('sync2gether-stream'); for await (const [, dir] of base.entries()) { if (dir.kind !== 'directory') continue; dirs++; for await (const _ of dir.entries()) files++; } } catch {} return [dirs, files]; })()";
 
 async fn streaming_mkv_subtitles(mut browser: Browser) {
     let Setup {

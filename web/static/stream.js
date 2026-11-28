@@ -1,11 +1,13 @@
 import { WebStreamClient } from "./pkg/sync2gether_web.js";
 import { MseController } from "./mse.js";
+import { SegmentStore } from "./segment-store.js";
 
 const LABEL = "sync2gether-stream";
 const ICE_SERVERS = [{ urls: ["stun:stun.cloudflare.com:3478", "stun:stun.l.google.com:19302"] }];
 const GATHER_MS = 4000;
 const ANSWER_MS = 20000;
 const PROGRESS_MS = 500;
+const WAIT_NOTICE_SECS = 30;
 const MIME = {
   mp4: "video/mp4",
   m4v: "video/mp4",
@@ -27,6 +29,11 @@ function budget() {
   const mobile = /Mobi|Android|iPhone|iPad/.test(navigator.userAgent);
   const small = typeof navigator.deviceMemory === "number" && navigator.deviceMemory <= 4;
   return (mobile || small ? 128 : 256) * 1024 * 1024;
+}
+
+function waitText(seconds) {
+  const minutes = Math.max(1, Math.ceil(seconds / 60));
+  return minutes === 1 ? "1 minuto" : `${minutes} minutos`;
 }
 
 function splitRequests(bytes) {
@@ -94,6 +101,7 @@ class Stream {
     this.error = null;
     this.client = null;
     this.mse = null;
+    this.store = null;
     this.answer = null;
     this.started = false;
     this.pending = [];
@@ -180,8 +188,15 @@ class Stream {
         this.fail("Este navegador não suporta o codec de vídeo deste arquivo. Use o app de desktop.", true);
         return;
       }
+      const store = await SegmentStore.open();
+      if (this.phase === "failed") {
+        store.close();
+        return;
+      }
+      this.store = store;
       this.mse = new MseController({
         answer,
+        store,
         video: this.player.video,
         player: this.player,
         guest: this.guest,
@@ -270,6 +285,7 @@ class Stream {
     const elapsed = Math.max(1, time - this.lastProgress);
     const received = this.mse ? this.mse.receivedBytes : this.client.received_bytes();
     this.bps = this.lastProgress ? Math.round((received - this.lastBytes) * 8000 / elapsed) : 0;
+    if (this.mse && this.lastProgress && this.phase === "streaming") this.mse.noteRate(this.bps);
     this.lastProgress = time;
     this.lastBytes = received;
     const progress = this.mse
@@ -288,9 +304,17 @@ class Stream {
       case "streaming": {
         const mbps = (this.bps / 1e6).toFixed(1);
         if (this.mse) {
-          return this.started
-            ? `Streaming adaptado (${mbps} Mbit/s)`
-            : "Preparando o fluxo de vídeo e áudio…";
+          if (!this.started) return "Preparando o fluxo de vídeo e áudio…";
+          const summary = this.mse.summary();
+          if (summary && summary.complete) return "Streaming adaptado: filme inteiro baixado.";
+          const percent = summary ? summary.percent : 0;
+          const text = `Streaming adaptado (${mbps} Mbit/s, ${percent}% baixado)`;
+          const wait = summary ? summary.waitSeconds : null;
+          if (wait === Infinity) return `${text}. A conexão está mais lenta que o filme e pode travar.`;
+          if (wait !== null && wait >= WAIT_NOTICE_SECS) {
+            return `${text}. A conexão está mais lenta que o filme: pausar por ${waitText(wait)} evita travar.`;
+          }
+          return text;
         }
         return this.started ? `Streaming direto do anfitrião (${mbps} Mbit/s).` : "Recebendo a lista de blocos…";
       }
@@ -303,6 +327,8 @@ class Stream {
     clearTimeout(this.timer);
     this.mse?.close();
     this.mse = null;
+    this.store?.close();
+    this.store = null;
     this.onSubtitleTracks?.([]);
     for (const { port } of this.pending) port.postMessage({ missing: true });
     this.pending = [];

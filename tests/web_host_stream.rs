@@ -6,7 +6,7 @@ use std::{
 };
 use sync2gether_core::{
     chunks::{self, Identifier},
-    datachannel::{self, Request, decode_mse_index},
+    datachannel::{self, Item, Request, decode_mse_index},
     protocol::{Media, Message, Presence, WebStreamAnswer, WebStreamOffer},
 };
 use sync2gether_web::{
@@ -134,6 +134,71 @@ fn browser_host_handles_web_stream_offer_answer_and_stop() {
         })),
         Presence::default(),
     );
+}
+
+#[test]
+fn stream_server_prepares_the_next_segment_while_the_previous_one_is_still_leaving() {
+    let mut server = StreamServer::new(1 << 20, CHUNK, Vec::new(), true);
+    for segment in 0..3 {
+        server
+            .on_request(&Request::MseSegment { track: 0, segment }.encode())
+            .unwrap();
+    }
+    let payload = |segment: u8| vec![segment; datachannel::FRAGMENT * 2 + 7];
+    assert_eq!(
+        server.next_action(),
+        Some(ServerAction::RemuxSegment {
+            track: 0,
+            segment: 0
+        })
+    );
+    assert!(server.next_action().is_none());
+    server.provide_mse_segment(0, 0, &payload(0));
+    let first = server.take_fragment().unwrap();
+    assert_eq!(
+        datachannel::decode(&first).unwrap().item,
+        Item::MseSegment {
+            track: 0,
+            segment: 0
+        }
+    );
+    assert_eq!(
+        server.next_action(),
+        Some(ServerAction::RemuxSegment {
+            track: 0,
+            segment: 1
+        })
+    );
+    server.provide_mse_segment(0, 1, &payload(1));
+    assert!(
+        server.next_action().is_none(),
+        "no máximo um segmento pronto à frente do que está saindo"
+    );
+
+    let mut order = vec![0];
+    while let Some(fragment) = server.take_fragment() {
+        let decoded = datachannel::decode(&fragment).unwrap();
+        let Item::MseSegment { segment, .. } = decoded.item else {
+            panic!("item inesperado: {:?}", decoded.item);
+        };
+        if decoded.offset == 0 {
+            order.push(segment);
+        }
+        if segment == 1 && decoded.offset == 0 {
+            assert_eq!(
+                server.next_action(),
+                Some(ServerAction::RemuxSegment {
+                    track: 0,
+                    segment: 2
+                })
+            );
+        }
+    }
+    assert_eq!(order, vec![0, 1]);
+
+    server.on_request(&Request::Cancel.encode()).unwrap();
+    server.provide_mse_segment(0, 2, &payload(2));
+    assert!(!server.has_outgoing());
 }
 
 fn cache_dir() -> PathBuf {

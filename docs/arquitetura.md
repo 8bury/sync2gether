@@ -143,15 +143,20 @@ vídeo, GPU ou sincronização entre PCs.
   canal de dados WebRTC sem I/O para tabela de hashes, blocos e segmentos MSE),
   `remux.rs` e `remux/parse.rs` (reempacotamento incremental de MKV com
   H.264/HEVC e AAC/Opus/MP3 para fMP4 usando `matroska-demuxer` e
-  `shiguredo_mp4`) e `stream.rs` (cache de blocos verificados em memória).
-  `web/static/` tem a página em JavaScript simples (`app.js`, `host.js`,
-  `host-stream.js`, `remux-worker.js`, `ui.js`), o adaptador do `<video>` e o
-  Service Worker. Veja [Navegador](navegador.md).
+  `shiguredo_mp4`), `stream.rs` (cache de blocos verificados em memória) e
+  `download.rs` (planejador do download MSE: até três segmentos pedidos ao
+  mesmo tempo, prioridade para a posição atual, limite de espaço e estimativa
+  de espera). `web/static/` tem a página em JavaScript simples (`app.js`,
+  `host.js`, `host-stream.js`, `mse.js`, `segment-store.js` com os segmentos
+  baixados no armazenamento privado da página, `remux-worker.js`, `ui.js`), o
+  adaptador do `<video>` e o Service Worker. Veja [Navegador](navegador.md).
 - `stream/webrtc.rs`, `stream/ffmpeg.rs`, `stream/remux.rs` e
   `runtime/web_stream.rs` servem o streaming para o navegador com `str0m` (sem
   OpenSSL): uma porta UDP por interface IPv4, candidatos STUN, oferta e resposta
-  pelo canal Noise, fragmentos de 16 KiB e cancelamento quando o navegador pula
-  para outro trecho. Para arquivos nativos de faixa única, envia o arquivo
+  pelo canal Noise, fragmentos de 16 KiB, preparo do próximo item enquanto o
+  atual é enviado, janela de envio ajustada à vazão medida (cerca de 0,75 s de
+  dados, entre 256 KiB e 8 MiB) e cancelamento quando o navegador pula para
+  outro trecho. Para arquivos nativos de faixa única, envia o arquivo
   original em blocos verificados; para MKV, áudio AC-3/E-AC-3/DTS ou múltiplas
   faixas de áudio, carrega dinamicamente as bibliotecas FFmpeg (`libavformat`,
   `libavcodec`, `libswresample`, `libavutil`) para gerar sob demanda segmentos

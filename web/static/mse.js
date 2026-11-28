@@ -1,3 +1,6 @@
+import { MseDownloadPlan } from "./pkg/sync2gether_web.js";
+import { SegmentStore } from "./segment-store.js";
+
 const HEADER = 14;
 const STATUS_OK = 0;
 const OP_CANCEL = 3;
@@ -5,9 +8,11 @@ const OP_MSE_INDEX = 4;
 const OP_MSE_INIT = 5;
 const OP_MSE_SEGMENT = 6;
 const NO_AUDIO_TRACK = 255;
-const AHEAD_SEGMENTS = 3;
+const FEED_AHEAD = 6;
 const MAX_MSE_SEGMENT_BYTES = 32 * 1024 * 1024;
 const EVICT_BEHIND_SECS = 20;
+const LOCAL_BUDGET = 64 * 1024 * 1024;
+const RATE_SMOOTHING = 0.2;
 
 function encodeCancel() {
   return new Uint8Array([OP_CANCEL]);
@@ -59,8 +64,12 @@ function decodeIndex(bytes) {
   return out;
 }
 
+function controlKey(kind, index) {
+  return `${kind}:${index}`;
+}
+
 export class MseController {
-  constructor({ answer, video, player, guest, send, fail, onTracksChange, ask }) {
+  constructor({ answer, video, player, guest, send, fail, onTracksChange, ask, store }) {
     this.answer = answer;
     this.mse = answer.mse;
     this.video = video;
@@ -70,6 +79,8 @@ export class MseController {
     this.fail = fail;
     this.onTracksChange = onTracksChange;
     this.ask = ask;
+    this.store = store || SegmentStore.memoryOnly(LOCAL_BUDGET);
+    this.ownsStore = !store;
 
     this.tracks = Array.isArray(this.mse.audio_tracks) ? this.mse.audio_tracks : [];
     this.activeTrack = this.mse.default_audio !== null && this.mse.default_audio !== undefined
@@ -77,14 +88,17 @@ export class MseController {
       : NO_AUDIO_TRACK;
 
     this.segments = null;
+    this.plan = null;
+    this.budget = 0;
     this.initCache = new Map();
-    this.initialSegment = null;
+    this.awaiting = new Map();
     this.assembly = null;
-    this.inFlight = null;
-    this.pendingQueue = [];
+    this.reading = new Set();
     this.appended = new Set();
     this.queuedAppend = new Set();
+    this.epoch = 0;
     this.receivedBytes = 0;
+    this.rate = 0;
     this.started = false;
     this.closed = false;
     this.needInitAppend = true;
@@ -95,6 +109,7 @@ export class MseController {
     this.objectUrl = null;
     this.sourceBuffer = null;
     this.appendQueue = [];
+    this.appendingSeg = null;
 
     this._onSeeking = () => this.onSeek();
     this._onTimeUpdate = () => this.pump();
@@ -104,31 +119,26 @@ export class MseController {
 
   onOpen() {
     if (this.closed) return;
-    if (!this.segments) {
-      this.enqueueRequest({ kind: OP_MSE_INDEX, index: 0, bytes: encodeMseIndex() });
-    }
+    if (!this.segments) this.requestControl(OP_MSE_INDEX, 0, encodeMseIndex());
     if (!this.initCache.has(this.activeTrack)) {
-      this.enqueueRequest({
-        kind: OP_MSE_INIT,
-        index: this.activeTrack,
-        bytes: encodeMseInit(this.activeTrack),
-      });
+      this.requestControl(OP_MSE_INIT, this.activeTrack, encodeMseInit(this.activeTrack));
     }
-    this.flushRequests();
+    this.schedule();
   }
 
-  enqueueRequest(req) {
-    this.pendingQueue.push(req);
+  requestControl(kind, index, bytes) {
+    const key = controlKey(kind, index);
+    if (this.awaiting.has(key)) return;
+    this.awaiting.set(key, bytes);
+    this.send(bytes);
   }
 
-  flushRequests() {
-    if (this.closed || this.inFlight || this.pendingQueue.length === 0) return;
-    const next = this.pendingQueue.shift();
-    if (!this.send(next.bytes)) {
-      this.pendingQueue.unshift(next);
-      return;
+  expects(kind, index) {
+    if (kind === OP_MSE_SEGMENT) {
+      const track = (index >>> 24) & 0xff;
+      return Boolean(this.plan) && track === this.activeTrack && this.plan.is_in_flight(index & 0x00ffffff);
     }
-    this.inFlight = next;
+    return this.awaiting.has(controlKey(kind, index));
   }
 
   onMessage(buffer) {
@@ -138,16 +148,13 @@ export class MseController {
       this.fail("O anfitrião enviou dados de streaming inválidos.", true);
       return;
     }
-    if (!this.inFlight || frag.kind !== this.inFlight.kind || frag.index !== this.inFlight.index) {
-      return;
-    }
+    this.receivedBytes += frag.data.byteLength;
+    if (!this.expects(frag.kind, frag.index)) return;
     if (!frag.ok) {
-      this.inFlight = null;
       this.fail("O anfitrião não conseguiu preparar este trecho do filme.", true);
       return;
     }
     if (frag.total > MAX_MSE_SEGMENT_BYTES) {
-      this.inFlight = null;
       this.fail("Segmento de streaming maior que o limite permitido.", true);
       return;
     }
@@ -168,72 +175,81 @@ export class MseController {
     this.assembly.received += frag.data.byteLength;
     if (this.assembly.received < this.assembly.buf.byteLength) return;
 
-    const payload = this.assembly.buf;
-    const done = this.inFlight;
+    const { kind, index, buf: payload } = this.assembly;
     this.assembly = null;
-    this.inFlight = null;
-    this.receivedBytes += payload.byteLength;
-
-    if (done.kind === OP_MSE_INDEX) {
-      const parsed = decodeIndex(payload);
-      if (!parsed || parsed.length === 0) {
-        this.fail("O índice de busca do filme é inválido.", true);
-        return;
-      }
-      this.segments = parsed;
-      this.maybeStart();
-    } else if (done.kind === OP_MSE_INIT) {
-      this.initCache.set(done.index, payload);
-      if (done.index === this.activeTrack) {
-        if (!this.started) {
-          this.maybeStart();
-        } else if (this.needInitAppend) {
-          this.needInitAppend = false;
-          this.queueAppend({ type: "init", data: payload, clearAhead: this.clearAfterSwitch });
-          this.clearAfterSwitch = false;
-        }
-      }
-    } else if (done.kind === OP_MSE_SEGMENT) {
-      const track = (done.index >>> 24) & 0xff;
-      const segIdx = done.index & 0x00ffffff;
-      if (track === this.activeTrack) {
-        if (!this.started) {
-          this.initialSegment = { segIdx, data: payload };
-          this.maybeStart();
-        } else {
-          if (this.needInitAppend && this.initCache.has(track)) {
-            this.needInitAppend = false;
-            this.queueAppend({
-              type: "init",
-              data: this.initCache.get(track),
-              clearAhead: this.clearAfterSwitch,
-            });
-            this.clearAfterSwitch = false;
-          }
-          this.appended.add(segIdx);
-          this.queuedAppend.add(segIdx);
-          this.queueAppend({ type: "segment", segIdx, data: payload });
-        }
+    if (kind === OP_MSE_SEGMENT) {
+      this.segmentArrived(index & 0x00ffffff, payload);
+    } else {
+      this.awaiting.delete(controlKey(kind, index));
+      if (kind === OP_MSE_INDEX) {
+        this.indexArrived(payload);
+      } else if (kind === OP_MSE_INIT) {
+        this.initCache.set(index, payload);
       }
     }
+    if (this.closed) return;
+    this.maybeStart();
     this.pump();
-    this.flushRequests();
+  }
+
+  indexArrived(payload) {
+    const parsed = decodeIndex(payload);
+    if (!parsed || parsed.length === 0) {
+      this.fail("O índice de busca do filme é inválido.", true);
+      return;
+    }
+    try {
+      this.budget = this.store.budget();
+      this.plan = new MseDownloadPlan(payload, this.budget);
+    } catch {
+      this.fail("O índice de busca do filme é inválido.", true);
+      return;
+    }
+    this.segments = parsed;
+    if (this.ownsStore) this.plan.set_prefetch(false);
+    if (this.video.currentTime > 0) this.plan.set_playhead(this.video.currentTime);
+  }
+
+  segmentArrived(segment, payload) {
+    const track = this.activeTrack;
+    for (const evicted of this.plan.received(segment, payload.byteLength)) {
+      this.store.delete(track, evicted);
+    }
+    if (!this.plan.is_stored(segment)) return;
+    this.store.put(track, segment, payload).then(() => this.checkBudget());
+  }
+
+  checkBudget() {
+    if (this.closed || !this.plan) return;
+    const budget = this.store.budget();
+    if (budget === this.budget) return;
+    this.budget = budget;
+    for (const evicted of this.plan.set_budget(budget)) {
+      this.store.delete(this.activeTrack, evicted);
+    }
+    this.pump();
+  }
+
+  schedule() {
+    if (this.closed || !this.plan) return;
+    const track = this.activeTrack;
+    for (const segment of this.plan.next_requests()) {
+      if (!this.send(encodeMseSegment(track, segment))) {
+        this.plan.failed(segment);
+        break;
+      }
+    }
   }
 
   maybeStart() {
-    if (this.started || !this.segments || !this.initCache.has(this.activeTrack)) return;
-    if (!this.initialSegment) {
-      if (!this.isQueuedOrInFlight(0)) {
-        this.requestSegment(0);
-      }
-      return;
-    }
+    if (this.started || !this.plan || !this.initCache.has(this.activeTrack)) return;
+    if (!this.plan.is_stored(this.plan.playhead())) return;
     this.started = true;
     const ms = new MediaSource();
     this.mediaSource = ms;
     this.objectUrl = URL.createObjectURL(ms);
     ms.addEventListener("sourceopen", () => {
-      if (this.closed || this.mediaSource !== ms) return;
+      if (this.closed || this.mediaSource !== ms || this.sourceBuffer) return;
       try {
         if (Number.isFinite(this.mse.duration) && this.mse.duration > 0) {
           ms.duration = this.mse.duration;
@@ -242,7 +258,7 @@ export class MseController {
         sb.mode = "segments";
         this.sourceBuffer = sb;
         sb.addEventListener("updateend", () => {
-          if (this.appendingSeg !== null && this.appendingSeg !== undefined) {
+          if (this.appendingSeg !== null) {
             this.queuedAppend.delete(this.appendingSeg);
             this.appendingSeg = null;
           }
@@ -254,21 +270,11 @@ export class MseController {
             this.fail("O navegador não conseguiu decodificar o fluxo deste arquivo.", true);
           }
         });
-        this.needInitAppend = false;
-        this.queueAppend({ type: "init", data: this.initCache.get(this.activeTrack), clearAhead: false });
-        if (this.initialSegment) {
-          const { segIdx, data } = this.initialSegment;
-          this.initialSegment = null;
-          this.appended.add(segIdx);
-          this.queuedAppend.add(segIdx);
-          this.queueAppend({ type: "segment", segIdx, data });
-        }
         this.pump();
-        this.flushRequests();
       } catch {
         this.fail("Este navegador não suporta o formato de vídeo deste arquivo. Use o app.", true);
       }
-    }, { once: true });
+    });
 
     const generation = this.guest.stream_started(
       this.answer.media.hash,
@@ -280,14 +286,47 @@ export class MseController {
     this.ask();
   }
 
+  feed() {
+    if (this.closed || !this.sourceBuffer || !this.plan) return;
+    if (this.needInitAppend) {
+      const init = this.initCache.get(this.activeTrack);
+      if (!init) return;
+      this.needInitAppend = false;
+      this.queueAppend({ type: "init", data: init, clearAhead: this.clearAfterSwitch });
+      this.clearAfterSwitch = false;
+    }
+    const base = this.plan.segment_at(this.video.currentTime || 0);
+    const limit = Math.min(this.plan.len(), base + FEED_AHEAD);
+    for (let segment = base; segment < limit; segment++) {
+      if (!this.plan.is_stored(segment) || this.reading.has(segment) || this.queuedAppend.has(segment)) continue;
+      if (this.isFed(segment)) continue;
+      this.reading.add(segment);
+      const epoch = this.epoch;
+      this.store.get(this.activeTrack, segment).then((data) => {
+        if (this.closed || epoch !== this.epoch) return;
+        this.reading.delete(segment);
+        if (!data) {
+          this.plan.forget(segment);
+          this.pump();
+          return;
+        }
+        if (this.queuedAppend.has(segment) || this.isFed(segment)) return;
+        this.appended.add(segment);
+        this.queuedAppend.add(segment);
+        this.queueAppend({ type: "segment", segIdx: segment, data });
+      });
+    }
+  }
+
   queueAppend(op) {
     this.appendQueue.push(op);
     this.drainAppend();
   }
 
   drainAppend() {
+    const ms = this.mediaSource;
     if (this.closed || !this.sourceBuffer || this.sourceBuffer.updating) return;
-    if (this.mediaSource?.readyState !== "open") return;
+    if (!ms || ms.readyState === "closed") return;
 
     const cur = this.video.currentTime || 0;
     const buffered = this.sourceBuffer.buffered;
@@ -300,32 +339,7 @@ export class MseController {
 
     const op = this.appendQueue.shift();
     if (!op) {
-      if (
-        this.segments
-        && this.appended.has(this.segments.length - 1)
-        && !this.inFlight
-        && this.pendingQueue.length === 0
-        && !this.endedSignaled
-        && !this.video.seeking
-      ) {
-        try {
-          if (this.mediaSource.readyState === "open") {
-            this.mediaSource.endOfStream();
-            this.endedSignaled = true;
-          }
-        } catch {}
-      }
-      return;
-    }
-
-    if (op.type === "clear") {
-      try {
-        if (op.end > op.start) {
-          this.sourceBuffer.remove(op.start, op.end);
-          return;
-        }
-      } catch {}
-      this.drainAppend();
+      this.maybeEnd();
       return;
     }
 
@@ -345,8 +359,11 @@ export class MseController {
       this.appendingSeg = op.type === "segment" ? op.segIdx : null;
       this.sourceBuffer.appendBuffer(op.data);
     } catch (err) {
+      this.appendingSeg = null;
+      if (op.type === "segment") this.queuedAppend.delete(op.segIdx);
       if (err && err.name === "QuotaExceededError" && buffered.length > 0) {
         this.appendQueue.unshift(op);
+        if (op.type === "segment") this.queuedAppend.add(op.segIdx);
         const start = buffered.start(0);
         const trimTo = Math.min(cur - 2, start + 30);
         if (trimTo > start) {
@@ -360,20 +377,18 @@ export class MseController {
     }
   }
 
-  segmentForTime(seconds) {
-    if (!this.segments || this.segments.length === 0) return 0;
-    const ms = Math.max(0, seconds * 1000);
-    let lo = 0;
-    let hi = this.segments.length - 1;
-    while (lo < hi) {
-      const mid = (lo + hi + 1) >>> 1;
-      if (this.segments[mid].startMs <= ms) {
-        lo = mid;
-      } else {
-        hi = mid - 1;
-      }
-    }
-    return lo;
+  maybeEnd() {
+    const ms = this.mediaSource;
+    if (!this.plan || this.endedSignaled || this.video.seeking || !ms || ms.readyState !== "open") return;
+    if (this.reading.size > 0 || !this.isFed(this.plan.len() - 1)) return;
+    try {
+      ms.endOfStream();
+      this.endedSignaled = true;
+    } catch {}
+  }
+
+  isFed(segIdx) {
+    return this.appended.has(segIdx) && this.isSegmentBuffered(segIdx);
   }
 
   isSegmentBuffered(segIdx) {
@@ -390,52 +405,35 @@ export class MseController {
     return false;
   }
 
-  isQueuedOrInFlight(segIdx) {
-    const key = ((this.activeTrack & 0xff) << 24) | (segIdx & 0x00ffffff);
-    if (this.inFlight && this.inFlight.kind === OP_MSE_SEGMENT && this.inFlight.index === key) {
-      return true;
-    }
-    return this.pendingQueue.some((req) => req.kind === OP_MSE_SEGMENT && req.index === key);
-  }
-
   onSeek() {
-    if (this.closed || !this.segments || !this.sourceBuffer) return;
-    const targetIdx = this.segmentForTime(this.video.currentTime || 0);
-    if (this.isSegmentBuffered(targetIdx)) {
-      this.pump();
-      return;
-    }
-    this.cancelNetwork();
-    this.requestSegment(targetIdx);
+    if (this.closed || !this.plan) return;
+    if (this.plan.seek(this.video.currentTime || 0)) this.cancelNetwork();
     this.pump();
-    this.flushRequests();
   }
 
   cancelNetwork() {
     this.send(encodeCancel());
-    this.inFlight = null;
     this.assembly = null;
-    this.pendingQueue = [];
-  }
-
-  requestSegment(segIdx) {
-    const key = ((this.activeTrack & 0xff) << 24) | (segIdx & 0x00ffffff);
-    this.enqueueRequest({
-      kind: OP_MSE_SEGMENT,
-      index: key,
-      bytes: encodeMseSegment(this.activeTrack, segIdx),
-    });
+    this.plan?.cancel();
+    const awaiting = [...this.awaiting.values()];
+    for (const bytes of awaiting) this.send(bytes);
   }
 
   selectAudioTrack(trackIndex) {
-    if (this.closed || !this.segments) return false;
+    if (this.closed || !this.plan) return false;
     if (!this.tracks.some((t) => t.index === trackIndex)) return false;
     if (trackIndex === this.activeTrack) return true;
+    const previous = this.activeTrack;
     this.activeTrack = trackIndex;
+    this.epoch++;
     this.cancelNetwork();
+    this.plan.switch_track();
+    this.store.dropTrack(previous);
+    this.reading.clear();
     this.appended.clear();
     this.queuedAppend.clear();
     this.appendQueue = [];
+    this.appendingSeg = null;
     this.needInitAppend = true;
     this.clearAfterSwitch = true;
     this.endedSignaled = false;
@@ -443,69 +441,49 @@ export class MseController {
       try { this.sourceBuffer.abort(); } catch {}
     }
     if (!this.initCache.has(trackIndex)) {
-      this.enqueueRequest({
-        kind: OP_MSE_INIT,
-        index: trackIndex,
-        bytes: encodeMseInit(trackIndex),
-      });
+      this.requestControl(OP_MSE_INIT, trackIndex, encodeMseInit(trackIndex));
     }
-    const targetIdx = this.segmentForTime(this.video.currentTime || 0);
-    this.requestSegment(targetIdx);
-    for (let i = 1; i <= 2; i++) {
-      if (targetIdx + i < this.segments.length) {
-        this.requestSegment(targetIdx + i);
-      }
-    }
-    this.flushRequests();
+    this.pump();
     this.onTracksChange?.(this.tracks, this.activeTrack);
     return true;
   }
 
   pump() {
-    if (this.closed || !this.segments || !this.sourceBuffer) return;
-    const cur = this.video.currentTime || 0;
-    const baseIdx = this.segmentForTime(cur);
-    const limit = Math.min(this.segments.length, baseIdx + AHEAD_SEGMENTS + 1);
-    for (let idx = baseIdx; idx < limit; idx++) {
-      if (!this.isSegmentBuffered(idx) && !this.isQueuedOrInFlight(idx) && !this.queuedAppend.has(idx)) {
-        this.requestSegment(idx);
-      }
-    }
-    this.flushRequests();
+    if (this.closed || !this.plan) return;
+    this.plan.set_playhead(this.video.currentTime || 0);
+    this.schedule();
+    this.feed();
+  }
+
+  noteRate(bps) {
+    if (!this.plan || this.plan.in_flight() === 0) return;
+    this.rate = this.rate ? this.rate + (bps - this.rate) * RATE_SMOOTHING : bps;
+  }
+
+  summary() {
+    if (!this.plan) return null;
+    const total = this.answer.media.bytes || 0;
+    const progress = JSON.parse(this.plan.progress(total, 0, false));
+    const wait = this.plan.wait_seconds(this.video.currentTime || 0, Math.round(this.rate));
+    return {
+      percent: total > 0 ? Math.floor((progress.cached_bytes / total) * 100) : 0,
+      complete: progress.complete,
+      waitSeconds: wait === undefined ? null : wait,
+    };
   }
 
   progress(transferBps, reconnecting) {
     const total = this.answer.media.bytes || 0;
-    const duration = this.mse.duration || this.video.duration || 0;
-    const ranges = [];
-    let bufferedSecs = 0;
-    let aheadSecs = 0;
-    const cur = this.video.currentTime || 0;
-    if (this.sourceBuffer && duration > 0) {
-      const b = this.sourceBuffer.buffered;
-      for (let i = 0; i < b.length; i++) {
-        const s = b.start(i);
-        const e = b.end(i);
-        bufferedSecs += Math.max(0, e - s);
-        if (s <= cur + 0.1 && e >= cur) {
-          aheadSecs = Math.max(0, e - cur);
-        }
-        const ps = Math.max(0, Math.min(999, Math.floor((s / duration) * 1000)));
-        const pe = Math.max(ps + 1, Math.min(1000, Math.ceil((e / duration) * 1000)));
-        if (ranges.length < 64) ranges.push([ps, pe]);
-      }
-    }
-    const ratio = duration > 0 ? Math.min(1, bufferedSecs / duration) : 0;
-    const aheadRatio = duration > 0 ? Math.min(1, aheadSecs / duration) : 0;
+    if (this.plan) return this.plan.progress(total, transferBps, reconnecting);
     return JSON.stringify({
-      cached_bytes: Math.min(total, Math.round(total * ratio)),
+      cached_bytes: 0,
       total_bytes: total,
       transfer_bps: transferBps,
       link_bps: null,
-      buffered_ahead_bytes: Math.min(total, Math.round(total * aheadRatio)),
+      buffered_ahead_bytes: 0,
       reconnecting,
       complete: false,
-      cached_ranges: ranges,
+      cached_ranges: [],
     });
   }
 
@@ -513,10 +491,15 @@ export class MseController {
     this.closed = true;
     this.video.removeEventListener("seeking", this._onSeeking);
     this.video.removeEventListener("timeupdate", this._onTimeUpdate);
-    this.pendingQueue = [];
+    this.awaiting.clear();
     this.appendQueue = [];
-    this.inFlight = null;
-    this.initialSegment = null;
+    this.reading.clear();
+    this.assembly = null;
+    if (this.plan) {
+      try { this.plan.free(); } catch {}
+      this.plan = null;
+    }
+    if (this.ownsStore) this.store.close();
     if (this.objectUrl) {
       URL.revokeObjectURL(this.objectUrl);
       this.objectUrl = null;

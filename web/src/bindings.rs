@@ -1,4 +1,5 @@
 use crate::{
+    download::DownloadPlan,
     guest::{Guest, PlayerStatus},
     host::BrowserHost,
     host_stream::StreamServer,
@@ -463,6 +464,83 @@ impl WebStreamServer {
     }
     pub fn total_chunks(&self) -> u32 {
         self.0.total_chunks()
+    }
+}
+
+#[wasm_bindgen]
+pub struct MseDownloadPlan(DownloadPlan);
+
+#[wasm_bindgen]
+impl MseDownloadPlan {
+    #[wasm_bindgen(constructor)]
+    pub fn new(index: &[u8], budget: f64) -> Result<MseDownloadPlan, JsError> {
+        DownloadPlan::from_index(index, budget.max(0.0) as u64)
+            .map(MseDownloadPlan)
+            .map_err(|error| JsError::new(&error))
+    }
+    pub fn len(&self) -> u32 {
+        self.0.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+    pub fn playhead(&self) -> u32 {
+        self.0.playhead()
+    }
+    pub fn segment_at(&self, seconds: f64) -> u32 {
+        self.0.segment_at(seconds)
+    }
+    pub fn set_prefetch(&mut self, enabled: bool) {
+        self.0.set_prefetch(enabled);
+    }
+    pub fn set_playhead(&mut self, seconds: f64) {
+        self.0.set_playhead(seconds);
+    }
+    pub fn seek(&mut self, seconds: f64) -> bool {
+        self.0.seek(seconds)
+    }
+    pub fn next_requests(&mut self) -> Vec<u32> {
+        self.0.next_requests()
+    }
+    pub fn in_flight(&self) -> u32 {
+        self.0.in_flight()
+    }
+    pub fn is_in_flight(&self, segment: u32) -> bool {
+        self.0.is_in_flight(segment)
+    }
+    pub fn is_stored(&self, segment: u32) -> bool {
+        self.0.is_stored(segment)
+    }
+    pub fn received(&mut self, segment: u32, bytes: f64) -> Vec<u32> {
+        self.0.received(segment, bytes.max(0.0) as u64)
+    }
+    pub fn forget(&mut self, segment: u32) {
+        self.0.forget(segment);
+    }
+    pub fn failed(&mut self, segment: u32) {
+        self.0.failed(segment);
+    }
+    pub fn cancel(&mut self) {
+        self.0.cancel();
+    }
+    pub fn switch_track(&mut self) {
+        self.0.switch_track();
+    }
+    pub fn set_budget(&mut self, budget: f64) -> Vec<u32> {
+        self.0.set_budget(budget.max(0.0) as u64)
+    }
+    pub fn complete(&self) -> bool {
+        self.0.complete()
+    }
+    pub fn wait_seconds(&self, position: f64, transfer_bps: f64) -> Option<f64> {
+        self.0.wait_seconds(position, transfer_bps.max(0.0) as u64)
+    }
+    pub fn progress(&self, total_bytes: f64, transfer_bps: f64, reconnecting: bool) -> String {
+        json(&self.0.progress(
+            total_bytes.max(0.0) as u64,
+            transfer_bps.max(0.0) as u64,
+            reconnecting,
+        ))
     }
 }
 

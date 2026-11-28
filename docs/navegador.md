@@ -105,9 +105,41 @@ A página também suporta legendas via `<track>` e WebVTT:
   juntos no menu de faixas, com controle para ativar, desativar e ajustar o
   atraso.
 
-O streaming guarda até 256 MiB de blocos na memória (128 MiB em celulares e
-aparelhos com pouca memória). Não há cache em disco: depois de uma
-reconexão longa, os blocos são pedidos de novo.
+No modo MSE, a página baixa o filme inteiro enquanto vocês assistem. Ela mantém
+até três segmentos de cerca de 4 segundos pedidos ao mesmo tempo, e o
+anfitrião prepara o próximo segmento enquanto envia o atual, para a conexão
+não ficar parada entre um trecho e outro.
+
+O app do anfitrião ajusta quanto deixa pendente no canal de dados conforme a
+vazão medida: cerca de 0,75 s de dados, entre 256 KiB e 8 MiB. O limite padrão
+do `str0m` (128 KiB, contando o que já foi enviado e ainda não foi confirmado)
+deixava a vazão em uns 128 KiB por ida e volta, cerca de 5 Mbit/s com 200 ms,
+menos que um filme 1080p comum. Uma janela fixa grande atrasaria a resposta a
+uma busca em conexões lentas, porque os dados já enfileirados saem antes do
+trecho novo. A ordem é: os próximos 8 segmentos a
+partir da posição atual, depois o resto do filme até o fim, depois o que ficou
+para trás. Numa busca para um trecho que ainda não chegou, os pedidos em
+andamento são cancelados e o download recomeça na nova posição.
+
+Os segmentos ficam no armazenamento privado da página (Origin Private File
+System), numa pasta só desta aba, usando até 80% do espaço livre que o
+navegador oferece, mais 256 MiB na memória (128 MiB em celulares e aparelhos
+com pouca memória) como reserva. Quando o espaço acaba, a página descarta
+primeiro o que já foi assistido e nunca os próximos segmentos. Sem esse
+armazenamento (janela anônima do Firefox, por exemplo), fica só a reserva na
+memória. A pasta é apagada quando o streaming termina, quando a pessoa sai da
+sala e ao fechar a aba. Como o navegador não garante que a página termine de
+apagar arquivos enquanto a aba fecha, a próxima visita à página remove as
+pastas de abas que já não existem (cada aba mantém uma trava do navegador
+enquanto está aberta).
+
+O aviso sobre o vídeo mostra a velocidade e quanto do filme já foi baixado. Se
+a conexão for mais lenta que o filme, a página estima quanto tempo pausado
+evita travamentos até o fim, ou avisa que vai travar quando nem o espaço
+disponível resolve. No modo de blocos (formatos que o navegador toca direto,
+como MP4 com H.264 e AAC), o streaming continua guardando até 256 MiB na memória
+(128 MiB em celulares e aparelhos com pouca memória), sem cache em disco: depois
+de uma reconexão longa, os blocos são pedidos de novo.
 
 Não há servidor TURN. Quando as duas redes bloqueiam conexão direta (NAT
 simétrico nos dois lados, por exemplo), o streaming falha com uma mensagem
@@ -220,13 +252,16 @@ O código fica em:
 - `web/src/`: o convidado sem I/O (`guest.rs`, `link.rs`), o anfitrião sem I/O
   (`host.rs`, `host_link.rs`, usando `sync2gether_core::host::Host`), o
   servidor do canal de dados do anfitrião (`host_stream.rs`), o remuxer
-  MKV para fMP4 em WebAssembly (`remux.rs` e `remux/parse.rs`) e o cliente
-  de blocos do streaming (`stream.rs`), exportados para JavaScript em
-  `bindings.rs`;
+  MKV para fMP4 em WebAssembly (`remux.rs` e `remux/parse.rs`), o cliente
+  de blocos do streaming (`stream.rs`) e o planejador do download MSE
+  (`download.rs`: pedidos simultâneos, prioridades, limite de espaço e
+  estimativa de espera), exportados para JavaScript em `bindings.rs`;
 - `web/static/`: a página, os tokens CSS gerados a partir de `core/src/theme.rs`
   (`tokens.css`, verificados por teste em `tests/web.rs`), o controlador do
   anfitrião (`host.js`), o streaming WebRTC e MSE local do anfitrião
-  (`host-stream.js`), o Worker de remux MKV (`remux-worker.js`), os controles e
+  (`host-stream.js`), o controlador MSE (`mse.js`), o armazenamento dos
+  segmentos baixados (`segment-store.js`), o Worker de remux MKV
+  (`remux-worker.js`), os controles e
   avisos sobre o vídeo no mesmo visual do app (`ui.js`, `subtitles.js`,
   `style.css`), o adaptador do `<video>`, o Worker de hash e o Service Worker
   que responde aos pedidos de trecho do vídeo;
@@ -247,15 +282,21 @@ Testes:
   início em sincronia, pausa, seek, retomada com `INTRO_RESUME` e reconexão do
   controle do relay);
 - `tests/web_stream.rs`: WebRTC do anfitrião contra um cliente `str0m` em
-  localhost, com tabela de hashes, blocos verificados, recusa e cancelamento;
+  localhost, com tabela de hashes, blocos verificados, pedidos simultâneos
+  entregues na ordem, recusa e cancelamento, e um link simulado de 200 ms de
+  ida e volta e 20 Mbit/s, que precisa passar de duas vezes o teto de 128 KiB
+  por ida e volta;
+- `tests/web_host_stream.rs`: servidor do canal de dados do anfitrião do
+  navegador, incluindo o preparo do próximo segmento enquanto o anterior sai;
 - `tests/remux.rs`: reempacotamento incremental de MKV sintético com H.264 e
   duas faixas AC-3, índice de quadros-chave, timestamps `tfdt`, troca de faixa
   de áudio, fallback sem bibliotecas FFmpeg e entrega pelo canal de dados WebRTC;
 - `bash scripts/test-browser.sh`: Firefox headless (WebDriver BiDi) e Chrome
   ou Chromium headless (DevTools) contra o runtime real do anfitrião com um
   MP4 sintético (H.264 e AAC) nos dois modos e um MKV sintético (H.264 com duas
-  faixas AC-3) via MSE com busca para trecho não carregado e troca de faixa de
-  áudio. Requer Firefox, ffmpeg com libx264 e libmpv; sem Chrome (ou
+  faixas AC-3) via MSE com busca para trecho não carregado, troca de faixa de
+  áudio, download do filme inteiro para o armazenamento da página e limpeza
+  desse armazenamento ao sair da sala. Requer Firefox, ffmpeg com libx264 e libmpv; sem Chrome (ou
   `SYNC2GETHER_TEST_CHROME`), os casos do Chrome são pulados. Não faz parte do
   `check.sh`. Com `SYNC2GETHER_TEST_PUBLIC_URL=https://sync2gether.pedrosales.dev`,
   os mesmos casos usam a página publicada e o relay padrão, para conferir a

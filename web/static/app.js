@@ -13,6 +13,7 @@ import {
   roomLink,
 } from "./host.js";
 import { HostLocalMse, HostStreamController, RemuxBridge } from "./host-stream.js";
+import { sweepStaleCaches } from "./segment-store.js";
 import {
   ICON_ALERT,
   ICON_CANCEL,
@@ -1411,6 +1412,7 @@ export function showRoom(view) {
 
 function boot() {
   bindEvents();
+  sweepStaleCaches();
 
   setInterval(tick, 20);
   try {

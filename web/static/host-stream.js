@@ -391,10 +391,10 @@ export class HostStreamController {
       this.lastSentBytes = sent;
       this.lastBpsAt = time;
     }
-    if (this.busy || this.server.has_outgoing()) return;
+    if (this.busy) return;
     const action = JSON.parse(this.server.next_action());
     if (!action) {
-      if (this.server.has_outgoing()) this.pump();
+      if (this.server.has_outgoing() && this.dc.bufferedAmount < HIGH_WATER) this.pump();
       return;
     }
     const sessionId = this.sessionId;

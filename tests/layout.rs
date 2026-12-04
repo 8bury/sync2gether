@@ -277,6 +277,55 @@ fn dragging_progress_commits_once_without_toggling_playback() {
 }
 
 #[test]
+fn watching_alone_can_go_back_home_and_open_another_file() {
+    use sync2gether::{
+        player::Status,
+        runtime::{Role, View},
+    };
+    let ctx = pt_br();
+    let mut inputs = ui::Inputs::default();
+    let mut view = View {
+        role: Role::Local,
+        watching: true,
+        file: Some("Filme sintético.mkv".into()),
+        player: Status {
+            loaded: true,
+            paused: false,
+            position: 20.0,
+            duration: 120.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    inputs.screen = ui::Screen::Watching;
+    assert!(player_frame(&ctx, &view, &mut inputs, 0.0, vec![]).is_empty());
+    assert_eq!(inputs.screen, ui::Screen::Watching);
+    view.watching = false;
+    assert!(player_frame(&ctx, &view, &mut inputs, 0.1, vec![]).is_empty());
+    assert_eq!(
+        inputs.screen,
+        ui::Screen::Home,
+        "leaving alone must return to the start screen"
+    );
+    view.loading = true;
+    view.file = None;
+    view.player = Status::default();
+    player_frame(&ctx, &view, &mut inputs, 0.2, vec![]);
+    assert_eq!(inputs.screen, ui::Screen::Preparation);
+    view.loading = false;
+    view.watching = true;
+    view.file = Some("Outro filme.mkv".into());
+    view.player = Status {
+        loaded: true,
+        paused: true,
+        duration: 300.0,
+        ..Default::default()
+    };
+    player_frame(&ctx, &view, &mut inputs, 0.3, vec![]);
+    assert_eq!(inputs.screen, ui::Screen::Watching);
+}
+
+#[test]
 fn media_shortcuts_do_not_intercept_focused_text_fields() {
     use sync2gether::{player::Status, runtime::View};
     let ctx = pt_br();

@@ -1,5 +1,5 @@
 use super::{
-    Inputs, Palette, feedback, kit, preparation, quiet, section_label, strong, title, tr,
+    Inputs, Palette, Screen, feedback, kit, preparation, quiet, section_label, strong, title, tr,
     visuals::{self, Presence},
 };
 use crate::runtime::{Command, Role, View};
@@ -11,6 +11,9 @@ pub(crate) fn request_leave(view: &View, inputs: &mut Inputs, actions: &mut Vec<
     } else {
         inputs.player.fullscreen = false;
         inputs.room_panel = false;
+        if view.role == Role::Local {
+            inputs.screen = Screen::Home;
+        }
         actions.push(Command::Leave);
     }
 }

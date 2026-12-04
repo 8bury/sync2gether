@@ -179,6 +179,14 @@ fn draw_flow(
     {
         inputs.screen = Screen::Home;
     }
+    if view.role == Role::Local
+        && inputs.screen == Screen::Watching
+        && !view.watching
+        && !view.loading
+    {
+        inputs.player.fullscreen = false;
+        inputs.screen = Screen::Home;
+    }
     if view.role != Role::Local && !(inputs.joining && !view.connected) {
         if inputs.screen == Screen::Watching && !view.watching {
             inputs.player.fullscreen = false;

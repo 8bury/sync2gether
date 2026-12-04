@@ -735,7 +735,6 @@ impl Host {
         self.requested = None;
         self.prepared = None;
         self.starting = None;
-        self.scheduled_start_ms = None;
     }
 
     fn operation_failed(&mut self, id: u64, now: f64) {
@@ -1087,6 +1086,7 @@ mod tests {
         assert!(host.snapshot().unwrap().transition.is_none());
         host.player_started(token, start_at, start_at + 20.0);
         assert_eq!(host.last_start_id(), Some(wire));
+        assert_eq!(host.scheduled_start_ms(), Some(start_at));
     }
 
     #[test]

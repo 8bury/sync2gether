@@ -392,7 +392,6 @@ impl Worker {
         self.requested = None;
         self.prepared = None;
         self.starting = None;
-        self.view.scheduled_start_ms = None;
     }
 
     fn disconnected(&mut self) {

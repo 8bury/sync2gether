@@ -103,11 +103,11 @@ fn copy_state<'a>(
     } else {
         view.peer_buffering
     };
-    let blocked = (if local {
-        view.player.blocked
+    let blocked = if local {
+        view.player.blocked && !view.player.ended
     } else {
-        view.peer_blocked
-    }) && !buffering;
+        view.peer_blocked && !view.peer_ended
+    } && !buffering;
     let progress = if local {
         view.verification
     } else {
@@ -372,5 +372,68 @@ fn name_label(ui: &mut egui::Ui, colors: Palette, local: bool, state: &CopyState
                 .color(colors.faint),
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        player::Status,
+        runtime::{Role, View},
+    };
+
+    fn strings() -> &'static crate::i18n::Strings {
+        crate::i18n::Language::PtBr.strings()
+    }
+
+    #[test]
+    fn a_finished_copy_is_not_shown_as_an_unavailable_player() {
+        let t = strings();
+        let viewing = View {
+            file: Some("filme.mkv".into()),
+            player: Status {
+                loaded: true,
+                paused: true,
+                blocked: true,
+                duration: 120.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert_eq!(
+            copy_state(t, &viewing, true).status,
+            t.copies.player_unavailable
+        );
+        let ended = View {
+            player: Status {
+                ended: true,
+                ..viewing.player.clone()
+            },
+            ..viewing.clone()
+        };
+        assert_ne!(
+            copy_state(t, &ended, true).status,
+            t.copies.player_unavailable
+        );
+        let peer = View {
+            role: Role::Host,
+            connected: true,
+            peer_file: Some("filme.mkv".into()),
+            peer_blocked: true,
+            ..View::default()
+        };
+        assert_eq!(
+            copy_state(t, &peer, false).status,
+            t.copies.player_unavailable
+        );
+        let peer_ended = View {
+            peer_ended: true,
+            ..peer.clone()
+        };
+        assert_ne!(
+            copy_state(t, &peer_ended, false).status,
+            t.copies.player_unavailable
+        );
     }
 }

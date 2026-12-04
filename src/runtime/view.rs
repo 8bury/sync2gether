@@ -15,6 +15,7 @@ impl Worker {
         self.view.peer_verification = None;
         self.view.peer_verified = false;
         self.view.peer_blocked = false;
+        self.view.peer_ended = false;
         self.view.buffering = self.presence.buffering;
         self.view.peer_buffering = false;
         self.view.waiting_buffer = false;
@@ -38,6 +39,7 @@ impl Worker {
                 self.view.peer_verification = peer.verification;
                 self.view.peer_verified = peer.media.is_some();
                 self.view.peer_blocked = peer.blocked;
+                self.view.peer_ended = peer.ended;
                 self.view.peer_buffering = peer.buffering;
                 self.view.peer_streaming = peer.streaming;
                 self.view.peer_stream = peer.stream_progress.clone();
@@ -185,6 +187,24 @@ mod tests {
             assert!(worker.view.peer_verification.is_none());
             assert!(!worker.view.peer_loading);
         }
+    }
+
+    #[test]
+    fn a_peer_that_reached_the_end_is_projected_as_ended_not_only_blocked() {
+        let (player, _commands) = player::Player::test_channel();
+        let mut worker = Worker::new(player, Instant::now());
+        worker.view.role = Role::Host;
+        worker.view.connected = true;
+        let mut state = Session::default().state;
+        state.guest.blocked = true;
+        state.guest.ended = true;
+        worker.snapshot = Some(state);
+        worker.update_view();
+        assert!(worker.view.peer_blocked);
+        assert!(worker.view.peer_ended);
+        worker.view.connected = false;
+        worker.update_view();
+        assert!(!worker.view.peer_ended);
     }
 
     #[test]

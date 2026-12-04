@@ -367,6 +367,8 @@ export class HostStreamController {
   handleRemoteStop(id) {
     if (this.sessionId === id) {
       this.stopSession(false);
+      this.phase = "idle";
+      this.error = null;
       this.onStateChange?.();
     }
   }

@@ -482,10 +482,9 @@ impl ChunkCache {
                 if state.closed.is_some() {
                     return None;
                 }
-                if state.chunks_cached >= u64::from(self.chunks_total) {
-                    return None;
-                }
-                if let Some(idx) = pick_next(&mut state, self.chunks_total) {
+                if state.chunks_cached < u64::from(self.chunks_total)
+                    && let Some(idx) = pick_next(&mut state, self.chunks_total)
+                {
                     state.in_flight.insert(idx);
                     return Some(idx);
                 }
@@ -968,6 +967,80 @@ mod tests {
         assert_eq!(cache.next_chunk_to_fetch().await, Some(1));
         assert!(cache.record_chunk_failure(0, "corrupt").is_err());
         assert!(cache.closed_reason().is_some());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_chunk_invalidated_after_the_cache_is_complete_is_fetched_again() {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".cache/stream-invalidate-test");
+        let _ = fs::remove_dir_all(&dir);
+        let chunk_size = 4096u32;
+        let data: Vec<u8> = (0..(chunk_size as usize * 2))
+            .map(|i| (i % 251) as u8)
+            .collect();
+        let (hash, index) = make_hashes(&data, chunk_size);
+        let hashes = Arc::new(index.hashes.clone());
+        let cache = ChunkCache::open(
+            &dir,
+            &hash,
+            &index.digest,
+            data.len() as u64,
+            chunk_size,
+            hashes.clone(),
+        )
+        .unwrap();
+        for idx in 0..2u32 {
+            let start = idx as usize * chunk_size as usize;
+            cache
+                .complete_chunk(idx, data[start..start + chunk_size as usize].to_vec())
+                .await
+                .unwrap();
+        }
+        assert!(cache.is_complete());
+        drop(cache);
+
+        let data_file = OpenOptions::new()
+            .write(true)
+            .open(dir.join("data.bin"))
+            .unwrap();
+        file_io::write_all_at(&data_file, &[0xde, 0xad], 0).unwrap();
+        drop(data_file);
+
+        let cache = Arc::new(
+            ChunkCache::open(
+                &dir,
+                &hash,
+                &index.digest,
+                data.len() as u64,
+                chunk_size,
+                hashes,
+            )
+            .unwrap(),
+        );
+        assert!(cache.is_complete());
+        let waiter = {
+            let cache = cache.clone();
+            tokio::spawn(async move { cache.next_chunk_to_fetch().await })
+        };
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(
+            !waiter.is_finished(),
+            "a worker must wait instead of giving up when everything is cached"
+        );
+        let reader = {
+            let cache = cache.clone();
+            tokio::spawn(async move { cache.read_at_blocking(0, 16).await })
+        };
+        let refetch = tokio::time::timeout(std::time::Duration::from_secs(2), waiter)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(refetch, Some(0));
+        cache
+            .complete_chunk(0, data[0..chunk_size as usize].to_vec())
+            .await
+            .unwrap();
+        assert_eq!(reader.await.unwrap().unwrap(), data[0..16]);
         let _ = fs::remove_dir_all(&dir);
     }
 }

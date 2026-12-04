@@ -30,6 +30,7 @@ const WINDOW_SAMPLE: Duration = Duration::from_millis(100);
 const RATE_DECAY: f64 = 0.97;
 const TELEMETRY: Duration = Duration::from_millis(500);
 const MAX_QUEUE: usize = 64;
+const ICE_GRACE: Duration = Duration::from_secs(10);
 
 pub struct WebHost {
     rtc: Rtc,
@@ -136,7 +137,43 @@ enum Happening {
     Opened(ChannelId),
     Data(Vec<u8>),
     Closed,
-    Lost,
+    Ice(IceConnectionState),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Incoming {
+    Cancel,
+    Accepted,
+    Ignored,
+    Invalid,
+}
+
+#[derive(Default)]
+struct IceWatch {
+    interrupted: Option<Instant>,
+}
+
+impl IceWatch {
+    fn observe(&mut self, state: IceConnectionState, now: Instant) {
+        match state {
+            IceConnectionState::Disconnected => {
+                self.interrupted.get_or_insert(now);
+            }
+            IceConnectionState::Checking
+            | IceConnectionState::Connected
+            | IceConnectionState::Completed => self.interrupted = None,
+            _ => {}
+        }
+    }
+
+    fn remaining(&self, now: Instant) -> Option<Duration> {
+        self.interrupted
+            .map(|at| ICE_GRACE.saturating_sub(now.duration_since(at)))
+    }
+
+    fn expired(&self, now: Instant) -> bool {
+        self.remaining(now) == Some(Duration::ZERO)
+    }
 }
 
 struct Outgoing {
@@ -177,8 +214,8 @@ impl WebHost {
                         happenings.push(Happening::Data(data.data))
                     }
                     Event::ChannelClose(_) => happenings.push(Happening::Closed),
-                    Event::IceConnectionStateChange(IceConnectionState::Disconnected) => {
-                        happenings.push(Happening::Lost)
+                    Event::IceConnectionStateChange(state) => {
+                        happenings.push(Happening::Ice(state))
                     }
                     _ => {}
                 },
@@ -237,6 +274,7 @@ impl WebHost {
         let mut prepared: Option<Outgoing> = None;
         let mut reading: Option<JoinHandle<(Item, io::Result<Vec<u8>>)>> = None;
         let mut happenings = Vec::new();
+        let mut ice = IceWatch::default();
         let mut report = tokio::time::interval(TELEMETRY);
         report.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut deadline = self.drain(&mut happenings)?;
@@ -244,8 +282,8 @@ impl WebHost {
             for happening in happenings.drain(..) {
                 match happening {
                     Happening::Opened(opened) => channel = Some(opened),
-                    Happening::Data(bytes) => match Request::decode(&bytes) {
-                        Ok(Request::Cancel) => {
+                    Happening::Data(bytes) => match incoming(&mut queue, &bytes) {
+                        Incoming::Cancel => {
                             queue.clear();
                             current = None;
                             prepared = None;
@@ -253,31 +291,15 @@ impl WebHost {
                                 task.abort();
                             }
                         }
-                        Ok(Request::HashTable) if queue.len() < MAX_QUEUE => {
-                            queue.push_back(Item::HashTable)
-                        }
-                        Ok(Request::Chunk(index)) if queue.len() < MAX_QUEUE => {
-                            queue.push_back(Item::Chunk(index))
-                        }
-                        Ok(Request::MseIndex) if queue.len() < MAX_QUEUE => {
-                            queue.push_back(Item::MseIndex)
-                        }
-                        Ok(Request::MseInit(track)) if queue.len() < MAX_QUEUE => {
-                            queue.push_back(Item::MseInit(track))
-                        }
-                        Ok(Request::MseSegment { track, segment }) if queue.len() < MAX_QUEUE => {
-                            queue.push_back(Item::MseSegment { track, segment })
-                        }
-                        _ => {
+                        Incoming::Accepted | Incoming::Ignored => {}
+                        Incoming::Invalid => {
                             return Err(
                                 "O navegador enviou um pedido de streaming inválido.".into()
                             );
                         }
                     },
                     Happening::Closed => return Ok(()),
-                    Happening::Lost => {
-                        return Err("A conexão direta com o navegador caiu.".into());
-                    }
+                    Happening::Ice(state) => ice.observe(state, Instant::now()),
                 }
             }
             if channel.is_none() && started.elapsed() > OPEN_TIMEOUT {
@@ -329,7 +351,14 @@ impl WebHost {
                     }
                 }
             }
-            let wait = deadline.saturating_duration_since(Instant::now());
+            let now = Instant::now();
+            if ice.expired(now) {
+                return Err("A conexão direta com o navegador caiu.".into());
+            }
+            let mut wait = deadline.saturating_duration_since(now);
+            if let Some(left) = ice.remaining(now) {
+                wait = wait.min(left);
+            }
             tokio::select! {
                 packet = packets.recv() => {
                     let Some((local, source, bytes)) = packet else {
@@ -516,6 +545,31 @@ fn queue_outgoing(
     }
 }
 
+fn requested_item(request: Request) -> Option<Item> {
+    match request {
+        Request::HashTable => Some(Item::HashTable),
+        Request::Chunk(index) => Some(Item::Chunk(index)),
+        Request::MseIndex => Some(Item::MseIndex),
+        Request::MseInit(track) => Some(Item::MseInit(track)),
+        Request::MseSegment { track, segment } => Some(Item::MseSegment { track, segment }),
+        Request::Cancel => None,
+    }
+}
+
+fn incoming(queue: &mut VecDeque<Item>, bytes: &[u8]) -> Incoming {
+    let Ok(request) = Request::decode(bytes) else {
+        return Incoming::Invalid;
+    };
+    let Some(item) = requested_item(request) else {
+        return Incoming::Cancel;
+    };
+    if queue.len() >= MAX_QUEUE {
+        return Incoming::Ignored;
+    }
+    queue.push_back(item);
+    Incoming::Accepted
+}
+
 struct AbortOnDrop(Vec<JoinHandle<()>>);
 impl Drop for AbortOnDrop {
     fn drop(&mut self) {
@@ -619,5 +673,109 @@ mod tests {
         window.wrote(1 << 30);
         window.sample(0, at + Duration::from_secs(1));
         assert_eq!(window.limit(), MAX_WINDOW);
+    }
+
+    #[test]
+    fn a_short_ice_blip_does_not_end_the_stream() {
+        let start = Instant::now();
+        let mut ice = IceWatch::default();
+        assert!(!ice.expired(start));
+        assert_eq!(ice.remaining(start), None);
+
+        ice.observe(IceConnectionState::Disconnected, start);
+        assert!(!ice.expired(start + Duration::from_secs(1)));
+        assert_eq!(
+            ice.remaining(start + Duration::from_secs(1)),
+            Some(ICE_GRACE - Duration::from_secs(1))
+        );
+
+        ice.observe(
+            IceConnectionState::Disconnected,
+            start + Duration::from_secs(4),
+        );
+        assert_eq!(
+            ice.remaining(start + Duration::from_secs(4)),
+            Some(ICE_GRACE - Duration::from_secs(4)),
+            "a nova queda não reinicia a contagem"
+        );
+
+        ice.observe(
+            IceConnectionState::Connected,
+            start + Duration::from_secs(9),
+        );
+        assert!(!ice.expired(start + Duration::from_secs(60)));
+        assert_eq!(ice.remaining(start + Duration::from_secs(60)), None);
+
+        ice.observe(
+            IceConnectionState::Disconnected,
+            start + Duration::from_secs(60),
+        );
+        assert!(
+            !ice.expired(start + Duration::from_secs(60) + ICE_GRACE - Duration::from_millis(1))
+        );
+        assert!(ice.expired(start + Duration::from_secs(60) + ICE_GRACE));
+    }
+
+    #[test]
+    fn the_ice_watch_forgets_a_blip_once_the_connection_returns() {
+        let start = Instant::now();
+        let mut ice = IceWatch::default();
+        ice.observe(IceConnectionState::Disconnected, start);
+        ice.observe(IceConnectionState::Checking, start + Duration::from_secs(2));
+        assert_eq!(ice.remaining(start + Duration::from_secs(30)), None);
+        assert!(!ice.expired(start + Duration::from_secs(30)));
+
+        ice.observe(
+            IceConnectionState::Disconnected,
+            start + Duration::from_secs(40),
+        );
+        ice.observe(
+            IceConnectionState::Completed,
+            start + Duration::from_secs(41),
+        );
+        assert!(!ice.expired(start + Duration::from_secs(400)));
+    }
+
+    #[test]
+    fn only_undecodable_requests_fail_a_full_queue() {
+        let mut queue: VecDeque<Item> = VecDeque::new();
+        for _ in 0..MAX_QUEUE {
+            assert_eq!(
+                incoming(&mut queue, &Request::HashTable.encode()),
+                Incoming::Accepted
+            );
+        }
+        assert_eq!(
+            incoming(&mut queue, &Request::Chunk(7).encode()),
+            Incoming::Ignored
+        );
+        assert_eq!(queue.len(), MAX_QUEUE);
+        assert!(matches!(queue.back(), Some(Item::HashTable)));
+
+        let mut empty: VecDeque<Item> = VecDeque::new();
+        assert_eq!(incoming(&mut empty, &[0xff, 0xff]), Incoming::Invalid);
+        assert!(empty.is_empty());
+        assert_eq!(
+            incoming(
+                &mut empty,
+                &Request::MseSegment {
+                    track: 2,
+                    segment: 9
+                }
+                .encode()
+            ),
+            Incoming::Accepted
+        );
+        assert_eq!(
+            empty.front(),
+            Some(&Item::MseSegment {
+                track: 2,
+                segment: 9
+            })
+        );
+        assert_eq!(
+            incoming(&mut empty, &Request::Cancel.encode()),
+            Incoming::Cancel
+        );
     }
 }

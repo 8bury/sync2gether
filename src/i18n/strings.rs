@@ -284,7 +284,6 @@ pub struct Player {
     pub left_detail: &'static str,
     pub peer_loading: &'static str,
     pub peer_waiting_video: &'static str,
-    pub peer_loading_video: &'static str,
     pub peer_p2p: &'static str,
     pub peer_reconnecting_p2p: &'static str,
     pub peer_in_sync: &'static str,

@@ -25,13 +25,21 @@ enum FileEvent {
 }
 
 impl Worker {
+    fn restore_previous_file(&mut self) {
+        self.set_generation(self.view.player.generation);
+        self.presence = self.previous.take().unwrap_or_default();
+        if let Some((watching, media)) = self.previous_watching.take() {
+            self.view.watching = watching;
+            self.watching_media = media;
+        }
+    }
+
     pub(super) fn cancel_open(&mut self) {
         if let Some(cancel) = self.file_cancel.take() {
             cancel.store(true, Ordering::Relaxed);
         }
         if self.view.loading {
-            self.set_generation(self.view.player.generation);
-            self.presence = self.previous.take().unwrap_or_default();
+            self.restore_previous_file();
         }
         self.view.loading = false;
         self.view.pending_file = None;
@@ -43,6 +51,7 @@ impl Worker {
             return;
         }
         self.previous = Some(self.presence.clone());
+        self.previous_watching = Some((self.view.watching, self.watching_media.clone()));
         self.next_generation += 1;
         self.set_generation(self.next_generation);
         let generation = self.generation;
@@ -148,6 +157,7 @@ impl Worker {
                 match result {
                     Ok(Some((path, media, index))) => {
                         self.previous = None;
+                        self.previous_watching = None;
                         self.stop_stream(true);
                         self.clear_shared_subtitle(self.view.role == super::Role::Host);
                         self.clear_embedded_subtitles();
@@ -168,13 +178,11 @@ impl Worker {
                         self.player(player::Command::Load(path, self.generation));
                     }
                     Ok(None) => {
-                        self.set_generation(self.view.player.generation);
-                        self.presence = self.previous.take().unwrap_or_default();
+                        self.restore_previous_file();
                     }
                     Err(error) => {
                         self.view.error = Some(error);
-                        self.set_generation(self.view.player.generation);
-                        self.presence = self.previous.take().unwrap_or_default();
+                        self.restore_previous_file();
                     }
                 }
                 self.file_cancel = None;
@@ -254,5 +262,74 @@ mod tests {
             event: FileEvent::Selected("stale.mkv".into()),
         });
         assert!(worker.view.pending_file.is_none());
+    }
+
+    fn pending_open_with_a_playing_movie(worker: &mut Worker, media: &Media) {
+        worker.view.file = Some("original.mkv".into());
+        worker.view.player.generation = 4;
+        worker.view.player.loaded = true;
+        worker.view.loading = true;
+        worker.view.watching = false;
+        worker.watching_media = None;
+        worker.generation = 5;
+        worker.previous = Some(Presence {
+            media: Some(media.clone()),
+            file_name: Some("original.mkv".into()),
+            ready: true,
+            ..Default::default()
+        });
+        worker.previous_watching = Some((true, Some(media.clone())));
+    }
+
+    #[test]
+    fn a_cancelled_dialog_keeps_the_old_movie_playing() {
+        let (player, _commands) = player::Player::test_channel();
+        let mut worker = Worker::new(player, Instant::now());
+        let media = Media {
+            hash: "a".repeat(64),
+            bytes: 42,
+        };
+        pending_open_with_a_playing_movie(&mut worker, &media);
+        worker.file_event(FileResult {
+            generation: 5,
+            event: FileEvent::Finished(Ok(None)),
+        });
+        assert!(worker.view.watching);
+        assert_eq!(worker.watching_media.as_ref(), Some(&media));
+        assert_eq!(worker.generation, 4);
+        assert!(worker.previous_watching.is_none());
+    }
+
+    #[test]
+    fn a_failed_verification_keeps_the_old_movie_playing() {
+        let (player, _commands) = player::Player::test_channel();
+        let mut worker = Worker::new(player, Instant::now());
+        let media = Media {
+            hash: "a".repeat(64),
+            bytes: 42,
+        };
+        pending_open_with_a_playing_movie(&mut worker, &media);
+        worker.file_event(FileResult {
+            generation: 5,
+            event: FileEvent::Finished(Err("failed".into())),
+        });
+        assert_eq!(worker.view.error.as_deref(), Some("failed"));
+        assert!(worker.view.watching);
+        assert_eq!(worker.watching_media.as_ref(), Some(&media));
+    }
+
+    #[test]
+    fn cancel_open_keeps_the_old_movie_playing() {
+        let (player, _commands) = player::Player::test_channel();
+        let mut worker = Worker::new(player, Instant::now());
+        let media = Media {
+            hash: "a".repeat(64),
+            bytes: 42,
+        };
+        pending_open_with_a_playing_movie(&mut worker, &media);
+        worker.cancel_open();
+        assert!(worker.view.watching);
+        assert_eq!(worker.watching_media.as_ref(), Some(&media));
+        assert!(worker.previous_watching.is_none());
     }
 }

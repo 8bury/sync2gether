@@ -555,7 +555,7 @@ mod tests {
         let mut worker = Worker::new(player, now);
         worker.view.role = Role::Guest;
         worker.view.connected = true;
-        worker.generation = 1;
+        worker.set_generation(1);
         worker.presence.media = Some(Media {
             hash: "a".repeat(64),
             bytes: 4096,
@@ -602,7 +602,7 @@ mod tests {
         let mut worker = guest_worker(now);
         worker.player_event(player::Event::Error("falha".into()));
         assert!(worker.player_failed);
-        worker.set_generation(worker.next_generation + 1);
+        worker.set_generation(worker.generation + 1);
         assert!(!worker.player_failed);
     }
 

@@ -14,8 +14,12 @@ pub(super) struct SharedSubtitle {
 }
 
 pub(super) enum SubtitleLoad {
-    External(Result<Option<(PathBuf, String, Vec<SubtitleChunk>)>, String>),
+    External {
+        id: u64,
+        result: Result<Option<(PathBuf, String, Vec<SubtitleChunk>)>, String>,
+    },
     Embedded {
+        id: u64,
         track: u8,
         result: Result<Vec<SubtitleChunk>, String>,
     },
@@ -69,28 +73,33 @@ impl Worker {
             let result = selected
                 .map(|path| load_subtitle_file(path, id))
                 .transpose();
-            let _ = tx.blocking_send(SubtitleLoad::External(result));
+            let _ = tx.blocking_send(SubtitleLoad::External { id, result });
         });
     }
 
     pub(super) fn subtitle_event(&mut self, loaded: SubtitleLoad) {
-        if self.view.role != Role::Host {
+        let id = match &loaded {
+            SubtitleLoad::External { id, .. } | SubtitleLoad::Embedded { id, .. } => *id,
+        };
+        if self.view.role != Role::Host || id != self.subtitle_id {
             return;
         }
         match loaded {
-            SubtitleLoad::External(Ok(Some((path, name, chunks)))) => {
-                self.view.error = None;
-                self.view.shared_subtitle = Some(name);
-                self.shared_subtitle = Some(SharedSubtitle { chunks });
-                self.player(player::Command::AddSubtitle(path));
-                self.queue_shared_subtitle();
-                self.drain_subtitle_outbox();
-            }
-            SubtitleLoad::External(Ok(None)) => {}
-            SubtitleLoad::External(Err(error)) => {
-                self.view.error = Some(error);
-            }
-            SubtitleLoad::Embedded { track, result } => {
+            SubtitleLoad::External { result, .. } => match result {
+                Ok(Some((path, name, chunks))) => {
+                    self.view.error = None;
+                    self.view.shared_subtitle = Some(name);
+                    self.shared_subtitle = Some(SharedSubtitle { chunks });
+                    self.player(player::Command::AddSubtitle(path));
+                    self.queue_shared_subtitle();
+                    self.drain_subtitle_outbox();
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    self.view.error = Some(error);
+                }
+            },
+            SubtitleLoad::Embedded { track, result, .. } => {
                 if !self.view.connected || !self.host.guest_is_web() {
                     return;
                 }
@@ -133,7 +142,7 @@ impl Worker {
                 split_chunks_for_track(id, &name, &vtt, Some(track))
                     .map_err(|_| "Falha ao fatiar legenda embutida.".to_owned())
             });
-            let _ = tx.blocking_send(SubtitleLoad::Embedded { track, result });
+            let _ = tx.blocking_send(SubtitleLoad::Embedded { id, track, result });
         });
     }
 
@@ -263,5 +272,48 @@ mod tests {
         assert!(outbox.is_empty());
         assert_eq!(index_of(&receiver.try_recv().unwrap()), 1);
         assert_eq!(index_of(&receiver.try_recv().unwrap()), 2);
+    }
+
+    fn loaded_chunks(id: u64) -> Vec<SubtitleChunk> {
+        vec![SubtitleChunk {
+            id,
+            name: "filme.vtt".into(),
+            index: 1,
+            total: 1,
+            data: "WEBVTT".into(),
+            track: None,
+        }]
+    }
+
+    #[test]
+    fn a_result_from_an_older_subtitle_request_is_dropped() {
+        let (player, commands) = player::Player::test_channel();
+        let mut worker = Worker::new(player, std::time::Instant::now());
+        worker.view.role = Role::Host;
+        worker.subtitle_id = 7;
+        worker.subtitle_event(SubtitleLoad::External {
+            id: 6,
+            result: Ok(Some((
+                PathBuf::from("primeira.vtt"),
+                "primeira.vtt".into(),
+                loaded_chunks(6),
+            ))),
+        });
+        assert!(worker.view.shared_subtitle.is_none());
+        assert!(worker.shared_subtitle.is_none());
+        assert!(commands.try_recv().is_err());
+        worker.subtitle_event(SubtitleLoad::External {
+            id: 7,
+            result: Ok(Some((
+                PathBuf::from("segunda.vtt"),
+                "segunda.vtt".into(),
+                loaded_chunks(7),
+            ))),
+        });
+        assert_eq!(worker.view.shared_subtitle.as_deref(), Some("segunda.vtt"));
+        assert!(matches!(
+            commands.try_recv().unwrap(),
+            player::Command::AddSubtitle(_)
+        ));
     }
 }

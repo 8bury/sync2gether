@@ -173,6 +173,13 @@ struct State {
     generations: u64,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum Pipe {
+    Taken,
+    Full,
+    Gone,
+}
+
 impl State {
     fn new_generation(&mut self) -> u64 {
         self.generations += 1;
@@ -187,16 +194,20 @@ impl State {
         }
     }
 
-    fn take_pipe(&mut self, room: &str, generation: u64, limit: usize) -> bool {
-        let Some(existing) = self.rooms.get_mut(room) else {
-            return false;
+    fn take_pipe(&mut self, room: &str, generation: u64, limit: usize) -> Pipe {
+        let Some(existing) = self
+            .rooms
+            .get_mut(room)
+            .filter(|existing| existing.generation == generation)
+        else {
+            return Pipe::Gone;
         };
-        if existing.generation != generation || existing.pipes >= limit {
-            return false;
+        if existing.pipes >= limit {
+            return Pipe::Full;
         }
         existing.pipes += 1;
         self.pipes += 1;
-        true
+        Pipe::Taken
     }
 
     fn release_pipe(&mut self, room: &str, generation: u64) {
@@ -619,9 +630,8 @@ impl Server {
         let host = timeout(self.limits.accept, delivered).await;
         {
             let mut state = self.state.lock().unwrap();
-            if let Some(pending) = state.tickets.remove(&ticket) {
-                state.leave_pending(&pending.room, pending.generation);
-            }
+            state.tickets.remove(&ticket);
+            state.leave_pending(&room, generation);
         }
         let Ok(Ok((mut host, host_admission))) = host else {
             return reply(&mut stream, &Reply::Away).await;
@@ -630,8 +640,10 @@ impl Server {
             let mut state = self.state.lock().unwrap();
             state.take_pipe(&room, generation, self.limits.pipes_per_room)
         };
-        if !reserved {
-            return reply(&mut stream, &Reply::Limited).await;
+        match reserved {
+            Pipe::Taken => {}
+            Pipe::Full => return reply(&mut stream, &Reply::Limited).await,
+            Pipe::Gone => return reply(&mut stream, &Reply::Away).await,
         }
         let paired = match reply(&mut host, &Reply::Paired).await {
             Ok(()) => reply(&mut stream, &Reply::Paired).await,
@@ -848,6 +860,7 @@ mod tests {
             .count();
         assert_eq!(paired, 1);
         assert_eq!(server.stats().pipes, 1);
+        assert_eq!(room_pending(&server, "4821"), 0);
         a.abort();
         b.abort();
     }

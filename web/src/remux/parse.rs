@@ -18,7 +18,7 @@ pub(super) struct VideoTrackMeta {
     pub track_number: u64,
     pub sample_entry: SampleEntry,
     pub codec_string: String,
-    pub default_duration_ticks: u64,
+    pub default_duration_ns: u64,
 }
 
 #[derive(Clone, Debug)]
@@ -70,15 +70,15 @@ pub(super) fn parse_video_track(track: &TrackEntry) -> Result<VideoTrackMeta, St
     };
     let codec_str =
         codec_string::from_sample_entry(&sample_entry).unwrap_or_else(|_| "avc1.64001f".to_owned());
-    let default_duration_ticks = track
+    let default_duration_ns = track
         .default_duration()
-        .map(|d| (d.get() / 1_000_000).max(1))
-        .unwrap_or(33);
+        .map(|d| d.get())
+        .unwrap_or(33_000_000);
     Ok(VideoTrackMeta {
         track_number: track.track_number().get(),
         sample_entry,
         codec_string: codec_str,
-        default_duration_ticks,
+        default_duration_ns,
     })
 }
 

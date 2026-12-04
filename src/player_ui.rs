@@ -332,6 +332,9 @@ pub(crate) fn draw(
             ui.spacing_mut().slider_width = ui.available_width();
             ui.spacing_mut().interact_size.y = 18.0;
             ui.visuals_mut().handle_shape = egui::style::HandleShape::Circle;
+            if !can_seek {
+                inputs.seek = None;
+            }
             let mut seek = inputs.seek.unwrap_or(view.player.position);
             let response = ui
                 .scope(|ui| {

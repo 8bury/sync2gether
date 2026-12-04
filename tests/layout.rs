@@ -133,6 +133,37 @@ fn key(key: egui::Key) -> egui::Event {
         modifiers: egui::Modifiers::NONE,
     }
 }
+
+#[test]
+fn a_progress_drag_is_dropped_when_the_bar_cannot_be_seeked() {
+    use sync2gether::{
+        player::Status,
+        runtime::{Role, View},
+    };
+    let ctx = pt_br();
+    let mut inputs = ui::Inputs::default();
+    inputs.player.fullscreen = true;
+    inputs.seek = Some(42.0);
+    let view = View {
+        role: Role::Guest,
+        matched: false,
+        player: Status {
+            loaded: true,
+            paused: false,
+            position: 20.0,
+            duration: 120.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let actions = player_frame(&ctx, &view, &mut inputs, 0.0, vec![]);
+    assert!(actions.is_empty());
+    assert!(
+        inputs.seek.is_none(),
+        "a pending drag must not freeze the bar once seeking is refused"
+    );
+}
+
 #[test]
 fn player_controls_hide_reappear_and_keep_room_commands_coordinated() {
     use sync2gether::{

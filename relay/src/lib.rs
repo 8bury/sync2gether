@@ -159,7 +159,6 @@ struct Room {
 }
 struct Ticket {
     room: String,
-    generation: u64,
     deliver: oneshot::Sender<(RelayStream, Admission)>,
 }
 #[derive(Default)]
@@ -611,7 +610,6 @@ impl Server {
                                 ticket,
                                 Ticket {
                                     room: room.clone(),
-                                    generation,
                                     deliver,
                                 },
                             );

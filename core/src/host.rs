@@ -129,6 +129,7 @@ pub struct Host {
     player_operation: Option<(u64, u64)>,
     prepared: Option<u64>,
     scheduled: Option<u64>,
+    starting: Option<u64>,
     last_pause: Option<u64>,
     failed: Option<u64>,
     recover: bool,
@@ -171,6 +172,7 @@ impl Host {
             player_operation: None,
             prepared: None,
             scheduled: None,
+            starting: None,
             last_pause: None,
             failed: None,
             recover: false,
@@ -467,7 +469,7 @@ impl Host {
         self.player = status;
         self.refresh_presence(now);
         if self.presence.blocked
-            && let Some(id) = self.scheduled
+            && let Some(id) = self.starting
         {
             self.operation_failed(id, now);
         }
@@ -646,6 +648,7 @@ impl Host {
                     }
                     let token = self.player_operation.unwrap().0;
                     self.scheduled = Some(t.id);
+                    self.starting = Some(t.id);
                     self.scheduled_start_ms = Some(start);
                     self.player_cmd(PlayerCommand::Schedule {
                         token,
@@ -720,6 +723,7 @@ impl Host {
         self.player_operation = None;
         self.prepared = None;
         self.scheduled = None;
+        self.starting = None;
         self.last_pause = None;
         self.controller.reset(now);
         self.player_cmd(PlayerCommand::Pause { paused: true });
@@ -728,9 +732,8 @@ impl Host {
 
     fn clear_operation(&mut self) {
         self.requested = None;
-        self.player_operation = None;
         self.prepared = None;
-        self.scheduled = None;
+        self.starting = None;
         self.scheduled_start_ms = None;
     }
 
@@ -1028,6 +1031,30 @@ mod tests {
         assert!(host.presence().buffering);
         host.control(Control::Play, Side::Host, resume_at + 30.0);
         assert!(!host.presence().buffering);
+    }
+
+    #[test]
+    fn a_start_reported_after_the_transition_ends_is_still_recorded() {
+        let mut host = ready_host(0.0, false);
+        host.control(Control::Play, Side::Host, 100.0);
+        let token = host
+            .take_outputs()
+            .iter()
+            .find_map(|o| match o {
+                HostOutput::Player(PlayerCommand::Prepare { token, .. }) => Some(*token),
+                _ => None,
+            })
+            .unwrap();
+        let wire = host.snapshot().unwrap().transition.as_ref().unwrap().id;
+        host.player_prepared(token, 110.0);
+        host.receive_message(Message::Prepared { id: wire }, 120.0, 120.0);
+        host.receive_message(Message::Armed { id: wire }, 140.0, 140.0);
+        let start_at = host.scheduled_start_ms().unwrap();
+        host.player_status(host_player(start_at + 10.0, 0.01, false), start_at + 10.0);
+        host.progress(start_at + 10.0);
+        assert!(host.snapshot().unwrap().transition.is_none());
+        host.player_started(token, start_at, start_at + 20.0);
+        assert_eq!(host.last_start_id(), Some(wire));
     }
 
     #[test]

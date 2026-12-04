@@ -152,6 +152,7 @@ pub struct Guest {
     requested: Option<u64>,
     prepared: Option<u64>,
     scheduled: Option<u64>,
+    starting: Option<u64>,
     failed: Option<u64>,
     last_pause: Option<u64>,
     player_operation: Option<(u64, u64)>,
@@ -195,6 +196,7 @@ impl Guest {
             requested: None,
             prepared: None,
             scheduled: None,
+            starting: None,
             failed: None,
             last_pause: None,
             player_operation: None,
@@ -353,7 +355,7 @@ impl Guest {
         self.player = status;
         self.refresh_presence();
         if self.presence.blocked
-            && let Some(id) = self.scheduled
+            && let Some(id) = self.starting
         {
             self.operation_failed(id);
         }
@@ -667,6 +669,7 @@ impl Guest {
         self.player_operation = None;
         self.prepared = None;
         self.scheduled = None;
+        self.starting = None;
         self.scheduled_start_ms = None;
         self.last_pause = None;
         self.controller.reset(self.now);
@@ -676,9 +679,8 @@ impl Guest {
 
     fn clear_operation(&mut self) {
         self.requested = None;
-        self.player_operation = None;
         self.prepared = None;
-        self.scheduled = None;
+        self.starting = None;
         self.scheduled_start_ms = None;
     }
 
@@ -827,6 +829,7 @@ impl Guest {
                     }
                     let token = self.player_operation.map_or(0, |(token, _)| token);
                     self.scheduled = Some(t.id);
+                    self.starting = Some(t.id);
                     self.scheduled_start_ms = Some(start);
                     self.command(Command::Schedule {
                         token,
@@ -848,7 +851,7 @@ impl Guest {
     fn progress(&mut self) {
         self.refresh_presence();
         if (!self.clock.ready(self.now) || !self.presence.ready || self.presence.blocked)
-            && let Some(id) = self.scheduled
+            && let Some(id) = self.starting
         {
             self.operation_failed(id);
         }

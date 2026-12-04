@@ -223,6 +223,7 @@ struct Worker {
     player_operation: Option<(u64, u64)>,
     prepared: Option<u64>,
     scheduled: Option<u64>,
+    starting: Option<u64>,
     last_pause: Option<u64>,
     failed: Option<u64>,
     network: Option<JoinHandle<()>>,
@@ -293,6 +294,7 @@ impl Worker {
             player_operation: None,
             prepared: None,
             scheduled: None,
+            starting: None,
             last_pause: None,
             failed: None,
             network: None,
@@ -377,6 +379,7 @@ impl Worker {
         self.player_operation = None;
         self.prepared = None;
         self.scheduled = None;
+        self.starting = None;
         self.last_pause = None;
         self.controller.reset(self.now());
         self.player(player::Command::Pause(true));
@@ -385,9 +388,8 @@ impl Worker {
 
     fn clear_operation(&mut self) {
         self.requested = None;
-        self.player_operation = None;
         self.prepared = None;
-        self.scheduled = None;
+        self.starting = None;
         self.view.scheduled_start_ms = None;
     }
 

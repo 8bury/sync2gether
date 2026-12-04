@@ -225,7 +225,7 @@ impl Worker {
                 self.view.player = status;
                 self.refresh_presence();
                 if self.presence.blocked
-                    && let Some(id) = self.scheduled
+                    && let Some(id) = self.starting
                 {
                     self.operation_failed(id);
                 }
@@ -462,6 +462,7 @@ impl Worker {
                         return;
                     };
                     self.scheduled = Some(t.id);
+                    self.starting = Some(t.id);
                     self.view.scheduled_start_ms = Some(start);
                     self.player(player::Command::Schedule {
                         id: self.player_operation.unwrap().0,
@@ -493,7 +494,7 @@ impl Worker {
         }
         self.refresh_presence();
         if (!self.clock.ready(self.now()) || !self.presence.ready || self.presence.blocked)
-            && let Some(id) = self.scheduled
+            && let Some(id) = self.starting
         {
             self.operation_failed(id);
         }

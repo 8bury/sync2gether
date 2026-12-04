@@ -1,10 +1,13 @@
-use super::{Role, Worker};
+use super::{Role, Worker, link_lost};
 use crate::{
     player,
     protocol::{MAX_SUBTITLE_BYTES, Message, SubtitleChunk},
 };
-use std::path::PathBuf;
+use std::{collections::VecDeque, path::PathBuf};
 use sync2gether_core::subtitle::{SubtitleError, from_bytes, split_chunks, split_chunks_for_track};
+use tokio::sync::mpsc;
+
+const OUTBOX_RESERVE: usize = 16;
 
 pub(super) struct SharedSubtitle {
     chunks: Vec<SubtitleChunk>,
@@ -179,14 +182,86 @@ impl Worker {
         let Some(outgoing) = &self.outgoing else {
             return;
         };
-        while outgoing.capacity() > 16 {
-            let Some(message) = self.subtitle_outbox.pop_front() else {
-                break;
-            };
-            if outgoing.try_send(message).is_err() {
-                self.disconnected();
-                break;
+        if drain_subtitle_outbox(&mut self.subtitle_outbox, outgoing) {
+            self.disconnected();
+        }
+    }
+}
+
+fn drain_subtitle_outbox(outbox: &mut VecDeque<Message>, outgoing: &mpsc::Sender<Message>) -> bool {
+    while outgoing.capacity() > OUTBOX_RESERVE {
+        let Some(message) = outbox.pop_front() else {
+            break;
+        };
+        match outgoing.try_send(message) {
+            Ok(()) => {}
+            Err(error) => {
+                let lost = link_lost(&error);
+                outbox.push_front(error.into_inner());
+                return lost;
             }
         }
+    }
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn subtitle(index: u32) -> Message {
+        Message::SubtitleChunk(Box::new(SubtitleChunk {
+            id: 1,
+            name: "filme.vtt".into(),
+            index,
+            total: 3,
+            data: format!("WEBVTT {index}"),
+            track: None,
+        }))
+    }
+
+    fn index_of(message: &Message) -> u32 {
+        match message {
+            Message::SubtitleChunk(chunk) => chunk.index,
+            other => panic!("expected a subtitle chunk, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_link_that_only_has_the_reserve_left_keeps_the_rest_of_the_outbox() {
+        let (outgoing, mut receiver) = mpsc::channel(64);
+        while outgoing.capacity() > OUTBOX_RESERVE + 1 {
+            outgoing.try_send(subtitle(0)).unwrap();
+        }
+        let filled = 64 - outgoing.capacity();
+        let mut outbox = VecDeque::from([subtitle(1), subtitle(2)]);
+        assert!(!drain_subtitle_outbox(&mut outbox, &outgoing));
+        assert_eq!(outbox.len(), 1);
+        assert_eq!(index_of(&outbox[0]), 2);
+        assert_eq!(outgoing.capacity(), OUTBOX_RESERVE);
+        for _ in 0..filled {
+            assert_eq!(index_of(&receiver.try_recv().unwrap()), 0);
+        }
+        assert_eq!(index_of(&receiver.try_recv().unwrap()), 1);
+    }
+
+    #[test]
+    fn a_closed_link_is_lost_and_keeps_the_pending_chunk() {
+        let (outgoing, receiver) = mpsc::channel(64);
+        drop(receiver);
+        let mut outbox = VecDeque::from([subtitle(1), subtitle(2)]);
+        assert!(drain_subtitle_outbox(&mut outbox, &outgoing));
+        assert_eq!(outbox.len(), 2);
+        assert_eq!(index_of(&outbox[0]), 1);
+    }
+
+    #[test]
+    fn an_open_link_drains_every_queued_chunk() {
+        let (outgoing, mut receiver) = mpsc::channel(64);
+        let mut outbox = VecDeque::from([subtitle(1), subtitle(2)]);
+        assert!(!drain_subtitle_outbox(&mut outbox, &outgoing));
+        assert!(outbox.is_empty());
+        assert_eq!(index_of(&receiver.try_recv().unwrap()), 1);
+        assert_eq!(index_of(&receiver.try_recv().unwrap()), 2);
     }
 }

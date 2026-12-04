@@ -219,6 +219,9 @@ impl Worker {
                 {
                     self.view.watching = true;
                 }
+                if status.loaded && !status.blocked && !status.ended {
+                    self.player_failed = false;
+                }
                 self.view.player = status;
                 self.refresh_presence();
                 if self.presence.blocked
@@ -265,8 +268,7 @@ impl Worker {
             }
             player::Event::Error(error) => {
                 self.view.error = Some(error);
-                self.presence.ready = false;
-                self.presence.blocked = true;
+                self.player_failed = true;
                 self.control(Control::Pause);
             }
         }
@@ -334,8 +336,12 @@ impl Worker {
             && p.generation == self.generation
             && self.presence.media.is_some()
             && self.fatal_error.is_none()
+            && !self.player_failed
             && now - p.measured_ms < 1500.0;
-        self.presence.blocked = p.blocked || self.presence.buffering || self.fatal_error.is_some();
+        self.presence.blocked = p.blocked
+            || self.presence.buffering
+            || self.fatal_error.is_some()
+            || self.player_failed;
         self.presence.ended = p.ended;
         self.presence.duration = p.duration;
         self.presence.clock_ready = self.clock.ready(now);
@@ -542,6 +548,63 @@ impl Worker {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::protocol::Media;
+
+    fn guest_worker(now: Instant) -> Worker {
+        let (player, _commands) = player::Player::test_channel();
+        let mut worker = Worker::new(player, now);
+        worker.view.role = Role::Guest;
+        worker.view.connected = true;
+        worker.set_generation(1);
+        worker.presence.media = Some(Media {
+            hash: "a".repeat(64),
+            bytes: 4096,
+        });
+        worker.view.player = player::Status {
+            generation: 1,
+            measured_ms: worker.now(),
+            duration: 60.0,
+            loaded: true,
+            ..Default::default()
+        };
+        worker
+    }
+
+    fn status(now: f64) -> player::Status {
+        player::Status {
+            generation: 1,
+            measured_ms: now,
+            duration: 60.0,
+            loaded: true,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_guest_player_error_lasts_until_the_player_is_healthy() {
+        let now = Instant::now();
+        let mut worker = guest_worker(now);
+        worker.refresh_presence();
+        assert!(worker.presence.ready);
+
+        worker.player_event(player::Event::Error("falha".into()));
+        assert!(!worker.presence.ready);
+        assert!(worker.presence.blocked);
+
+        worker.player_event(player::Event::Status(status(worker.now())));
+        assert!(worker.presence.ready);
+        assert!(!worker.presence.blocked);
+    }
+
+    #[test]
+    fn a_guest_player_error_does_not_follow_the_next_generation() {
+        let now = Instant::now();
+        let mut worker = guest_worker(now);
+        worker.player_event(player::Event::Error("falha".into()));
+        assert!(worker.player_failed);
+        worker.set_generation(worker.generation + 1);
+        assert!(!worker.player_failed);
+    }
 
     #[test]
     fn a_scheduled_start_needs_a_usable_lead() {

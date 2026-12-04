@@ -30,7 +30,7 @@ impl Worker {
             cancel.store(true, Ordering::Relaxed);
         }
         if self.view.loading {
-            self.generation = self.view.player.generation;
+            self.set_generation(self.view.player.generation);
             self.presence = self.previous.take().unwrap_or_default();
         }
         self.view.loading = false;
@@ -44,7 +44,7 @@ impl Worker {
         }
         self.previous = Some(self.presence.clone());
         self.next_generation += 1;
-        self.generation = self.next_generation;
+        self.set_generation(self.next_generation);
         let generation = self.generation;
         self.view.loading = true;
         self.view.watching = false;
@@ -168,12 +168,12 @@ impl Worker {
                         self.player(player::Command::Load(path, self.generation));
                     }
                     Ok(None) => {
-                        self.generation = self.view.player.generation;
+                        self.set_generation(self.view.player.generation);
                         self.presence = self.previous.take().unwrap_or_default();
                     }
                     Err(error) => {
                         self.view.error = Some(error);
-                        self.generation = self.view.player.generation;
+                        self.set_generation(self.view.player.generation);
                         self.presence = self.previous.take().unwrap_or_default();
                     }
                 }

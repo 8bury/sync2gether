@@ -166,6 +166,7 @@ pub struct Guest {
     peer: Option<String>,
     notice: Option<String>,
     error: Option<String>,
+    player_failed: bool,
     scheduled_start_ms: Option<f64>,
     last_heartbeat: f64,
     last_correct: f64,
@@ -208,6 +209,7 @@ impl Guest {
             peer: None,
             notice: None,
             error: None,
+            player_failed: false,
             scheduled_start_ms: None,
             last_heartbeat: f64::NEG_INFINITY,
             last_correct: f64::NEG_INFINITY,
@@ -319,6 +321,7 @@ impl Guest {
 
     pub fn set_media(&mut self, media: Option<Media>, file_name: Option<String>) -> u64 {
         self.generation += 1;
+        self.player_failed = false;
         self.presence.media = media;
         self.presence.file_name =
             file_name.filter(|name| sync2gether_core::protocol::valid_file_name(name));
@@ -328,6 +331,7 @@ impl Guest {
         self.generation
     }
     pub fn set_loading(&mut self, file_name: Option<String>, verification: Option<Verification>) {
+        self.player_failed = false;
         self.presence.loading = true;
         self.presence.media = None;
         self.presence.file_name =
@@ -342,6 +346,9 @@ impl Guest {
         self.now = now;
         if status.generation != self.generation {
             return;
+        }
+        if status.loaded && !status.blocked && !status.ended {
+            self.player_failed = false;
         }
         self.player = status;
         self.refresh_presence();
@@ -389,8 +396,7 @@ impl Guest {
     pub fn player_error(&mut self, error: String, now: f64) {
         self.now = now;
         self.error = Some(error);
-        self.presence.ready = false;
-        self.presence.blocked = true;
+        self.player_failed = true;
         self.control(Control::Pause, now);
         self.progress();
     }
@@ -728,8 +734,9 @@ impl Guest {
         presence.ready = p.loaded
             && p.generation == self.generation
             && presence.media.is_some()
+            && !self.player_failed
             && now - p.measured_ms < STATUS_FRESH_MS;
-        presence.blocked = p.blocked || buffering;
+        presence.blocked = p.blocked || buffering || self.player_failed;
         presence.ended = p.ended;
         presence.duration = if p.duration.is_finite() {
             p.duration.max(0.0)
@@ -883,5 +890,72 @@ impl Guest {
             Correction::Speed(speed) => self.set_speed(speed),
             Correction::None => self.set_speed(1.0),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn loaded_guest() -> Guest {
+        let mut guest = Guest::new("4821-gato-lua", "Firefox").unwrap();
+        guest.connected = true;
+        guest.generation = 1;
+        guest.presence.media = Some(Media {
+            hash: "a".repeat(64),
+            bytes: 4096,
+        });
+        guest.player = PlayerStatus {
+            generation: 1,
+            duration: 60.0,
+            loaded: true,
+            ..Default::default()
+        };
+        guest.refresh_presence();
+        guest
+    }
+
+    fn healthy_status(now: f64) -> PlayerStatus {
+        PlayerStatus {
+            generation: 1,
+            measured_ms: now,
+            duration: 60.0,
+            loaded: true,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_player_error_keeps_the_guest_blocked_until_the_player_is_healthy() {
+        let mut guest = loaded_guest();
+        assert!(guest.presence.ready);
+        assert!(!guest.presence.blocked);
+
+        guest.player_error("falha".into(), 10.0);
+        assert!(!guest.presence.ready);
+        assert!(guest.presence.blocked);
+
+        guest.refresh_presence();
+        assert!(!guest.presence.ready);
+        assert!(guest.presence.blocked);
+
+        guest.player_status(healthy_status(20.0), 20.0);
+        assert!(guest.presence.ready);
+        assert!(!guest.presence.blocked);
+    }
+
+    #[test]
+    fn new_media_clears_the_player_error() {
+        let mut guest = loaded_guest();
+        guest.player_error("falha".into(), 10.0);
+        assert!(guest.player_failed);
+        guest.set_media(
+            Some(Media {
+                hash: "b".repeat(64),
+                bytes: 4096,
+            }),
+            Some("outro.mkv".into()),
+        );
+        assert!(!guest.player_failed);
     }
 }

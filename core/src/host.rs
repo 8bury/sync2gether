@@ -136,6 +136,7 @@ pub struct Host {
     watching_media: Option<Media>,
     buffer_latch: BufferLatch,
     fatal_error: bool,
+    player_failed: bool,
     stream_errored: bool,
     peer_left: bool,
     scheduled_start_ms: Option<f64>,
@@ -177,6 +178,7 @@ impl Host {
             watching_media: None,
             buffer_latch: BufferLatch::Idle,
             fatal_error: false,
+            player_failed: false,
             stream_errored: false,
             peer_left: false,
             scheduled_start_ms: None,
@@ -264,6 +266,9 @@ impl Host {
     }
 
     pub fn set_generation(&mut self, generation: u64) {
+        if generation != self.generation {
+            self.player_failed = false;
+        }
         self.generation = generation;
     }
 
@@ -285,6 +290,7 @@ impl Host {
 
     pub fn begin_loading(&mut self, generation: u64, now: f64) {
         self.generation = generation;
+        self.player_failed = false;
         self.watching = false;
         self.watching_media = None;
         self.buffer_latch = BufferLatch::Idle;
@@ -302,6 +308,7 @@ impl Host {
         self.session.state.position = 0.0;
         self.session.state.host_ms = now;
         self.reset_operation(now);
+        self.player_failed = false;
         self.presence.media = Some(media);
         self.presence.ready = false;
         self.presence.streaming = false;
@@ -454,6 +461,9 @@ impl Host {
             self.progress(now);
             return;
         }
+        if status.loaded && !status.blocked && !status.ended {
+            self.player_failed = false;
+        }
         self.player = status;
         self.refresh_presence(now);
         if self.presence.blocked
@@ -500,8 +510,7 @@ impl Host {
     }
 
     pub fn player_error(&mut self, now: f64) {
-        self.presence.ready = false;
-        self.presence.blocked = true;
+        self.player_failed = true;
         self.control(Control::Pause, Side::Host, now);
         self.progress(now);
     }
@@ -546,8 +555,10 @@ impl Host {
             && p.generation == self.generation
             && self.presence.media.is_some()
             && !self.fatal_error
+            && !self.player_failed
             && now - p.measured_ms < STATUS_FRESH_MS;
-        self.presence.blocked = p.blocked || self.presence.buffering || self.fatal_error;
+        self.presence.blocked =
+            p.blocked || self.presence.buffering || self.fatal_error || self.player_failed;
         self.presence.ended = p.ended;
         self.presence.duration = if p.duration.is_finite() {
             p.duration.max(0.0)
@@ -642,9 +653,13 @@ impl Host {
                     });
                 }
             }
-        } else if state.paused && self.last_pause != Some(state.revision) {
-            self.reset_operation(now);
-            self.last_pause = Some(state.revision);
+        } else if state.paused {
+            if self.last_pause != Some(state.revision) {
+                self.reset_operation(now);
+                self.last_pause = Some(state.revision);
+            }
+        } else {
+            self.clear_operation();
         }
     }
 
@@ -709,6 +724,14 @@ impl Host {
         self.controller.reset(now);
         self.player_cmd(PlayerCommand::Pause { paused: true });
         self.set_speed(1.0);
+    }
+
+    fn clear_operation(&mut self) {
+        self.requested = None;
+        self.player_operation = None;
+        self.prepared = None;
+        self.scheduled = None;
+        self.scheduled_start_ms = None;
     }
 
     fn operation_failed(&mut self, id: u64, now: f64) {
@@ -1005,6 +1028,89 @@ mod tests {
         assert!(host.presence().buffering);
         host.control(Control::Play, Side::Host, resume_at + 30.0);
         assert!(!host.presence().buffering);
+    }
+
+    #[test]
+    fn buffering_after_a_finished_start_waits_instead_of_cancelling_playback() {
+        let mut host = ready_host(0.0, false);
+        host.control(Control::Play, Side::Host, 100.0);
+        let outputs = host.take_outputs();
+        let token = outputs
+            .iter()
+            .find_map(|o| match o {
+                HostOutput::Player(PlayerCommand::Prepare { token, .. }) => Some(*token),
+                _ => None,
+            })
+            .unwrap();
+        let wire = host.snapshot().unwrap().transition.as_ref().unwrap().id;
+        host.player_prepared(token, 110.0);
+        host.receive_message(Message::Prepared { id: wire }, 120.0, 120.0);
+        host.receive_message(Message::Armed { id: wire }, 140.0, 140.0);
+        let start_at = host.scheduled_start_ms().unwrap();
+        host.player_started(token, start_at, start_at);
+        host.player_status(host_player(start_at + 10.0, 0.01, false), start_at + 10.0);
+        host.progress(start_at + 10.0);
+        assert!(!host.snapshot().unwrap().paused);
+        assert!(host.snapshot().unwrap().transition.is_none());
+        host.take_outputs();
+
+        let buffered_at = start_at + 5_000.0;
+        let mut buffering = host_player(buffered_at, 0.5, false);
+        buffering.buffering = true;
+        buffering.blocked = true;
+        host.player_status(buffering, buffered_at);
+        let outputs = host.take_outputs();
+        assert!(
+            !outputs
+                .iter()
+                .any(|o| matches!(o, HostOutput::Notice(HostNotice::StartCancelled))),
+            "mid movie buffering must not cancel the start that already finished"
+        );
+        assert!(host.snapshot().unwrap().paused);
+        assert!(
+            host.snapshot().unwrap().waiting_buffer,
+            "buffering must latch the room so it resumes by itself"
+        );
+
+        let clear_at = buffered_at + 200.0;
+        host.player_status(host_player(clear_at, 0.5, true), clear_at);
+        let recovered_at = clear_at + BUFFER_MIN_CLEAR_MS;
+        host.player_status(host_player(recovered_at, 0.5, true), recovered_at);
+        assert!(!host.presence().buffering);
+        let resume_at = recovered_at + AUTO_RESUME_STABLE_MS;
+        host.player_status(host_player(resume_at, 0.5, true), resume_at);
+        host.progress(resume_at);
+        assert!(
+            host.snapshot()
+                .unwrap()
+                .transition
+                .as_ref()
+                .is_some_and(|t| t.resume),
+            "the buffering latch must auto resume playback"
+        );
+    }
+
+    #[test]
+    fn player_error_keeps_presence_unready_until_a_healthy_status_arrives() {
+        let mut host = ready_host(0.0, false);
+        assert!(host.presence().ready);
+        host.player_error(100.0);
+        assert!(!host.presence().ready);
+        assert!(host.presence().blocked);
+        assert!(host.snapshot().unwrap().host.blocked);
+
+        host.heartbeat(150.0);
+        assert!(!host.presence().ready);
+        assert!(host.snapshot().unwrap().host.blocked);
+
+        host.begin_loading(2, 200.0);
+        host.set_generation(2);
+        host.set_media_loaded(media(), 250.0);
+        let mut status = host_player(300.0, 0.0, true);
+        status.generation = 2;
+        host.player_status(status, 300.0);
+        assert!(host.presence().ready);
+        assert!(!host.presence().blocked);
     }
 
     #[test]

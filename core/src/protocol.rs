@@ -11,6 +11,7 @@ pub const MAX_AUDIO_TRACKS: usize = 32;
 pub const MAX_SUBTITLE_TRACKS: usize = 32;
 pub const MAX_MSE_SEGMENTS: u32 = 100_000;
 pub const MAX_MSE_SEGMENT_BYTES: usize = 32 * 1024 * 1024;
+pub const MAX_CLOCK_MS: f64 = 3000.0;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Media {
@@ -360,9 +361,9 @@ impl Presence {
             && self.duration.is_finite()
             && self.duration >= 0.0
             && self.rtt_ms.is_finite()
-            && (0.0..=3000.0).contains(&self.rtt_ms)
+            && (0.0..=MAX_CLOCK_MS).contains(&self.rtt_ms)
             && self.uncertainty_ms.is_finite()
-            && (0.0..=3000.0).contains(&self.uncertainty_ms)
+            && (0.0..=MAX_CLOCK_MS).contains(&self.uncertainty_ms)
             && self.playback.as_ref().is_none_or(Playback::valid)
             && self
                 .stream_progress

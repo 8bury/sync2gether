@@ -452,9 +452,13 @@ impl Worker {
                     self.send(Message::Armed { id: t.id });
                 }
             }
-        } else if state.paused && self.last_pause != Some(state.revision) {
-            self.reset_operation();
-            self.last_pause = Some(state.revision);
+        } else if state.paused {
+            if self.last_pause != Some(state.revision) {
+                self.reset_operation();
+                self.last_pause = Some(state.revision);
+            }
+        } else {
+            self.clear_operation();
         }
     }
 

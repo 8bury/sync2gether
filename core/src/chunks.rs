@@ -12,7 +12,7 @@ pub fn table_digest(hashes: &[[u8; 32]]) -> String {
 }
 
 pub fn chunk_count(file_size: u64, chunk_size: u32) -> usize {
-    if file_size == 0 {
+    if file_size == 0 || chunk_size == 0 {
         0
     } else {
         file_size.div_ceil(u64::from(chunk_size)) as usize
@@ -58,7 +58,7 @@ impl Identifier {
             whole: blake3::Hasher::new(),
             hashes: Vec::new(),
             pending: Vec::new(),
-            chunk_size: chunk_size as usize,
+            chunk_size: chunk_size.max(1) as usize,
             bytes: 0,
         }
     }
@@ -124,5 +124,23 @@ mod tests {
         assert!(verify_table(&raw, &"0".repeat(64), data.len() as u64, 4096).is_err());
         assert!(chunk_matches(&expected_chunks[0], &data[..4096]));
         assert!(!chunk_matches(&expected_chunks[0], &data[1..4097]));
+    }
+
+    #[test]
+    fn chunk_count_rejects_a_zero_chunk_size() {
+        assert_eq!(chunk_count(0, 4096), 0);
+        assert_eq!(chunk_count(4096, 4096), 1);
+        assert_eq!(chunk_count(4097, 4096), 2);
+        assert_eq!(chunk_count(4096, 0), 0);
+    }
+
+    #[test]
+    fn identifier_never_loops_forever_on_a_zero_chunk_size() {
+        let mut id = Identifier::new(0);
+        id.update(&[1, 2, 3]);
+        let (media, hashes) = id.finish();
+        assert_eq!(media.bytes, 3);
+        assert_eq!(hashes.len(), 3);
+        assert_eq!(hashes[0], *blake3::hash(&[1u8]).as_bytes());
     }
 }

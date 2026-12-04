@@ -326,6 +326,13 @@ function unhex(text) {
   const pairs = text.match(/[0-9a-f]{2}/gi) || [];
   return new Uint8Array(pairs.map((p) => parseInt(p, 16)));
 }
+function safeDecode(value) {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
 
 function remember() {
   const key = app.guest?.resume_key();
@@ -1201,7 +1208,7 @@ export function bindEvents() {
     const code = value.includes("#") ? value.slice(value.indexOf("#") + 1) : value;
     player.unlock();
     show("connecting");
-    join(decodeURIComponent(code));
+    join(safeDecode(code));
   });
   $("again").addEventListener("click", () => {
     app.guest = null;
@@ -1429,7 +1436,7 @@ function boot() {
     ticker.onmessage = tick;
   } catch {}
 
-  const fragment = decodeURIComponent(location.hash.replace(/^#/, ""));
+  const fragment = safeDecode(location.hash.replace(/^#/, ""));
   if (fragment) {
     history.replaceState(null, "", location.pathname + location.search);
     show("connecting");

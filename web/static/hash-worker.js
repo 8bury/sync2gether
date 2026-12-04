@@ -5,9 +5,10 @@ const ready = init();
 
 self.onmessage = async (event) => {
   const { id, file, includeTable } = event.data;
+  let hasher = null;
   try {
     await ready;
-    const hasher = new FileHasher();
+    hasher = new FileHasher();
     let done = 0;
     let last = 0;
     while (done < file.size) {
@@ -26,16 +27,16 @@ self.onmessage = async (event) => {
       const chunkSize = FileHasher.chunk_size();
       const digest = hasher.digest();
       const hashTable = hasher.take_hash_table();
-      hasher.free();
       self.postMessage(
         { id, media, chunkSize, digest, hashTable },
         [hashTable.buffer],
       );
     } else {
-      hasher.free();
       self.postMessage({ id, media });
     }
   } catch (error) {
     self.postMessage({ id, error: String(error && error.message || error) });
+  } finally {
+    hasher?.free();
   }
 };

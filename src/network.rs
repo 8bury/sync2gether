@@ -18,6 +18,7 @@ pub mod secure;
 
 pub const SILENCE_TIMEOUT: Duration = Duration::from_secs(5);
 pub const FAREWELL: Duration = Duration::from_secs(1);
+const MAX_REFUSALS: u32 = 3;
 const OUTGOING: usize = 64;
 
 pub enum Event {
@@ -209,6 +210,7 @@ pub async fn host(
     }
 }
 pub async fn guest(addr: SocketAddr, key: String, events: mpsc::Sender<Event>, origin: Instant) {
+    let mut refusals = 0;
     loop {
         if let Ok(Ok(mut stream)) = timeout(Duration::from_secs(3), TcpStream::connect(addr)).await
         {
@@ -222,11 +224,26 @@ pub async fn guest(addr: SocketAddr, key: String, events: mpsc::Sender<Event>, o
             };
             match timeout(Duration::from_secs(3), welcome).await {
                 Ok(Ok(Message::Welcome { version: VERSION })) => {
+                    refusals = 0;
                     if connection(stream, &events, origin).await != Ended::Lost {
                         return;
                     }
                 }
-                _ => {
+                Ok(_) => {
+                    refusals += 1;
+                    if refusals >= MAX_REFUSALS {
+                        let _ = events
+                            .send(Event::Rejected(
+                                crate::i18n::text().errors.room_refused.into(),
+                            ))
+                            .await;
+                        return;
+                    }
+                    let _ = events
+                        .send(Event::Error(crate::i18n::text().errors.room_refused.into()))
+                        .await;
+                }
+                Err(_) => {
                     let _ = events
                         .send(Event::Error(crate::i18n::text().errors.room_refused.into()))
                         .await;

@@ -1,5 +1,6 @@
 use std::time::{Duration, Instant};
 use sync2gether::{
+    i18n::text,
     network::{self, Event},
     protocol::{Control, Message, VERSION},
 };
@@ -157,6 +158,55 @@ async fn approved_peers_exchange_file_names_and_verification_progress() {
     assert_eq!(state.guest.file_name.as_deref(), Some("Filme.1080p.mkv"));
     host.abort();
     guest.abort();
+}
+
+#[tokio::test]
+async fn a_host_that_refuses_the_key_ends_the_guest_with_a_rejection() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let (host_tx, mut host_rx) = mpsc::channel(64);
+    let host = tokio::spawn(network::host(
+        listener,
+        "a".repeat(32),
+        host_tx,
+        Instant::now(),
+    ));
+    let (guest_tx, mut guest_rx) = mpsc::channel(64);
+    let guest = tokio::spawn(network::guest(
+        address,
+        "b".repeat(32),
+        guest_tx,
+        Instant::now(),
+    ));
+    let mut refusals = 0;
+    let rejection = timeout(Duration::from_secs(20), async {
+        loop {
+            match next(&mut guest_rx).await {
+                Event::Error(error) => {
+                    assert_eq!(error, text().errors.room_refused);
+                    refusals += 1;
+                    assert!(
+                        refusals < 3,
+                        "o convidado deveria desistir depois de três recusas"
+                    );
+                }
+                Event::Rejected(error) => return error,
+                _ => panic!("o convidado não deveria conectar sem o código"),
+            }
+        }
+    })
+    .await
+    .expect("o convidado não desistiu");
+    assert_eq!(rejection, text().errors.room_refused);
+    timeout(Duration::from_secs(3), guest)
+        .await
+        .expect("o convidado parou de tentar")
+        .unwrap();
+    assert!(
+        host_rx.try_recv().is_err(),
+        "o anfitrião não aceitou ninguém"
+    );
+    host.abort();
 }
 
 #[tokio::test]

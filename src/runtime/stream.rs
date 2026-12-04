@@ -82,7 +82,7 @@ impl Worker {
         self.presence.stream_progress = None;
         if had_guest_stream {
             self.next_generation += 1;
-            self.generation = self.next_generation;
+            self.set_generation(self.next_generation);
             self.reset_operation();
             self.player(player::Command::Stop);
             *self.player.frames.lock().unwrap() = None;
@@ -506,7 +506,7 @@ impl Worker {
                 self.control(Control::Pause);
                 self.reset_operation();
                 self.next_generation += 1;
-                self.generation = self.next_generation;
+                self.set_generation(self.next_generation);
                 *self.player.frames.lock().unwrap() = None;
                 self.view.file = Some(file_name.clone());
                 self.presence.file_name = Some(file_name);

@@ -235,6 +235,7 @@ struct Worker {
     previous: Option<Presence>,
     file_cancel: Option<Arc<AtomicBool>>,
     fatal_error: Option<String>,
+    player_failed: bool,
     files: mpsc::Sender<FileResult>,
     file_rx: mpsc::Receiver<FileResult>,
     pings: VecDeque<f64>,
@@ -304,6 +305,7 @@ impl Worker {
             previous: None,
             file_cancel: None,
             fatal_error: None,
+            player_failed: false,
             files,
             file_rx,
             pings: VecDeque::new(),
@@ -342,6 +344,13 @@ impl Worker {
             self.fatal_error
                 .get_or_insert_with(|| crate::i18n::text().errors.player_unavailable.into());
         }
+    }
+
+    fn set_generation(&mut self, generation: u64) {
+        if generation != self.generation {
+            self.player_failed = false;
+        }
+        self.generation = generation;
     }
 
     fn send(&mut self, message: Message) {

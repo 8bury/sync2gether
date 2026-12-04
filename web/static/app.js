@@ -1221,7 +1221,11 @@ export function bindEvents() {
   });
   $("leave").addEventListener("click", leave);
   $("pick").addEventListener("click", () => player.unlock());
-  $("pick").addEventListener("change", (event) => chooseFile(event.target.files[0]));
+  $("pick").addEventListener("change", (event) => {
+    const file = event.target.files[0];
+    event.target.value = "";
+    chooseFile(file);
+  });
   $("stream").addEventListener("click", async () => {
     player.unlock();
     const module = await import("./stream.js");

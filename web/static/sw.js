@@ -1,5 +1,6 @@
 const WAIT_MS = 60000;
 const STREAM = /\/stream\/(\d+)\/[^/]+$/;
+const SIZE_PROBE = { start: Number.MAX_SAFE_INTEGER, end: Number.MAX_SAFE_INTEGER };
 
 self.addEventListener("install", () => self.skipWaiting());
 self.addEventListener("activate", (event) => event.waitUntil(self.clients.claim()));
@@ -13,7 +14,13 @@ self.addEventListener("fetch", (event) => {
 });
 
 function parseRange(header) {
-  const match = /^bytes=(\d+)-(\d*)$/.exec((header || "bytes=0-").trim());
+  const value = (header || "bytes=0-").trim();
+  const suffix = /^bytes=-(\d+)$/.exec(value);
+  if (suffix) {
+    const count = Number(suffix[1]);
+    return count > 0 ? { suffix: count } : null;
+  }
+  const match = /^bytes=(\d+)-(\d*)$/.exec(value);
   if (!match) return null;
   const start = Number(match[1]);
   const end = match[2] === "" ? Number.MAX_SAFE_INTEGER : Number(match[2]);
@@ -33,8 +40,8 @@ function ask(client, id, range) {
 }
 
 async function serve(event, id) {
-  const range = parseRange(event.request.headers.get("range"));
-  if (!range) return new Response(null, { status: 416 });
+  const request = parseRange(event.request.headers.get("range"));
+  if (!request) return new Response(null, { status: 416 });
   let clients = [];
   const own = event.clientId ? await self.clients.get(event.clientId) : null;
   if (own) {
@@ -43,6 +50,16 @@ async function serve(event, id) {
     clients = await self.clients.matchAll({ type: "window" });
   }
   for (const client of clients) {
+    let range = request;
+    if (request.suffix !== undefined) {
+      const probe = await ask(client, id, SIZE_PROBE);
+      if (!probe) continue;
+      if (probe.total === 0) return new Response(null, { status: 416 });
+      range = {
+        start: Math.max(0, probe.total - request.suffix),
+        end: probe.total - 1,
+      };
+    }
     const answer = await ask(client, id, range);
     if (!answer) continue;
     const length = answer.bytes.byteLength;

@@ -204,6 +204,9 @@ impl Worker {
                     self.stream_reconnect_at = Some(Instant::now() + delay);
                 }
             } else {
+                if let Some(session) = &self.guest_stream {
+                    session.cache.close_with_error(reason.clone());
+                }
                 self.sync_guest_cache_telemetry(StreamPhase::Error(reason.clone()));
                 self.presence.streaming = true;
                 self.view.notice = Some(reason);
@@ -555,5 +558,52 @@ impl Worker {
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::stream::{ChunkIndex, cache::ChunkCache, http};
+    use std::path::PathBuf;
+
+    #[tokio::test]
+    async fn giving_up_on_reconnects_closes_the_guest_cache() {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".cache/stream-give-up-test");
+        let _ = std::fs::remove_dir_all(&dir);
+        let data = vec![7u8; 4096];
+        let hash = blake3::hash(&data).to_hex().to_string();
+        let index = ChunkIndex::from_hashes(4096, 4096, vec![*blake3::hash(&data).as_bytes()]);
+        let cache = Arc::new(
+            ChunkCache::open(
+                &dir,
+                &hash,
+                &index.digest,
+                data.len() as u64,
+                4096,
+                Arc::new(index.hashes.clone()),
+            )
+            .unwrap(),
+        );
+        let proxy = Arc::new(http::start(cache.clone(), "movie.mkv").await.unwrap());
+        let (player, _commands) = player::Player::test_channel();
+        let mut worker = Worker::new(player, Instant::now());
+        worker.view.role = Role::Guest;
+        worker.view.connected = true;
+        worker.guest_stream = Some(GuestSession {
+            media: Media {
+                hash,
+                bytes: data.len() as u64,
+            },
+            hash_table_digest: index.digest,
+            cache: cache.clone(),
+            _proxy: proxy,
+        });
+        worker.stream_reconnect_attempts = MAX_STREAM_RECONNECTS;
+        worker.schedule_stream_reconnect("offline".into());
+        assert_eq!(cache.closed_reason().as_deref(), Some("offline"));
+        assert_eq!(worker.view.notice.as_deref(), Some("offline"));
+        assert!(matches!(worker.view.stream.phase, StreamPhase::Error(_)));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

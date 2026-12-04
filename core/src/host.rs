@@ -136,6 +136,7 @@ pub struct Host {
     watching_media: Option<Media>,
     buffer_latch: BufferLatch,
     fatal_error: bool,
+    player_failed: bool,
     stream_errored: bool,
     peer_left: bool,
     scheduled_start_ms: Option<f64>,
@@ -177,6 +178,7 @@ impl Host {
             watching_media: None,
             buffer_latch: BufferLatch::Idle,
             fatal_error: false,
+            player_failed: false,
             stream_errored: false,
             peer_left: false,
             scheduled_start_ms: None,
@@ -264,6 +266,9 @@ impl Host {
     }
 
     pub fn set_generation(&mut self, generation: u64) {
+        if generation != self.generation {
+            self.player_failed = false;
+        }
         self.generation = generation;
     }
 
@@ -285,6 +290,7 @@ impl Host {
 
     pub fn begin_loading(&mut self, generation: u64, now: f64) {
         self.generation = generation;
+        self.player_failed = false;
         self.watching = false;
         self.watching_media = None;
         self.buffer_latch = BufferLatch::Idle;
@@ -302,6 +308,7 @@ impl Host {
         self.session.state.position = 0.0;
         self.session.state.host_ms = now;
         self.reset_operation(now);
+        self.player_failed = false;
         self.presence.media = Some(media);
         self.presence.ready = false;
         self.presence.streaming = false;
@@ -454,6 +461,9 @@ impl Host {
             self.progress(now);
             return;
         }
+        if status.loaded && !status.blocked && !status.ended {
+            self.player_failed = false;
+        }
         self.player = status;
         self.refresh_presence(now);
         if self.presence.blocked
@@ -500,8 +510,7 @@ impl Host {
     }
 
     pub fn player_error(&mut self, now: f64) {
-        self.presence.ready = false;
-        self.presence.blocked = true;
+        self.player_failed = true;
         self.control(Control::Pause, Side::Host, now);
         self.progress(now);
     }
@@ -546,8 +555,10 @@ impl Host {
             && p.generation == self.generation
             && self.presence.media.is_some()
             && !self.fatal_error
+            && !self.player_failed
             && now - p.measured_ms < STATUS_FRESH_MS;
-        self.presence.blocked = p.blocked || self.presence.buffering || self.fatal_error;
+        self.presence.blocked =
+            p.blocked || self.presence.buffering || self.fatal_error || self.player_failed;
         self.presence.ended = p.ended;
         self.presence.duration = if p.duration.is_finite() {
             p.duration.max(0.0)
@@ -642,9 +653,13 @@ impl Host {
                     });
                 }
             }
-        } else if state.paused && self.last_pause != Some(state.revision) {
-            self.reset_operation(now);
-            self.last_pause = Some(state.revision);
+        } else if state.paused {
+            if self.last_pause != Some(state.revision) {
+                self.reset_operation(now);
+                self.last_pause = Some(state.revision);
+            }
+        } else {
+            self.clear_operation();
         }
     }
 
@@ -709,6 +724,14 @@ impl Host {
         self.controller.reset(now);
         self.player_cmd(PlayerCommand::Pause { paused: true });
         self.set_speed(1.0);
+    }
+
+    fn clear_operation(&mut self) {
+        self.requested = None;
+        self.player_operation = None;
+        self.prepared = None;
+        self.scheduled = None;
+        self.scheduled_start_ms = None;
     }
 
     fn operation_failed(&mut self, id: u64, now: f64) {
@@ -1051,7 +1074,10 @@ mod tests {
 
         let clear_at = buffered_at + 200.0;
         host.player_status(host_player(clear_at, 0.5, true), clear_at);
-        let resume_at = clear_at + BUFFER_MIN_CLEAR_MS + AUTO_RESUME_STABLE_MS;
+        let recovered_at = clear_at + BUFFER_MIN_CLEAR_MS;
+        host.player_status(host_player(recovered_at, 0.5, true), recovered_at);
+        assert!(!host.presence().buffering);
+        let resume_at = recovered_at + AUTO_RESUME_STABLE_MS;
         host.player_status(host_player(resume_at, 0.5, true), resume_at);
         host.progress(resume_at);
         assert!(

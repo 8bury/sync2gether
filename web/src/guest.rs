@@ -668,6 +668,14 @@ impl Guest {
         self.set_speed(1.0);
     }
 
+    fn clear_operation(&mut self) {
+        self.requested = None;
+        self.player_operation = None;
+        self.prepared = None;
+        self.scheduled = None;
+        self.scheduled_start_ms = None;
+    }
+
     fn disconnected(&mut self) {
         self.connected = false;
         self.clock = Clock::default();
@@ -820,9 +828,13 @@ impl Guest {
                     self.send(Message::Armed { id: t.id });
                 }
             }
-        } else if state.paused && self.last_pause != Some(state.revision) {
-            self.reset_operation();
-            self.last_pause = Some(state.revision);
+        } else if state.paused {
+            if self.last_pause != Some(state.revision) {
+                self.reset_operation();
+                self.last_pause = Some(state.revision);
+            }
+        } else {
+            self.clear_operation();
         }
     }
 

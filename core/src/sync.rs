@@ -1,4 +1,4 @@
-use crate::protocol::Snapshot;
+use crate::protocol::{MAX_CLOCK_MS, Snapshot};
 use std::collections::VecDeque;
 
 pub const MAX_SAMPLE_AGE_MS: f64 = 10_000.0;
@@ -29,7 +29,7 @@ impl Clock {
             return;
         }
         let rtt = (t4 - t1) - (t3 - t2);
-        if !(0.0..=3000.0).contains(&rtt) {
+        if !(0.0..=MAX_CLOCK_MS).contains(&rtt) {
             return;
         }
         let offset = ((t2 - t1) + (t3 - t4)) / 2.0;
@@ -53,11 +53,12 @@ impl Clock {
                 .map_or(middle, |old| old + (middle - old) * 0.2),
         );
         self.rtt_ms = best[0].0;
-        self.uncertainty_ms = self.rtt_ms / 2.0
+        self.uncertainty_ms = (self.rtt_ms / 2.0
             + best
                 .iter()
                 .map(|s| (s.1 - middle).abs())
-                .fold(0.0_f64, f64::max);
+                .fold(0.0_f64, f64::max))
+        .clamp(0.0, MAX_CLOCK_MS);
         self.last_sample = t4;
     }
     pub fn ready(&self, local_ms: f64) -> bool {
@@ -190,7 +191,7 @@ mod tests {
         c.sample(10_000.0, 13_000.0, 13_000.0, 13_000.0);
         assert!(c.uncertainty_ms > 0.0);
         assert!(
-            c.uncertainty_ms <= 3000.0,
+            c.uncertainty_ms <= MAX_CLOCK_MS,
             "uncertainty {} above the protocol bound",
             c.uncertainty_ms
         );

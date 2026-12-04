@@ -371,6 +371,14 @@ impl Worker {
         self.set_speed(1.0);
     }
 
+    fn clear_operation(&mut self) {
+        self.requested = None;
+        self.player_operation = None;
+        self.prepared = None;
+        self.scheduled = None;
+        self.view.scheduled_start_ms = None;
+    }
+
     fn disconnected(&mut self) {
         self.on_control_disconnected();
         self.outgoing = None;

@@ -144,7 +144,7 @@ fn readiness(strings: &'static Strings, view: &View) -> Readiness {
     if view.buffering || view.peer_buffering {
         return waiting(t.loading_to_start, Tone::Busy, strings.common.loading);
     }
-    if view.player.blocked || view.peer_blocked {
+    if view.player.blocked && !view.player.ended || view.peer_blocked && !view.peer_ended {
         return waiting(t.reselect_if_waiting, Tone::Warning, t.waiting_player);
     }
     if start_enabled(view) {
@@ -173,7 +173,8 @@ fn heading(strings: &'static Strings, view: &View) -> &'static str {
         } else {
             t.same_movie
         }
-    } else if view.error.is_some() || (view.player.blocked && !view.buffering) {
+    } else if view.error.is_some() || (view.player.blocked && !view.player.ended && !view.buffering)
+    {
         t.did_not_open
     } else if mismatch(view) {
         t.copies_differ

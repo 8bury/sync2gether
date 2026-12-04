@@ -380,6 +380,7 @@ impl Guest {
             && current == token
             && self.scheduled == Some(wire)
         {
+            self.starting = None;
             self.controller.reset(now.max(at));
         }
         self.progress();

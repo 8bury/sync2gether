@@ -497,6 +497,7 @@ impl Host {
             let id = self.player_operation.unwrap().1;
             self.last_start_ms = self.clock.host_now(at_ms);
             self.last_start_id = Some(id);
+            self.starting = None;
             self.controller.reset(now);
         }
         self.progress(now);
@@ -1031,6 +1032,37 @@ mod tests {
         assert!(host.presence().buffering);
         host.control(Control::Play, Side::Host, resume_at + 30.0);
         assert!(!host.presence().buffering);
+    }
+
+    #[test]
+    fn buffering_right_after_the_player_started_does_not_cancel_the_start() {
+        let mut host = ready_host(0.0, false);
+        host.control(Control::Play, Side::Host, 100.0);
+        let token = host
+            .take_outputs()
+            .iter()
+            .find_map(|o| match o {
+                HostOutput::Player(PlayerCommand::Prepare { token, .. }) => Some(*token),
+                _ => None,
+            })
+            .unwrap();
+        let wire = host.snapshot().unwrap().transition.as_ref().unwrap().id;
+        host.player_prepared(token, 110.0);
+        host.receive_message(Message::Prepared { id: wire }, 120.0, 120.0);
+        host.receive_message(Message::Armed { id: wire }, 140.0, 140.0);
+        let start_at = host.scheduled_start_ms().unwrap();
+        host.player_started(token, start_at, start_at - 1.0);
+        host.take_outputs();
+        let mut buffering = host_player(start_at - 1.0, 0.0, false);
+        buffering.buffering = true;
+        buffering.blocked = true;
+        host.player_status(buffering, start_at - 1.0);
+        assert!(
+            !host
+                .take_outputs()
+                .iter()
+                .any(|o| matches!(o, HostOutput::Notice(HostNotice::StartCancelled)))
+        );
     }
 
     #[test]

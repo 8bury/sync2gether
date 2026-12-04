@@ -252,6 +252,7 @@ impl Worker {
                 let local = at.duration_since(self.origin).as_secs_f64() * 1000.0;
                 self.view.last_start_ms = self.clock.host_now(local);
                 self.view.last_start_id = Some(id);
+                self.starting = None;
                 self.controller.reset(self.now());
             }
             player::Event::Started { .. } => {}

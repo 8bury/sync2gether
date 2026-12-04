@@ -144,7 +144,6 @@ enum Happening {
 enum Incoming {
     Cancel,
     Accepted,
-    Ignored,
     Invalid,
 }
 
@@ -291,7 +290,7 @@ impl WebHost {
                                 task.abort();
                             }
                         }
-                        Incoming::Accepted | Incoming::Ignored => {}
+                        Incoming::Accepted => {}
                         Incoming::Invalid => {
                             return Err(
                                 "O navegador enviou um pedido de streaming inválido.".into()
@@ -564,7 +563,7 @@ fn incoming(queue: &mut VecDeque<Item>, bytes: &[u8]) -> Incoming {
         return Incoming::Cancel;
     };
     if queue.len() >= MAX_QUEUE {
-        return Incoming::Ignored;
+        return Incoming::Invalid;
     }
     queue.push_back(item);
     Incoming::Accepted
@@ -737,7 +736,7 @@ mod tests {
     }
 
     #[test]
-    fn only_undecodable_requests_fail_a_full_queue() {
+    fn an_overflowing_queue_fails_instead_of_stalling_the_browser() {
         let mut queue: VecDeque<Item> = VecDeque::new();
         for _ in 0..MAX_QUEUE {
             assert_eq!(
@@ -747,7 +746,7 @@ mod tests {
         }
         assert_eq!(
             incoming(&mut queue, &Request::Chunk(7).encode()),
-            Incoming::Ignored
+            Incoming::Invalid
         );
         assert_eq!(queue.len(), MAX_QUEUE);
         assert!(matches!(queue.back(), Some(Item::HashTable)));

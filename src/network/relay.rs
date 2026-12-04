@@ -483,9 +483,9 @@ async fn admit(host: &Host, room: &str, ticket: u64) -> io::Result<()> {
     if reply != Reply::Paired {
         return Ok(());
     }
-    let Ok(_slot) = host.slot.clone().try_acquire_owned() else {
+    if host.slot.available_permits() == 0 {
         return Ok(());
-    };
+    }
     let (mut reader, mut writer) = tokio::io::split(stream);
     let intro = timeout(STEP, secure::read_frame(&mut reader)).await??;
     let (psk, pake) = match intro.split_first() {
@@ -508,6 +508,9 @@ async fn admit(host: &Host, room: &str, ticket: u64) -> io::Result<()> {
     };
     match timeout(STEP, secure::respond(reader, writer, &psk, &host.name)).await {
         Ok(Ok(channel)) => {
+            let Ok(_slot) = host.slot.clone().try_acquire_owned() else {
+                return Ok(());
+            };
             if pake {
                 *host.key.lock().unwrap() = Some(psk);
                 host.wrong.store(0, Ordering::Relaxed);

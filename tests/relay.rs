@@ -233,6 +233,49 @@ async fn wrong_codes_are_refused_and_the_third_closes_the_room() {
 }
 
 #[tokio::test]
+async fn a_silent_intruder_does_not_keep_the_real_guest_out() {
+    let relay = free_address();
+    let _relay = start_relay(relay);
+    let (host_tx, mut host_rx) = mpsc::channel(64);
+    let host = tokio::spawn(network::relay::host(
+        relay.to_string(),
+        host_tx,
+        Instant::now(),
+    ));
+    let code = Code::parse(&room_code(&mut host_rx).await).unwrap();
+
+    let mut intruder = TcpStream::connect(relay).await.unwrap();
+    sync2gether_relay::write_frame(
+        &mut intruder,
+        &Request::Join {
+            version: VERSION,
+            room: code.room().to_owned(),
+        },
+    )
+    .await
+    .unwrap();
+    let reply: Reply = sync2gether_relay::read_frame(&mut intruder).await.unwrap();
+    assert_eq!(reply, Reply::Paired);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    let (guest_tx, mut guest_rx) = mpsc::channel(64);
+    let guest = tokio::spawn(network::relay::guest(
+        relay.to_string(),
+        code,
+        guest_tx,
+        Instant::now(),
+    ));
+    timeout(Duration::from_secs(6), connected(&mut host_rx))
+        .await
+        .expect("um intruso silencioso não pode segurar a vaga do convidado");
+    timeout(Duration::from_secs(6), connected(&mut guest_rx))
+        .await
+        .expect("o convidado com o código certo entrou");
+    host.abort();
+    guest.abort();
+}
+
+#[tokio::test]
 async fn unknown_rooms_and_incompatible_versions_are_reported() {
     let relay = free_address();
     let _relay = start_relay(relay);

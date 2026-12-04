@@ -203,7 +203,8 @@ fn parse_timestamp(raw: &str) -> Option<i64> {
     if h < 0 || !(0..60).contains(&m) || !(0..60).contains(&s) {
         return None;
     }
-    Some(((h * 3600 + m * 60 + s) * 1000) + ms)
+    let total_seconds = h.checked_mul(3600)?.checked_add(m * 60)?.checked_add(s)?;
+    total_seconds.checked_mul(1000)?.checked_add(ms)
 }
 
 fn format_vtt_time(total_ms: i64) -> String {
@@ -644,6 +645,16 @@ mod tests {
         let vtt = to_webvtt(raw).unwrap();
         assert!(vtt.starts_with("WEBVTT - Teste\n\n"));
         assert!(vtt.contains("00:00:01.000 --> 00:00:03.000 line:85%\nLegenda pronta\n"));
+    }
+
+    #[test]
+    fn refuses_timestamps_whose_hours_overflow_the_millisecond_total() {
+        assert_eq!(parse_timestamp("9223372036854775:00:00,000"), None);
+        assert_eq!(parse_timestamp("9223372036854775807:00:00.000"), None);
+        assert_eq!(parse_timestamp("00:00:00,000"), Some(0));
+        assert_eq!(parse_timestamp("01:02:03,004"), Some(3_723_004));
+        let srt = "1\n9223372036854775:00:00,000 --> 9223372036854775:00:01,000\nLegenda\n";
+        assert_eq!(to_webvtt(srt), Err(SubtitleError::InvalidFormat));
     }
 
     #[test]

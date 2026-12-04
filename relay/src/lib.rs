@@ -93,6 +93,8 @@ pub(crate) enum RelayStream {
     Plain(TcpStream),
     Tls(Box<tokio_rustls::server::TlsStream<TcpStream>>),
     Ws(Box<ws::WsStream>),
+    #[cfg(test)]
+    Duplex(tokio::io::DuplexStream),
 }
 
 impl AsyncRead for RelayStream {
@@ -105,6 +107,8 @@ impl AsyncRead for RelayStream {
             Self::Plain(stream) => Pin::new(stream).poll_read(cx, buf),
             Self::Tls(stream) => Pin::new(stream).poll_read(cx, buf),
             Self::Ws(stream) => Pin::new(stream).poll_read(cx, buf),
+            #[cfg(test)]
+            Self::Duplex(stream) => Pin::new(stream).poll_read(cx, buf),
         }
     }
 }
@@ -119,6 +123,8 @@ impl AsyncWrite for RelayStream {
             Self::Plain(stream) => Pin::new(stream).poll_write(cx, buf),
             Self::Tls(stream) => Pin::new(stream).poll_write(cx, buf),
             Self::Ws(stream) => Pin::new(stream).poll_write(cx, buf),
+            #[cfg(test)]
+            Self::Duplex(stream) => Pin::new(stream).poll_write(cx, buf),
         }
     }
 
@@ -127,6 +133,8 @@ impl AsyncWrite for RelayStream {
             Self::Plain(stream) => Pin::new(stream).poll_flush(cx),
             Self::Tls(stream) => Pin::new(stream).poll_flush(cx),
             Self::Ws(stream) => Pin::new(stream).poll_flush(cx),
+            #[cfg(test)]
+            Self::Duplex(stream) => Pin::new(stream).poll_flush(cx),
         }
     }
 
@@ -135,6 +143,8 @@ impl AsyncWrite for RelayStream {
             Self::Plain(stream) => Pin::new(stream).poll_shutdown(cx),
             Self::Tls(stream) => Pin::new(stream).poll_shutdown(cx),
             Self::Ws(stream) => Pin::new(stream).poll_shutdown(cx),
+            #[cfg(test)]
+            Self::Duplex(stream) => Pin::new(stream).poll_shutdown(cx),
         }
     }
 }
@@ -145,9 +155,11 @@ struct Room {
     control: Option<(u64, mpsc::Sender<Reply>)>,
     pending: usize,
     pipes: usize,
+    generation: u64,
 }
 struct Ticket {
     room: String,
+    generation: u64,
     deliver: oneshot::Sender<(RelayStream, Admission)>,
 }
 #[derive(Default)]
@@ -158,6 +170,43 @@ struct State {
     connections: usize,
     pipes: usize,
     next: u64,
+    generations: u64,
+}
+
+impl State {
+    fn new_generation(&mut self) -> u64 {
+        self.generations += 1;
+        self.generations
+    }
+
+    fn leave_pending(&mut self, room: &str, generation: u64) {
+        if let Some(existing) = self.rooms.get_mut(room)
+            && existing.generation == generation
+        {
+            existing.pending = existing.pending.saturating_sub(1);
+        }
+    }
+
+    fn take_pipe(&mut self, room: &str, generation: u64, limit: usize) -> bool {
+        let Some(existing) = self.rooms.get_mut(room) else {
+            return false;
+        };
+        if existing.generation != generation || existing.pipes >= limit {
+            return false;
+        }
+        existing.pipes += 1;
+        self.pipes += 1;
+        true
+    }
+
+    fn release_pipe(&mut self, room: &str, generation: u64) {
+        self.pipes = self.pipes.saturating_sub(1);
+        if let Some(existing) = self.rooms.get_mut(room)
+            && existing.generation == generation
+        {
+            existing.pipes = existing.pipes.saturating_sub(1);
+        }
+    }
 }
 pub(crate) struct Server {
     limits: Limits,
@@ -406,6 +455,7 @@ impl Server {
                     }
                     Some(_) => Err(Reply::Taken),
                     None if can_create => {
+                        let generation = state.new_generation();
                         state.rooms.insert(
                             room.clone(),
                             Room {
@@ -414,6 +464,7 @@ impl Server {
                                 control: Some((id, tx)),
                                 pending: 0,
                                 pipes: 0,
+                                generation,
                             },
                         );
                         Ok((room, id))
@@ -422,6 +473,7 @@ impl Server {
                 },
                 None if can_create => match self.new_room(&state) {
                     Some(room) => {
+                        let generation = state.new_generation();
                         state.rooms.insert(
                             room.clone(),
                             Room {
@@ -430,6 +482,7 @@ impl Server {
                                 control: Some((id, tx)),
                                 pending: 0,
                                 pipes: 0,
+                                generation,
                             },
                         );
                         Ok((room, id))
@@ -540,16 +593,18 @@ impl Server {
                         Err(Reply::Limited)
                     }
                     Some((_, tx)) => {
+                        let generation = existing.generation;
                         if tx.try_send(Reply::Incoming { ticket }).is_ok() {
                             existing.pending += 1;
                             state.tickets.insert(
                                 ticket,
                                 Ticket {
                                     room: room.clone(),
+                                    generation,
                                     deliver,
                                 },
                             );
-                            Ok(())
+                            Ok(generation)
                         } else {
                             Err(Reply::Away)
                         }
@@ -557,28 +612,34 @@ impl Server {
                 },
             }
         };
-        if let Err(answer) = announced {
-            return reply(&mut stream, &answer).await;
-        }
+        let generation = match announced {
+            Ok(generation) => generation,
+            Err(answer) => return reply(&mut stream, &answer).await,
+        };
         let host = timeout(self.limits.accept, delivered).await;
         {
             let mut state = self.state.lock().unwrap();
-            state.tickets.remove(&ticket);
-            if let Some(existing) = state.rooms.get_mut(&room) {
-                existing.pending -= 1;
+            if let Some(pending) = state.tickets.remove(&ticket) {
+                state.leave_pending(&pending.room, pending.generation);
             }
         }
         let Ok(Ok((mut host, host_admission))) = host else {
             return reply(&mut stream, &Reply::Away).await;
         };
-        reply(&mut host, &Reply::Paired).await?;
-        reply(&mut stream, &Reply::Paired).await?;
-        {
+        let reserved = {
             let mut state = self.state.lock().unwrap();
-            state.pipes += 1;
-            if let Some(existing) = state.rooms.get_mut(&room) {
-                existing.pipes += 1;
-            }
+            state.take_pipe(&room, generation, self.limits.pipes_per_room)
+        };
+        if !reserved {
+            return reply(&mut stream, &Reply::Limited).await;
+        }
+        let paired = match reply(&mut host, &Reply::Paired).await {
+            Ok(()) => reply(&mut stream, &Reply::Paired).await,
+            Err(error) => Err(error),
+        };
+        if let Err(error) = paired {
+            self.state.lock().unwrap().release_pipe(&room, generation);
+            return Err(error);
         }
         let (guest_read, guest_write) = tokio::io::split(stream);
         let (host_read, host_write) = tokio::io::split(host);
@@ -587,13 +648,7 @@ impl Server {
             _ = pump(guest_read, host_write, &limits) => {}
             _ = pump(host_read, guest_write, &limits) => {}
         }
-        {
-            let mut state = self.state.lock().unwrap();
-            state.pipes -= 1;
-            if let Some(existing) = state.rooms.get_mut(&room) {
-                existing.pipes = existing.pipes.saturating_sub(1);
-            }
-        }
+        self.state.lock().unwrap().release_pipe(&room, generation);
         drop(host_admission);
         Ok(())
     }
@@ -669,6 +724,133 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::net::Ipv4Addr;
+
+    fn test_server(limits: Limits) -> Arc<Server> {
+        Arc::new(Server {
+            limits,
+            tls: None,
+            state: Mutex::new(State::default()),
+        })
+    }
+
+    fn add_room(
+        server: &Arc<Server>,
+        room: &str,
+        secret: &str,
+        id: u64,
+        control: mpsc::Sender<Reply>,
+    ) -> u64 {
+        let mut state = server.state.lock().unwrap();
+        let generation = state.new_generation();
+        state.rooms.insert(
+            room.to_owned(),
+            Room {
+                secret: secret.to_owned(),
+                owner: IpAddr::V4(Ipv4Addr::LOCALHOST),
+                control: Some((id, control)),
+                pending: 0,
+                pipes: 0,
+                generation,
+            },
+        );
+        generation
+    }
+
+    fn room_pending(server: &Arc<Server>, room: &str) -> usize {
+        let state = server.state.lock().unwrap();
+        state.rooms.get(room).map_or(0, |existing| existing.pending)
+    }
+
+    #[tokio::test]
+    async fn a_timed_out_join_does_not_decrement_a_recreated_room() {
+        let server = test_server(Limits {
+            accept: Duration::from_millis(50),
+            ..Limits::default()
+        });
+        let (control, mut incoming) = mpsc::channel(8);
+        add_room(&server, "4821", "segredo", 1, control);
+        let (guest, _peer) = tokio::io::duplex(64);
+        let joining = tokio::spawn(
+            server
+                .clone()
+                .join(RelayStream::Duplex(guest), "4821".to_owned()),
+        );
+        assert!(matches!(
+            incoming.recv().await,
+            Some(Reply::Incoming { .. })
+        ));
+        server.detach("4821", 1, End::Closed);
+        let (control, _incoming) = mpsc::channel(8);
+        let generation = add_room(&server, "4821", "segredo", 2, control);
+        assert!(generation > 1);
+        assert!(joining.await.unwrap().is_ok());
+        assert_eq!(room_pending(&server, "4821"), 0);
+        assert_eq!(server.stats().pipes, 0);
+    }
+
+    #[tokio::test]
+    async fn guests_that_arrive_together_do_not_exceed_the_pipe_limit() {
+        let server = test_server(Limits {
+            accept: Duration::from_secs(5),
+            pipes_per_room: 1,
+            ..Limits::default()
+        });
+        let (control, mut incoming) = mpsc::channel(8);
+        add_room(&server, "4821", "segredo", 1, control);
+        let (guest_a, mut peer_a) = tokio::io::duplex(64);
+        let (guest_b, mut peer_b) = tokio::io::duplex(64);
+        let a = tokio::spawn(
+            server
+                .clone()
+                .join(RelayStream::Duplex(guest_a), "4821".to_owned()),
+        );
+        let b = tokio::spawn(
+            server
+                .clone()
+                .join(RelayStream::Duplex(guest_b), "4821".to_owned()),
+        );
+        let mut tickets = Vec::new();
+        while tickets.len() < 2 {
+            match incoming.recv().await {
+                Some(Reply::Incoming { ticket }) => tickets.push(ticket),
+                other => panic!("aviso inesperado para o anfitrião: {other:?}"),
+            }
+        }
+        let mut host_peers = Vec::new();
+        for ticket in tickets {
+            let (host, peer) = tokio::io::duplex(64);
+            host_peers.push(peer);
+            let admission = server.admit(IpAddr::V4(Ipv4Addr::LOCALHOST)).unwrap();
+            server
+                .clone()
+                .accept(
+                    RelayStream::Duplex(host),
+                    admission,
+                    "4821".to_owned(),
+                    "segredo".to_owned(),
+                    ticket,
+                )
+                .await
+                .unwrap();
+        }
+        let first = timeout(Duration::from_secs(10), read_frame::<_, Reply>(&mut peer_a))
+            .await
+            .unwrap()
+            .unwrap();
+        let second = timeout(Duration::from_secs(10), read_frame::<_, Reply>(&mut peer_b))
+            .await
+            .unwrap()
+            .unwrap();
+        let paired = [first, second]
+            .iter()
+            .filter(|reply| **reply == Reply::Paired)
+            .count();
+        assert_eq!(paired, 1);
+        assert_eq!(server.stats().pipes, 1);
+        a.abort();
+        b.abort();
+    }
 
     #[test]
     fn secrets_compare_in_constant_time_shape() {

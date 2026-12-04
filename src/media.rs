@@ -23,13 +23,13 @@ pub fn identify_with_chunks_and_progress(
     path: &Path,
     mut progress: impl FnMut(u64, u64) -> io::Result<()>,
 ) -> io::Result<(Media, ChunkIndex)> {
-    let mut file = File::open(path)?;
-    let before = file.metadata()?;
+    let before = std::fs::metadata(path)?;
     if !before.is_file() {
         return Err(io::Error::other(
             crate::i18n::text().errors.not_regular_file,
         ));
     }
+    let mut file = File::open(path)?;
     let mut hasher = blake3::Hasher::new();
     let mut chunk_hashes = Vec::new();
     let mut buffer = vec![0; CHUNK_SIZE as usize];
@@ -140,6 +140,27 @@ mod tests {
         assert_eq!(updates.last(), Some(&(media.bytes, media.bytes)));
         assert!(updates.windows(2).all(|w| w[0].0 <= w[1].0));
         assert_eq!(media, identify(&path).unwrap());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_fifo_is_rejected_before_opening() {
+        let directory =
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".cache/media-fifo-test");
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("pipe");
+        let _ = std::fs::remove_file(&path);
+        let status = std::process::Command::new("mkfifo")
+            .arg(&path)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let error = identify(&path).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            crate::i18n::text().errors.not_regular_file
+        );
+        std::fs::remove_file(&path).unwrap();
     }
 
     #[test]

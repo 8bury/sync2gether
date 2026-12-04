@@ -56,6 +56,7 @@ const app = {
   hostRemux: null,
   hostLocalMse: null,
   hostRemuxNotice: null,
+  hostEnded: false,
   lastActivity: 0,
   controlsVisible: true,
   popoverOpen: false,
@@ -447,6 +448,7 @@ function createRoom(saved) {
   app.prevPaused = null;
   app.prevPausedBy = null;
   app.prevSync = false;
+  app.hostEnded = false;
   hostCtrl.start(browserName(), saved || null);
 }
 
@@ -779,8 +781,13 @@ function renderHostView(view, force) {
   app.lastRender = time;
   app.view = view;
   if (view.ended) {
-    clearSavedHost();
-    hostCtrl.closeAll();
+    if (!app.hostEnded) {
+      app.hostEnded = true;
+      clearSavedHost();
+      hostCtrl.closeAll();
+      closeHostMedia();
+      hostCtrl.host = null;
+    }
     if (!$("ended").hidden) return;
     showEnded("Sala encerrada", view.error || view.notice || "");
     subtitles.clearAll();
@@ -810,6 +817,8 @@ function render(force) {
   if (view.ended) {
     forget();
     closeSocket();
+    app.stream?.stop();
+    app.stream = null;
     if (!$("ended").hidden) return;
     if (view.error) {
       showEnded("Não foi possível entrar", view.error);

@@ -1,6 +1,9 @@
 use super::{Role, Worker};
 use crate::{
-    host::{HostNotice, HostOutput, PlayerCommand as HostPlayerCommand, PlayerStatus},
+    host::{
+        HostNotice, HostOutput, MIN_SCHEDULE_LEAD_MS, PlayerCommand as HostPlayerCommand,
+        PlayerStatus,
+    },
     player,
     protocol::{Control, Message, Playback, Side, Snapshot, StreamProgress},
     stream::{CHUNK_SIZE, StreamPhase},
@@ -13,6 +16,16 @@ const BUFFER_FALLBACK_BYTES: u64 = (CHUNK_SIZE as u64) * 2;
 const BUFFER_MIN_CLEAR_LOCAL: Duration = Duration::from_millis(1200);
 const BUFFER_STREAM_CLEAR_WAIT: Duration = Duration::from_secs(4);
 const BUFFER_MAX_RECOVERY: Duration = Duration::from_secs(12);
+const MAX_SCHEDULE_LEAD_MS: f64 = 60_000.0;
+
+fn schedule_at(start_ms: f64, host_now: f64, now: Instant) -> Option<Instant> {
+    let lead_ms = start_ms - host_now;
+    if !lead_ms.is_finite() || lead_ms < MIN_SCHEDULE_LEAD_MS || lead_ms > MAX_SCHEDULE_LEAD_MS {
+        return None;
+    }
+    let lead = Duration::try_from_secs_f64(lead_ms / 1000.0).ok()?;
+    now.checked_add(lead)
+}
 
 pub(super) fn to_host_player_status(status: &player::Status) -> PlayerStatus {
     PlayerStatus {
@@ -438,11 +451,10 @@ impl Worker {
                         self.operation_failed(t.id);
                         return;
                     };
-                    if start - host_now < 50.0 {
+                    let Some(at) = schedule_at(start, host_now, Instant::now()) else {
                         self.operation_failed(t.id);
                         return;
-                    }
-                    let at = Instant::now() + Duration::from_secs_f64((start - host_now) / 1000.0);
+                    };
                     self.scheduled = Some(t.id);
                     self.view.scheduled_start_ms = Some(start);
                     self.player(player::Command::Schedule {
@@ -524,5 +536,24 @@ impl Worker {
             Correction::Speed(speed) => self.set_speed(speed),
             Correction::None => self.set_speed(1.0),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_scheduled_start_needs_a_usable_lead() {
+        let now = Instant::now();
+        assert_eq!(
+            schedule_at(1_000.0, 0.0, now),
+            now.checked_add(Duration::from_secs(1))
+        );
+        assert_eq!(schedule_at(1e30, 0.0, now), None);
+        assert_eq!(schedule_at(f64::MAX, 0.0, now), None);
+        assert_eq!(schedule_at(f64::NAN, 0.0, now), None);
+        assert_eq!(schedule_at(49.0, 0.0, now), None);
+        assert_eq!(schedule_at(60_001.0, 0.0, now), None);
     }
 }

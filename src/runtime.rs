@@ -345,11 +345,13 @@ impl Worker {
     }
 
     fn send(&mut self, message: Message) {
-        if self
-            .outgoing
-            .as_ref()
-            .is_some_and(|tx| tx.try_send(message).is_err())
-        {
+        let Some(outgoing) = self.outgoing.as_ref() else {
+            return;
+        };
+        let lost = outgoing
+            .try_send(message)
+            .is_err_and(|error| link_lost(&error));
+        if lost {
             self.disconnected();
         }
     }
@@ -519,6 +521,10 @@ async fn recv_network(rx: &mut Option<mpsc::Receiver<network::Event>>) -> networ
     }
 }
 
+fn link_lost(error: &mpsc::error::TrySendError<Message>) -> bool {
+    matches!(error, mpsc::error::TrySendError::Closed(_))
+}
+
 pub fn parse_address(input: &str) -> Result<SocketAddr, String> {
     let input = input.trim();
     let addr = input
@@ -533,4 +539,24 @@ pub fn parse_address(input: &str) -> Result<SocketAddr, String> {
         return Err(crate::i18n::text().errors.invalid_address.into());
     }
     Ok(addr)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_full_outbound_channel_keeps_the_link() {
+        let (outgoing, receiver) = mpsc::channel(1);
+        outgoing.try_send(Message::Ping { sent_ms: 0.0 }).unwrap();
+        let full = outgoing
+            .try_send(Message::Ping { sent_ms: 1.0 })
+            .unwrap_err();
+        assert!(!link_lost(&full));
+        drop(receiver);
+        let closed = outgoing
+            .try_send(Message::Ping { sent_ms: 2.0 })
+            .unwrap_err();
+        assert!(link_lost(&closed));
+    }
 }

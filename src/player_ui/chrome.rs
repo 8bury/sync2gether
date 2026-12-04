@@ -68,7 +68,7 @@ fn peer_status(strings: &'static crate::i18n::Strings, view: &View) -> PeerStatu
         return status(peer, detail, Presence::Waiting, true);
     }
     if view.buffering || view.waiting_buffer {
-        return status(peer, t.peer_loading_video, Presence::Waiting, true);
+        return status(peer, strings.common.loading_video, Presence::Waiting, true);
     }
     if view.stream.phase == StreamPhase::Reconnecting
         || view.peer_stream.as_ref().is_some_and(|s| s.reconnecting)
@@ -268,4 +268,36 @@ fn presence(
         );
     }
     response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::runtime::{Role, View};
+
+    fn strings() -> &'static crate::i18n::Strings {
+        crate::i18n::Language::PtBr.strings()
+    }
+
+    #[test]
+    fn local_buffering_uses_the_neutral_text_and_the_peer_case_keeps_its_own() {
+        let t = strings();
+        let local = View {
+            role: Role::Host,
+            connected: true,
+            buffering: true,
+            ..View::default()
+        };
+        assert_eq!(peer_status(t, &local).detail, t.common.loading_video);
+        let waiting = View {
+            waiting_buffer: true,
+            ..local.clone()
+        };
+        assert_eq!(peer_status(t, &waiting).detail, t.common.loading_video);
+        let peer = View {
+            peer_buffering: true,
+            ..local.clone()
+        };
+        assert_eq!(peer_status(t, &peer).detail, t.player.peer_waiting_video);
+    }
 }

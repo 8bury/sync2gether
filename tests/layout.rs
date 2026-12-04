@@ -133,6 +133,37 @@ fn key(key: egui::Key) -> egui::Event {
         modifiers: egui::Modifiers::NONE,
     }
 }
+
+#[test]
+fn a_progress_drag_is_dropped_when_the_bar_cannot_be_seeked() {
+    use sync2gether::{
+        player::Status,
+        runtime::{Role, View},
+    };
+    let ctx = pt_br();
+    let mut inputs = ui::Inputs::default();
+    inputs.player.fullscreen = true;
+    inputs.seek = Some(42.0);
+    let view = View {
+        role: Role::Guest,
+        matched: false,
+        player: Status {
+            loaded: true,
+            paused: false,
+            position: 20.0,
+            duration: 120.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let actions = player_frame(&ctx, &view, &mut inputs, 0.0, vec![]);
+    assert!(actions.is_empty());
+    assert!(
+        inputs.seek.is_none(),
+        "a pending drag must not freeze the bar once seeking is refused"
+    );
+}
+
 #[test]
 fn player_controls_hide_reappear_and_keep_room_commands_coordinated() {
     use sync2gether::{
@@ -274,6 +305,55 @@ fn dragging_progress_commits_once_without_toggling_playback() {
         "wrong actions on release"
     );
     assert!(inputs.seek.is_none());
+}
+
+#[test]
+fn watching_alone_can_go_back_home_and_open_another_file() {
+    use sync2gether::{
+        player::Status,
+        runtime::{Role, View},
+    };
+    let ctx = pt_br();
+    let mut inputs = ui::Inputs::default();
+    let mut view = View {
+        role: Role::Local,
+        watching: true,
+        file: Some("Filme sintético.mkv".into()),
+        player: Status {
+            loaded: true,
+            paused: false,
+            position: 20.0,
+            duration: 120.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    inputs.screen = ui::Screen::Watching;
+    assert!(player_frame(&ctx, &view, &mut inputs, 0.0, vec![]).is_empty());
+    assert_eq!(inputs.screen, ui::Screen::Watching);
+    view.watching = false;
+    assert!(player_frame(&ctx, &view, &mut inputs, 0.1, vec![]).is_empty());
+    assert_eq!(
+        inputs.screen,
+        ui::Screen::Home,
+        "leaving alone must return to the start screen"
+    );
+    view.loading = true;
+    view.file = None;
+    view.player = Status::default();
+    player_frame(&ctx, &view, &mut inputs, 0.2, vec![]);
+    assert_eq!(inputs.screen, ui::Screen::Preparation);
+    view.loading = false;
+    view.watching = true;
+    view.file = Some("Outro filme.mkv".into());
+    view.player = Status {
+        loaded: true,
+        paused: true,
+        duration: 300.0,
+        ..Default::default()
+    };
+    player_frame(&ctx, &view, &mut inputs, 0.3, vec![]);
+    assert_eq!(inputs.screen, ui::Screen::Watching);
 }
 
 #[test]

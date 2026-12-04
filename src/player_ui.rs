@@ -209,7 +209,7 @@ pub(crate) fn draw(
                 (inputs.player.last_activity + 3.0 - now).max(0.01),
             ));
     }
-    let hard_blocked = view.player.blocked && !view.buffering && !view.player.buffering;
+    let hard_blocked = hard_blocked(view);
     let suppress_stream_notice = matches!(
         view.stream.phase,
         StreamPhase::Reconnecting | StreamPhase::Error(_)
@@ -332,6 +332,9 @@ pub(crate) fn draw(
             ui.spacing_mut().slider_width = ui.available_width();
             ui.spacing_mut().interact_size.y = 18.0;
             ui.visuals_mut().handle_shape = egui::style::HandleShape::Circle;
+            if !can_seek {
+                inputs.seek = None;
+            }
             let mut seek = inputs.seek.unwrap_or(view.player.position);
             let response = ui
                 .scope(|ui| {
@@ -576,6 +579,9 @@ fn track_menu(ui: &mut egui::Ui, view: &View, demo: bool, actions: &mut Vec<Comm
         }
     });
 }
+fn hard_blocked(view: &View) -> bool {
+    view.player.blocked && !view.player.ended && !view.buffering && !view.player.buffering
+}
 fn toggle(view: &View) -> Control {
     if view.player.paused && !view.preparing && !view.scheduled && !view.waiting_buffer {
         Control::Play
@@ -622,6 +628,34 @@ fn gradient(painter: &egui::Painter, rect: egui::Rect, top: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_finished_movie_is_not_shown_as_a_blocked_player() {
+        let ended = View {
+            player: crate::player::Status {
+                loaded: true,
+                ended: true,
+                blocked: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert!(!hard_blocked(&ended));
+        let stalled = View {
+            player: crate::player::Status {
+                loaded: true,
+                blocked: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert!(hard_blocked(&stalled));
+        let buffering = View {
+            buffering: true,
+            ..stalled.clone()
+        };
+        assert!(!hard_blocked(&buffering));
+    }
+
     #[test]
     fn idle_mouse_hides_controls_movement_and_interaction_restore_them() {
         let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 360.0));

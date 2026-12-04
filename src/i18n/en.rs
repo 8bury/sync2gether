@@ -260,7 +260,6 @@ pub static STRINGS: Strings = Strings {
         left_detail: "The room stays open so they can join again.",
         peer_loading: "loading",
         peer_waiting_video: "waiting for video…",
-        peer_loading_video: "loading video…",
         peer_p2p: "P2P",
         peer_reconnecting_p2p: "reconnecting P2P…",
         peer_in_sync: "in sync",

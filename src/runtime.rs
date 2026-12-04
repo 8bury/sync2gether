@@ -72,6 +72,7 @@ pub struct View {
     pub peer_verification: Option<Verification>,
     pub peer_verified: bool,
     pub peer_blocked: bool,
+    pub peer_ended: bool,
     pub buffering: bool,
     pub peer_buffering: bool,
     pub waiting_buffer: bool,

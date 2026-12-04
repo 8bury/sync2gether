@@ -184,6 +184,25 @@ mod tests {
         assert!((c.offset_ms.unwrap() - 1000.0).abs() < 1.0);
     }
     #[test]
+    fn uncertainty_stays_inside_the_bound_that_presence_accepts() {
+        let mut c = Clock::default();
+        c.sample(0.0, 0.0, 0.0, 3000.0);
+        c.sample(10_000.0, 13_000.0, 13_000.0, 13_000.0);
+        assert!(c.uncertainty_ms > 0.0);
+        assert!(
+            c.uncertainty_ms <= 3000.0,
+            "uncertainty {} above the protocol bound",
+            c.uncertainty_ms
+        );
+        let presence = crate::protocol::Presence {
+            rtt_ms: c.rtt_ms,
+            uncertainty_ms: c.uncertainty_ms,
+            ..Default::default()
+        };
+        assert!(presence.valid());
+    }
+
+    #[test]
     fn proportional_speed_has_hysteresis_and_large_errors_need_persistence() {
         let mut c = Controller::default();
         assert_eq!(c.update(10.0, 10.05, false, 0.0), Correction::None);

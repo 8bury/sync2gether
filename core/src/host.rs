@@ -1008,6 +1008,86 @@ mod tests {
     }
 
     #[test]
+    fn buffering_after_a_finished_start_waits_instead_of_cancelling_playback() {
+        let mut host = ready_host(0.0, false);
+        host.control(Control::Play, Side::Host, 100.0);
+        let outputs = host.take_outputs();
+        let token = outputs
+            .iter()
+            .find_map(|o| match o {
+                HostOutput::Player(PlayerCommand::Prepare { token, .. }) => Some(*token),
+                _ => None,
+            })
+            .unwrap();
+        let wire = host.snapshot().unwrap().transition.as_ref().unwrap().id;
+        host.player_prepared(token, 110.0);
+        host.receive_message(Message::Prepared { id: wire }, 120.0, 120.0);
+        host.receive_message(Message::Armed { id: wire }, 140.0, 140.0);
+        let start_at = host.scheduled_start_ms().unwrap();
+        host.player_started(token, start_at, start_at);
+        host.player_status(host_player(start_at + 10.0, 0.01, false), start_at + 10.0);
+        host.progress(start_at + 10.0);
+        assert!(!host.snapshot().unwrap().paused);
+        assert!(host.snapshot().unwrap().transition.is_none());
+        host.take_outputs();
+
+        let buffered_at = start_at + 5_000.0;
+        let mut buffering = host_player(buffered_at, 0.5, false);
+        buffering.buffering = true;
+        buffering.blocked = true;
+        host.player_status(buffering, buffered_at);
+        let outputs = host.take_outputs();
+        assert!(
+            !outputs
+                .iter()
+                .any(|o| matches!(o, HostOutput::Notice(HostNotice::StartCancelled))),
+            "mid movie buffering must not cancel the start that already finished"
+        );
+        assert!(host.snapshot().unwrap().paused);
+        assert!(
+            host.snapshot().unwrap().waiting_buffer,
+            "buffering must latch the room so it resumes by itself"
+        );
+
+        let clear_at = buffered_at + 200.0;
+        host.player_status(host_player(clear_at, 0.5, true), clear_at);
+        let resume_at = clear_at + BUFFER_MIN_CLEAR_MS + AUTO_RESUME_STABLE_MS;
+        host.player_status(host_player(resume_at, 0.5, true), resume_at);
+        host.progress(resume_at);
+        assert!(
+            host.snapshot()
+                .unwrap()
+                .transition
+                .as_ref()
+                .is_some_and(|t| t.resume),
+            "the buffering latch must auto resume playback"
+        );
+    }
+
+    #[test]
+    fn player_error_keeps_presence_unready_until_a_healthy_status_arrives() {
+        let mut host = ready_host(0.0, false);
+        assert!(host.presence().ready);
+        host.player_error(100.0);
+        assert!(!host.presence().ready);
+        assert!(host.presence().blocked);
+        assert!(host.snapshot().unwrap().host.blocked);
+
+        host.heartbeat(150.0);
+        assert!(!host.presence().ready);
+        assert!(host.snapshot().unwrap().host.blocked);
+
+        host.begin_loading(2, 200.0);
+        host.set_generation(2);
+        host.set_media_loaded(media(), 250.0);
+        let mut status = host_player(300.0, 0.0, true);
+        status.generation = 2;
+        host.player_status(status, 300.0);
+        assert!(host.presence().ready);
+        assert!(!host.presence().blocked);
+    }
+
+    #[test]
     fn disconnect_and_peer_left_pause_and_reset_state() {
         let mut host = ready_host(0.0, false);
         host.control(Control::Play, Side::Host, 100.0);

@@ -125,4 +125,12 @@ mod tests {
         assert!(chunk_matches(&expected_chunks[0], &data[..4096]));
         assert!(!chunk_matches(&expected_chunks[0], &data[1..4097]));
     }
+
+    #[test]
+    fn chunk_count_rejects_a_zero_chunk_size() {
+        assert_eq!(chunk_count(0, 4096), 0);
+        assert_eq!(chunk_count(4096, 4096), 1);
+        assert_eq!(chunk_count(4097, 4096), 2);
+        assert_eq!(chunk_count(4096, 0), 0);
+    }
 }

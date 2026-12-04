@@ -8,6 +8,7 @@ use sync2gether_core::{
 pub const MAX_IN_FLIGHT: usize = 3;
 pub const READ_WINDOW: u64 = 2 * 1024 * 1024;
 const RANGE_BUCKETS: u64 = 1000;
+const MAX_RANGES: usize = 64;
 
 pub struct StreamClient {
     file_size: u64,
@@ -295,11 +296,12 @@ impl StreamClient {
             let end = ((u64::from(index) + 1) * chunk_size).min(self.file_size) * RANGE_BUCKETS
                 / self.file_size.max(1);
             let (start, end) = (start as u16, (end as u16).max(start as u16 + 1).min(1000));
+            let full = ranges.len() >= MAX_RANGES;
             if let Some(last) = ranges.last_mut()
-                && start <= last.1
+                && (start <= last.1 || full)
             {
                 last.1 = last.1.max(end);
-            } else if ranges.len() < 64 {
+            } else {
                 ranges.push((start, end));
             }
         }
@@ -424,6 +426,20 @@ mod tests {
                 .find(|r| matches!(r, Request::Chunk(_))),
             Some(&Request::Chunk(35))
         );
+    }
+
+    #[test]
+    fn scattered_chunks_past_the_range_limit_still_reach_the_end() {
+        let file_size = u64::from(CHUNK) * 200;
+        let mut client = StreamClient::new(file_size, CHUNK, &"0".repeat(64), 1 << 20);
+        for index in (0..199).step_by(3) {
+            client.cache.insert(index, vec![0u8; CHUNK as usize]);
+        }
+        client.cache.insert(199, vec![0u8; CHUNK as usize]);
+        let ranges = client.progress(0, false).cached_ranges;
+        assert_eq!(ranges.len(), MAX_RANGES);
+        assert_eq!(ranges.last(), Some(&(945, 1000)));
+        assert!(ranges.windows(2).all(|w| w[0].1 < w[1].0));
     }
 
     #[test]

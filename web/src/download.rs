@@ -228,11 +228,12 @@ impl DownloadPlan {
             let end = (end_ms * RANGE_BUCKETS)
                 .div_ceil(self.total_ms)
                 .clamp(u64::from(start) + 1, RANGE_BUCKETS) as u16;
+            let full = out.len() >= MAX_RANGES;
             if let Some(last) = out.last_mut()
-                && start <= last.1
+                && (start <= last.1 || full)
             {
                 last.1 = last.1.max(end);
-            } else if out.len() < MAX_RANGES {
+            } else {
                 out.push((start, end));
             }
         }
@@ -503,6 +504,19 @@ mod tests {
         assert!(progress.valid() && !progress.complete);
         assert_eq!(progress.cached_ranges, vec![(0, 4)]);
         assert_eq!(progress.buffered_ahead_bytes, progress.cached_bytes);
+    }
+
+    #[test]
+    fn scattered_segments_past_the_range_limit_still_reach_the_end() {
+        let mut plan = DownloadPlan::new(index(400), u64::MAX).unwrap();
+        for segment in (0..399).step_by(6) {
+            plan.received(segment, SEGMENT);
+        }
+        plan.received(399, SEGMENT);
+        let ranges = plan.progress(1_000_000, 0, false).cached_ranges;
+        assert_eq!(ranges.len(), MAX_RANGES);
+        assert_eq!(ranges.last(), Some(&(945, 1000)));
+        assert!(ranges.windows(2).all(|w| w[0].1 < w[1].0));
     }
 
     #[test]

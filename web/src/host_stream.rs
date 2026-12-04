@@ -2,7 +2,7 @@ use serde::Serialize;
 use std::collections::{HashSet, VecDeque};
 use sync2gether_core::{
     chunks,
-    datachannel::{self, Item, Request},
+    datachannel::{self, Item, Request, decode_mse_index},
 };
 
 const MAX_QUEUE: usize = 64;
@@ -36,6 +36,8 @@ pub struct StreamServer {
     outgoing: VecDeque<VecDeque<Vec<u8>>>,
     in_flight: Option<Item>,
     unique_chunks: HashSet<u32>,
+    unique_segments: HashSet<u32>,
+    total_segments: u32,
     sent_bytes: u64,
 }
 
@@ -52,6 +54,8 @@ impl StreamServer {
             outgoing: VecDeque::new(),
             in_flight: None,
             unique_chunks: HashSet::new(),
+            unique_segments: HashSet::new(),
+            total_segments: 0,
             sent_bytes: 0,
         }
     }
@@ -162,6 +166,9 @@ impl StreamServer {
         }
         self.in_flight = None;
         self.sent_bytes += data.len() as u64;
+        if let Ok(segments) = decode_mse_index(data) {
+            self.total_segments = segments.len() as u32;
+        }
         self.push_fragments(Item::MseIndex, data);
     }
 
@@ -196,7 +203,7 @@ impl StreamServer {
             return;
         }
         self.in_flight = None;
-        self.unique_chunks.insert(segment);
+        self.unique_segments.insert(segment);
         self.sent_bytes += data.len() as u64;
         self.push_fragments(item, data);
     }
@@ -228,11 +235,19 @@ impl StreamServer {
     }
 
     pub fn unique_chunks(&self) -> u32 {
-        self.unique_chunks.len() as u32
+        if self.remux_enabled {
+            self.unique_segments.len() as u32
+        } else {
+            self.unique_chunks.len() as u32
+        }
     }
 
     pub fn total_chunks(&self) -> u32 {
-        self.chunk_count
+        if self.remux_enabled {
+            self.total_segments
+        } else {
+            self.chunk_count
+        }
     }
 
     fn push_fragments(&mut self, item: Item, payload: &[u8]) {
@@ -243,5 +258,79 @@ impl StreamServer {
     fn push_failure(&mut self, item: Item) {
         self.outgoing
             .push_back(VecDeque::from([datachannel::failure(item)]));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sync2gether_core::datachannel::{MseSegmentInfo, encode_mse_index};
+
+    const CHUNK: u32 = 256 * 1024;
+
+    fn index(count: u32) -> Vec<u8> {
+        let infos: Vec<MseSegmentInfo> = (0..count)
+            .map(|i| MseSegmentInfo {
+                start_ms: u64::from(i) * 4_000,
+                duration_ms: 4_000,
+            })
+            .collect();
+        encode_mse_index(&infos)
+    }
+
+    fn drain(server: &mut StreamServer) {
+        while server.has_outgoing() {
+            server.take_fragment();
+        }
+    }
+
+    #[test]
+    fn the_remux_path_reports_segments_instead_of_byte_chunks() {
+        let mut server = StreamServer::new(u64::from(CHUNK) * 1_000, CHUNK, Vec::new(), true);
+        server.on_request(&Request::MseIndex.encode()).unwrap();
+        assert_eq!(server.next_action(), Some(ServerAction::RemuxIndex));
+        server.provide_mse_index(&index(10));
+        assert_eq!(server.total_chunks(), 10);
+        drain(&mut server);
+
+        server
+            .on_request(
+                &Request::MseSegment {
+                    track: 0,
+                    segment: 0,
+                }
+                .encode(),
+            )
+            .unwrap();
+        assert_eq!(
+            server.next_action(),
+            Some(ServerAction::RemuxSegment {
+                track: 0,
+                segment: 0
+            })
+        );
+        server.provide_mse_segment(0, 0, &[1, 2, 3]);
+        drain(&mut server);
+
+        server
+            .on_request(
+                &Request::MseSegment {
+                    track: 7,
+                    segment: 7,
+                }
+                .encode(),
+            )
+            .unwrap();
+        assert_eq!(
+            server.next_action(),
+            Some(ServerAction::RemuxSegment {
+                track: 7,
+                segment: 7
+            })
+        );
+        server.provide_mse_segment(7, 7, &[4, 5, 6]);
+
+        assert_eq!(server.unique_chunks(), 2);
+        assert_eq!(server.total_chunks(), 10);
     }
 }

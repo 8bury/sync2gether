@@ -170,9 +170,9 @@ impl<R: Read + Seek> MkvRemuxer<R> {
             })
             .unwrap_or_default();
 
+        let mut max_ticks = 0u64;
         if key_points.len() < 2 {
             key_points.clear();
-            let mut max_ticks = 0u64;
             let _ = read_clusters_from(&mut reader, first_cluster_offset, |cluster_off, frame| {
                 if frame.timestamp > max_ticks {
                     max_ticks = frame.timestamp;
@@ -182,24 +182,19 @@ impl<R: Read + Seek> MkvRemuxer<R> {
                 }
                 true
             });
-            if duration_secs <= 0.0 && max_ticks > 0 {
-                duration_secs = ticks_to_ms(max_ticks, timestamp_scale) as f64 / 1000.0;
-            }
         }
         key_points.sort_unstable_by_key(|&(ts, _)| ts);
         key_points.dedup_by_key(|(ts, _)| *ts);
         if key_points.is_empty() {
             return Err(RemuxError::NoKeyframes);
         }
+        if duration_secs <= 0.0 {
+            duration_secs = fallback_duration_secs(max_ticks, &key_points, timestamp_scale);
+        }
 
         let segments = build_segments(&key_points, timestamp_scale, duration_secs);
         if segments.is_empty() {
             return Err(RemuxError::NoKeyframes);
-        }
-        if duration_secs <= 0.0
-            && let Some(last) = segments.last()
-        {
-            duration_secs = (last.start_ms + u64::from(last.duration_ms)) as f64 / 1000.0;
         }
 
         Ok(Self {
@@ -349,7 +344,7 @@ impl<R: Read + Seek> MkvRemuxer<R> {
         let (video_dts, video_cts) = compute_dts_and_cts(&video_pts);
         let video_base_dts = video_dts[0];
         let default_v_dur = ticks_to_timescale(
-            self.video.default_duration_ticks.max(1),
+            default_duration_ticks(self.video.default_duration_ns, self.timestamp_scale),
             self.timestamp_scale,
             VIDEO_TIMESCALE,
         )
@@ -527,13 +522,8 @@ fn compute_dts_and_cts(pts: &[u64]) -> (Vec<u64>, Vec<i64>) {
     (sorted, cts)
 }
 
-fn build_segments(
-    keys: &[(u64, u64)],
-    timestamp_scale: u64,
-    duration_secs: f64,
-) -> Vec<SegmentSpec> {
+fn choose_starts(keys: &[(u64, u64)], timestamp_scale: u64) -> Vec<(u64, u64, u64)> {
     let origin = keys[0].0;
-    let total_ms = (duration_secs * 1000.0).round().max(1.0) as u64;
     let mut chosen: Vec<(u64, u64, u64)> = Vec::new();
     for &(ticks, cluster_offset) in keys {
         let ms = ticks_to_ms(ticks.saturating_sub(origin), timestamp_scale);
@@ -547,6 +537,33 @@ fn build_segments(
             }
         }
     }
+    chosen
+}
+
+fn fallback_duration_secs(max_ticks: u64, keys: &[(u64, u64)], timestamp_scale: u64) -> f64 {
+    if max_ticks > 0 {
+        return (ticks_to_ms(max_ticks, timestamp_scale) as f64 / 1000.0).max(0.001);
+    }
+    let chosen = choose_starts(keys, timestamp_scale);
+    let last_ms = chosen.last().map_or(0, |&(_, _, ms)| ms);
+    let average_ms = match chosen.len() {
+        0 | 1 => TARGET_SEGMENT_MS,
+        len => last_ms / (len as u64 - 1),
+    };
+    ((last_ms + average_ms).max(1) as f64) / 1000.0
+}
+
+fn default_duration_ticks(default_duration_ns: u64, timestamp_scale: u64) -> u64 {
+    (default_duration_ns / timestamp_scale.max(1)).max(1)
+}
+
+fn build_segments(
+    keys: &[(u64, u64)],
+    timestamp_scale: u64,
+    duration_secs: f64,
+) -> Vec<SegmentSpec> {
+    let total_ms = (duration_secs * 1000.0).round().max(1.0) as u64;
+    let chosen = choose_starts(keys, timestamp_scale);
     let mut segments = Vec::with_capacity(chosen.len());
     for i in 0..chosen.len() {
         let (start_ticks, cluster_offset, start_ms) = chosen[i];
@@ -568,4 +585,52 @@ fn build_segments(
         });
     }
     segments
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MILLISECOND_SCALE: u64 = 1_000_000;
+
+    #[test]
+    fn cues_without_a_duration_estimate_the_end_of_the_file() {
+        let keys = [(0, 100), (10_000, 200), (20_000, 300)];
+        let duration = fallback_duration_secs(0, &keys, MILLISECOND_SCALE);
+        assert!((duration - 30.0).abs() < 0.001, "{duration}");
+        let segments = build_segments(&keys, MILLISECOND_SCALE, duration);
+        assert_eq!(segments.len(), 3);
+        assert_eq!(segments[2].start_ms, 20_000);
+        assert_eq!(segments[2].duration_ms, 10_000);
+    }
+
+    #[test]
+    fn the_cluster_scan_supplies_the_duration_when_there_is_no_info() {
+        let keys = [(0, 100), (10_000, 200), (20_000, 300)];
+        let duration = fallback_duration_secs(25_000, &keys, MILLISECOND_SCALE);
+        assert!((duration - 25.0).abs() < 0.001, "{duration}");
+        assert_eq!(build_segments(&keys, MILLISECOND_SCALE, duration).len(), 3);
+    }
+
+    #[test]
+    fn a_single_cue_still_gets_a_playable_duration() {
+        let keys = [(0, 100)];
+        let duration = fallback_duration_secs(0, &keys, MILLISECOND_SCALE);
+        assert!((duration - 4.0).abs() < 0.001, "{duration}");
+        let segments = build_segments(&keys, MILLISECOND_SCALE, duration);
+        assert_eq!(segments[0].duration_ms, TARGET_SEGMENT_MS as u32);
+    }
+
+    #[test]
+    fn the_track_default_duration_is_converted_with_the_file_timestamp_scale() {
+        let default_ns = 40_000_000;
+        for scale in [1, 1_000, MILLISECOND_SCALE] {
+            let ticks = default_duration_ticks(default_ns, scale);
+            assert_eq!(
+                ticks_to_timescale(ticks, scale, VIDEO_TIMESCALE),
+                3_600,
+                "escala {scale}"
+            );
+        }
+    }
 }

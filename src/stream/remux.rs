@@ -17,7 +17,9 @@ use std::{
     sync::Mutex,
 };
 use sync2gether_core::datachannel::NO_AUDIO_TRACK;
-use transcode::{AAC_SAMPLE_RATE, AudioTranscoder, EncoderGuard, verify_audio_stream_abi};
+use transcode::{
+    AAC_FRAME_SIZE, AAC_SAMPLE_RATE, AudioTranscoder, EncoderGuard, verify_audio_stream_abi,
+};
 
 const AVIO_BUF_SIZE: c_int = 32 * 1024;
 const MAX_CACHED_SEGMENTS: usize = 8;
@@ -369,20 +371,21 @@ impl RemuxSession {
         let ff = self.ff();
         let input = InputGuard::open(ff, &self.path)?;
 
+        let aac_rate = AVRational {
+            num: 1,
+            den: AAC_SAMPLE_RATE,
+        };
+        // SAFETY: av_rescale_q computes exact starting audio PTS at 48kHz.
+        let start_48k = unsafe {
+            (ff.av_rescale_q)(
+                seg.start_pts.saturating_sub(self.probe.origin_pts).max(0),
+                self.probe.video_time_base,
+                aac_rate,
+            )
+        };
         let mut transcoder = match audio {
             Some(meta) if !meta.copy_aac => {
                 let in_a = input.stream(meta.stream_index as usize);
-                // SAFETY: av_rescale_q computes exact starting audio PTS at 48kHz.
-                let start_48k = unsafe {
-                    (ff.av_rescale_q)(
-                        seg.start_pts.saturating_sub(self.probe.origin_pts).max(0),
-                        self.probe.video_time_base,
-                        AVRational {
-                            num: 1,
-                            den: AAC_SAMPLE_RATE,
-                        },
-                    )
-                };
                 Some(AudioTranscoder::open(ff, stream_codecpar(in_a), start_48k)?)
             }
             _ => None,
@@ -428,8 +431,9 @@ impl RemuxSession {
         let mut video_started = false;
         let mut video_done = false;
         let mut audio_done = audio.is_none();
-        let mut last_v_dts: Option<i64> = None;
-        let mut last_a_dts: Option<i64> = None;
+        let mut written_v = WrittenDts::default();
+        let mut written_a = WrittenDts::default();
+        let mut transcoder_aligned = false;
 
         let mut remux_res: Result<(), String> = Ok(());
         while remux_res.is_ok() && !(video_done && audio_done) {
@@ -473,7 +477,7 @@ impl RemuxSession {
                             self.probe.origin_pts,
                             self.probe.video_time_base,
                             out_v_tb,
-                            &mut last_v_dts,
+                            &mut written_v,
                         );
                     }
                 }
@@ -492,8 +496,26 @@ impl RemuxSession {
                 } else if pkt_ms + 80 >= seg.start_ms {
                     let a_tb = out_a_tb.unwrap();
                     if let Some(tc) = &mut transcoder {
+                        if !transcoder_aligned && ts != AV_NOPTS_VALUE {
+                            // SAFETY: Converting the first decoded audio packet time to 48kHz samples.
+                            tc.next_pts = unsafe {
+                                (ff.av_rescale_q)(
+                                    ts.saturating_sub(origin_audio_pts.unwrap_or(0)),
+                                    meta.time_base,
+                                    aac_rate,
+                                )
+                            };
+                            transcoder_aligned = true;
+                        }
                         remux_res = tc.push_packet(pkt, |enc_pkt| {
-                            write_encoded_audio(ff, out.ctx, enc_pkt, a_tb, &mut last_a_dts)
+                            write_encoded_audio(
+                                ff,
+                                out.ctx,
+                                enc_pkt,
+                                a_tb,
+                                start_48k,
+                                &mut written_a,
+                            )
                         });
                     } else {
                         remux_res = write_shifted_packet(
@@ -504,7 +526,7 @@ impl RemuxSession {
                             origin_audio_pts.unwrap_or(0),
                             meta.time_base,
                             a_tb,
-                            &mut last_a_dts,
+                            &mut written_a,
                         );
                     }
                 }
@@ -519,11 +541,17 @@ impl RemuxSession {
         if let Some(tc) = &mut transcoder
             && let Some(a_tb) = out_a_tb
         {
-            tc.flush(|enc_pkt| write_encoded_audio(ff, out.ctx, enc_pkt, a_tb, &mut last_a_dts))?;
+            tc.flush(|enc_pkt| {
+                write_encoded_audio(ff, out.ctx, enc_pkt, a_tb, start_48k, &mut written_a)
+            })?;
         }
 
-        // SAFETY: Flushing the current fMP4 fragment (moof + mdat) to memory.
-        if unsafe { (ff.av_write_frame)(out.ctx, std::ptr::null_mut()) } < 0 {
+        // SAFETY: Draining the interleaving queue, then flushing the fMP4 fragment (moof + mdat) to memory.
+        let flushed = unsafe {
+            (ff.av_interleaved_write_frame)(out.ctx, std::ptr::null_mut()) >= 0
+                && (ff.av_write_frame)(out.ctx, std::ptr::null_mut()) >= 0
+        };
+        if !flushed {
             return Err("Falha ao finalizar fragmento MP4.".into());
         }
         let mut bytes = out.take_bytes();
@@ -532,8 +560,13 @@ impl RemuxSession {
         let video_base = unsafe { (ff.av_rescale_q)(rel_pts, self.probe.video_time_base, out_v_tb) }
             .max(0) as u64;
         let audio_base = out_a_tb.map(|a_tb| {
-            // SAFETY: Rescaling segment start PTS to output audio timescale.
-            unsafe { (ff.av_rescale_q)(rel_pts, self.probe.video_time_base, a_tb) }.max(0) as u64
+            written_a
+                .first
+                .unwrap_or_else(|| {
+                    // SAFETY: Rescaling segment start PTS to output audio timescale.
+                    unsafe { (ff.av_rescale_q)(rel_pts, self.probe.video_time_base, a_tb) }
+                })
+                .max(0) as u64
         });
         if video_base > 0 || audio_base.is_some_and(|v| v > 0) {
             patch_moof_tfdt(&mut bytes, video_base, audio_base);
@@ -559,6 +592,12 @@ fn verify_transcode_abi(ff: &Ffmpeg, path: &Path, probe: &MediaProbe) -> Result<
     verify_audio_stream_abi(ff, input.ctx, meta.stream_index, stream_codecpar(in_a))
 }
 
+#[derive(Default)]
+struct WrittenDts {
+    first: Option<i64>,
+    last: Option<i64>,
+}
+
 #[allow(clippy::too_many_arguments)]
 fn write_shifted_packet(
     ff: &Ffmpeg,
@@ -568,7 +607,7 @@ fn write_shifted_packet(
     origin_pts: i64,
     in_tb: AVRational,
     out_tb: AVRational,
-    last_dts: &mut Option<i64>,
+    written: &mut WrittenDts,
 ) -> Result<(), String> {
     // SAFETY: Shifting and rescaling packet timestamps for the output stream.
     unsafe {
@@ -593,7 +632,7 @@ fn write_shifted_packet(
         (ff.av_packet_rescale_ts)(pkt, in_tb, out_tb);
         let mut out_dts: i64 = read_at(pkt, 16);
         let mut out_pts: i64 = read_at(pkt, 8);
-        if let Some(prev) = *last_dts
+        if let Some(prev) = written.last
             && out_dts <= prev
         {
             out_dts = prev + 1;
@@ -603,7 +642,8 @@ fn write_shifted_packet(
             write_at(pkt, 8, out_pts);
             write_at(pkt, 16, out_dts);
         }
-        *last_dts = Some(out_dts);
+        written.last = Some(out_dts);
+        written.first.get_or_insert(out_dts);
         write_at::<c_int>(pkt, 36, out_stream_index);
         write_at::<i64>(pkt, 72, -1);
         if (ff.av_interleaved_write_frame)(out_ctx, pkt) < 0 {
@@ -618,13 +658,19 @@ fn write_encoded_audio(
     out_ctx: *mut c_void,
     pkt: *mut c_void,
     out_tb: AVRational,
-    last_dts: &mut Option<i64>,
+    from_pts: i64,
+    written: &mut WrittenDts,
 ) -> Result<(), String> {
+    // SAFETY: Reading the encoded packet PTS (offset 8) in 48kHz samples.
+    let pts: i64 = unsafe { read_at(pkt, 8) };
+    if pts != AV_NOPTS_VALUE && pts + i64::from(AAC_FRAME_SIZE) <= from_pts {
+        return Ok(());
+    }
     let enc_tb = AVRational {
         num: 1,
         den: AAC_SAMPLE_RATE,
     };
-    write_shifted_packet(ff, out_ctx, pkt, 1, 0, enc_tb, out_tb, last_dts)
+    write_shifted_packet(ff, out_ctx, pkt, 1, 0, enc_tb, out_tb, written)
 }
 
 fn patch_moof_tfdt(bytes: &mut [u8], video_base: u64, audio_base: Option<u64>) {

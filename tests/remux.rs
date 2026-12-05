@@ -570,3 +570,163 @@ fn mkv_extracts_embedded_srt_and_ass_subtitles_to_webvtt() {
 
     assert!(subtitles.extract(9).is_err());
 }
+
+fn generate_beeping_mkv(path: &Path, audio_codec: &str) {
+    let status = Command::new("ffmpeg")
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=320x180:rate=24000/1001",
+            "-f",
+            "lavfi",
+            "-i",
+            "aevalsrc=sin(2*PI*1000*t)*lt(mod(t+0.5\\,1)\\,0.05):s=48000",
+            "-t",
+            "13",
+            "-c:v",
+            "libx264",
+            "-profile:v",
+            "high",
+            "-bf",
+            "3",
+            "-g",
+            "96",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            audio_codec,
+        ])
+        .arg(path)
+        .status()
+        .expect("falha ao executar ffmpeg");
+    assert!(status.success(), "ffmpeg falhou ao gerar fixture com bipes");
+}
+
+struct SegmentAudio {
+    start_ms: f64,
+    end_ms: f64,
+    beeps_ms: Vec<f64>,
+}
+
+fn segment_audio(path: &Path) -> SegmentAudio {
+    let probe = Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            "a",
+            "-show_entries",
+            "packet=pts_time,duration_time",
+            "-of",
+            "csv=p=0",
+        ])
+        .arg(path)
+        .output()
+        .expect("falha ao executar ffprobe");
+    let packets: Vec<(f64, f64)> = String::from_utf8_lossy(&probe.stdout)
+        .lines()
+        .filter_map(|line| {
+            let (pts, duration) = line.split_once(',')?;
+            Some((pts.parse().ok()?, duration.parse().ok()?))
+        })
+        .collect();
+    let start_ms = packets.iter().map(|p| p.0).fold(f64::MAX, f64::min) * 1000.0;
+    let end_ms = packets.iter().map(|p| p.0 + p.1).fold(0.0, f64::max) * 1000.0;
+
+    let pcm = Command::new("ffmpeg")
+        .args(["-v", "error", "-i"])
+        .arg(path)
+        .args([
+            "-map", "0:a", "-f", "s16le", "-ac", "1", "-ar", "48000", "-",
+        ])
+        .output()
+        .expect("falha ao decodificar áudio")
+        .stdout;
+    let samples: Vec<i16> = pcm
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|b| i16::from_le_bytes(*b))
+        .collect();
+    let mut beeps_ms = Vec::new();
+    let mut loud = false;
+    for (block, chunk) in samples.chunks(24).enumerate() {
+        let peak = chunk.iter().map(|s| s.unsigned_abs()).max().unwrap_or(0);
+        if peak > 8000 && !loud {
+            beeps_ms.push(start_ms + (block * 24) as f64 / 48.0);
+            loud = true;
+        } else if peak < 2000 {
+            loud = false;
+        }
+    }
+    SegmentAudio {
+        start_ms,
+        end_ms,
+        beeps_ms,
+    }
+}
+
+#[test]
+fn remuxed_audio_covers_every_segment_boundary_in_sync_with_the_source() {
+    if !has_ffmpeg_cli() || !ffmpeg::is_available() {
+        return;
+    }
+    let dir = cache_dir();
+    for codec in ["ac3", "aac"] {
+        let mkv = dir.join(format!("beeps-{codec}.mkv"));
+        generate_beeping_mkv(&mkv, codec);
+        let session = RemuxSession::open(&mkv)
+            .expect("RemuxSession::open falhou")
+            .expect("MKV deve exigir remux");
+        let init = session.init_segment(0).unwrap();
+        let specs = session.probe().segments.clone();
+        assert!(specs.len() >= 3, "{codec}: poucos segmentos");
+
+        let audio: Vec<SegmentAudio> = (0..specs.len() as u32)
+            .map(|index| {
+                let path = dir.join(format!("beeps-{codec}-{index}.mp4"));
+                let mut bytes = init.clone();
+                bytes.extend(session.media_segment(0, index).unwrap());
+                fs::write(&path, bytes).unwrap();
+                segment_audio(&path)
+            })
+            .collect();
+
+        for (index, (spec, seg)) in specs.iter().zip(&audio).enumerate() {
+            assert!(
+                seg.start_ms <= spec.start_ms as f64 + 1.0,
+                "{codec}: o áudio do segmento {index} começa em {} ms, depois do vídeo ({} ms)",
+                seg.start_ms,
+                spec.start_ms
+            );
+            if let Some(next) = audio.get(index + 1) {
+                assert!(
+                    seg.end_ms >= next.start_ms,
+                    "{codec}: buraco de áudio entre os segmentos {index} e {} ({} ms até {} ms)",
+                    index + 1,
+                    seg.end_ms,
+                    next.start_ms
+                );
+            }
+            if index == 0 {
+                continue;
+            }
+            assert!(
+                !seg.beeps_ms.is_empty(),
+                "{codec}: segmento {index} sem bipes"
+            );
+            for beep in &seg.beeps_ms {
+                let offset = beep - 500.0 - ((beep - 500.0) / 1000.0).round() * 1000.0;
+                assert!(
+                    offset.abs() <= 3.0,
+                    "{codec}: bipe do segmento {index} em {beep} ms, fora do lugar por {offset} ms"
+                );
+            }
+        }
+    }
+}

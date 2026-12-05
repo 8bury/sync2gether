@@ -63,10 +63,10 @@ dois PCs; o streaming P2P direto exige a 0.5.0 nos dois PCs.
 
 ### Windows (x86_64)
 
-- **Instalador:** baixe e execute `sync2gether-0.8.2-windows-x86_64-setup.exe`.
+- **Instalador:** baixe e execute `sync2gether-0.8.3-windows-x86_64-setup.exe`.
   Instala na pasta do usuário sem exigir privilégios de administrador e já inclui
   `libmpv-2.dll`.
-- **Portátil:** extraia `sync2gether-0.8.2-windows-x86_64.zip` e execute
+- **Portátil:** extraia `sync2gether-0.8.3-windows-x86_64.zip` e execute
   `sync2gether.exe`, mantendo `libmpv-2.dll` na mesma pasta.
 
 O executável ainda não possui assinatura digital da Microsoft. Se o **Windows
@@ -76,8 +76,8 @@ acesso na rede privada quando o Firewall do Windows solicitar.
 
 ### macOS (Apple Silicon e Intel)
 
-- **Apple Silicon (M1 ou mais novo):** baixe `sync2gether-0.8.2-macos-arm64.dmg`.
-- **Intel (x86_64):** baixe `sync2gether-0.8.2-macos-x86_64.dmg`.
+- **Apple Silicon (M1 ou mais novo):** baixe `sync2gether-0.8.3-macos-arm64.dmg`.
+- **Intel (x86_64):** baixe `sync2gether-0.8.3-macos-x86_64.dmg`.
 
 Abra o `.dmg` e arraste **sync2gether.app** para a pasta **Applications**. A
 biblioteca `libmpv` e suas dependências já estão embutidas no `.app`.
@@ -96,13 +96,13 @@ Local** quando o macOS solicitar.
 ### Arch Linux
 
 ```sh
-sudo pacman -U ./sync2gether-0.8.2-1-x86_64.pkg.tar.zst
+sudo pacman -U ./sync2gether-0.8.3-1-x86_64.pkg.tar.zst
 ```
 
 ### Ubuntu 24.04
 
 ```sh
-sudo apt install ./sync2gether_0.8.2_amd64.deb
+sudo apt install ./sync2gether_0.8.3_amd64.deb
 ```
 
 No Linux, os gerenciadores instalam as dependências, incluindo libmpv. Abra
@@ -206,6 +206,7 @@ bash scripts/check.sh
 | [Diagnóstico](docs/diagnostico.md) | Logs, GDB e travamentos em Wayland |
 | [Empacotamento e Release](docs/empacotamento.md) | Builds para Linux, Windows e macOS |
 | [Histórico de validação](docs/validacao.md) | Ambientes e cenários testados nas revisões anteriores |
+| [Notas da versão 0.8.3](docs/releases/v0.8.3.md) | Streaming para o navegador sem travar a cada 4 segundos com áudio convertido |
 | [Notas da versão 0.8.2](docs/releases/v0.8.2.md) | Correções de sincronização, relay, streaming e página do navegador |
 | [Notas da versão 0.8.1](docs/releases/v0.8.1.md) | Streaming para o navegador sem travar em conexões distantes e filme inteiro baixado durante a sessão |
 | [Notas da versão 0.8.0](docs/releases/v0.8.0.md) | Legendas, MKV e criação de sala pelo navegador, com streaming a partir da página |

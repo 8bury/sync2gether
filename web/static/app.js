@@ -36,6 +36,7 @@ const STORE = "sync2gether.room";
 const RISKY_FORMATS = /\.(mkv|avi|wmv|flv|ts|m2ts|vob|rmvb)$/i;
 const CONTROLS_HIDE_MS = 3000;
 const TOAST_MS = 4000;
+const NOTICE_MS = 8000;
 
 const app = {
   role: "guest",
@@ -48,9 +49,11 @@ const app = {
   hashJob: 0,
   objectUrl: null,
   notice: null,
+  noticeUntil: 0,
   toast: null,
   toastUntil: 0,
   dragging: false,
+  revealOnly: false,
   lastRender: 0,
   stream: null,
   hostRemux: null,
@@ -79,7 +82,7 @@ const player = new Player($("video"), {
   error: (message) => dispatch((s) => s.player_error(message, now())),
   unlock: () => { $("unlock").hidden = false; },
   muted: () => { $("unmute").hidden = false; },
-  notice: (message) => { app.notice = message; render(true); },
+  notice: (message) => { setNotice(message, NOTICE_MS); render(true); },
 });
 
 const hostStream = new HostStreamController({
@@ -357,12 +360,29 @@ function setToast(message) {
   app.toastUntil = now() + TOAST_MS;
 }
 
+function setNotice(message, durationMs) {
+  app.notice = message || null;
+  app.noticeUntil = message && durationMs ? now() + durationMs : 0;
+}
+
+function expireNotice() {
+  if (!app.notice || app.noticeUntil === 0) return;
+  if (now() < app.noticeUntil) return;
+  app.notice = null;
+  app.noticeUntil = 0;
+}
+
 function pump() {
   const guest = app.guest;
   if (!guest) return;
   const output = guest.take_output();
   if (output.length && app.socket && app.socket.readyState === WebSocket.OPEN) {
-    app.socket.send(output);
+    try {
+      app.socket.send(output);
+    } catch {
+      closeSocket();
+      guest.socket_closed(now());
+    }
   }
   for (const command of JSON.parse(guest.take_commands())) {
     if (command.kind === "connect") {
@@ -392,6 +412,7 @@ function pump() {
 }
 
 function connect() {
+  closeSocket();
   const socket = new WebSocket(relayUrl());
   socket.binaryType = "arraybuffer";
   app.socket = socket;
@@ -430,13 +451,26 @@ function tick() {
   }
   const guest = app.guest;
   if (!guest) return;
-  if (app.connectAt !== null && !app.socket && now() >= app.connectAt) {
+  if (app.connectAt !== null && now() >= app.connectAt) {
     app.connectAt = null;
+    closeSocket();
     connect();
   }
   guest.player_status(JSON.stringify(player.status()), now());
   guest.tick(now());
   pump();
+}
+
+function resumeConnection() {
+  const guest = app.guest;
+  if (guest && (!app.socket || app.socket.readyState !== WebSocket.OPEN)) {
+    closeSocket();
+    guest.socket_closed(now());
+    app.connectAt = now();
+  }
+  app.stream?.onNetworkResume();
+  app.lastRender = 0;
+  tick();
 }
 
 function createRoom(saved) {
@@ -448,7 +482,7 @@ function createRoom(saved) {
   app.everConnected = true;
   app.forcePrepare = false;
   app.popoverOpen = false;
-  app.notice = null;
+  setNotice(null);
   app.toast = null;
   app.prevPeer = null;
   app.prevConnected = false;
@@ -461,8 +495,13 @@ function createRoom(saved) {
 
 function join(code) {
   clearSavedHost();
+  app.hashJob++;
+  app.stream?.stop();
+  app.stream = null;
   hostCtrl.closeAll();
   hostCtrl.host = null;
+  closeHostMedia();
+  setAudioTracks([], null);
   app.role = "guest";
   let guest;
   try {
@@ -497,6 +536,11 @@ function closeHostMedia() {
   app.hostRemuxNotice = null;
 }
 
+function mseSupported(mime) {
+  const source = window.MediaSource || window.ManagedMediaSource;
+  return Boolean(source && source.isTypeSupported(mime));
+}
+
 function formatMkvError(error) {
   if (error && typeof error === "object") {
     if (error.kind === "unsupported_audio") {
@@ -528,6 +572,11 @@ function leave() {
   app.stream = null;
   setAudioTracks([], null);
   subtitles.clearAll();
+  player.unload(0);
+  if (app.objectUrl) {
+    URL.revokeObjectURL(app.objectUrl);
+    app.objectUrl = null;
+  }
   setPlayerMode(false);
   showEnded("Você saiu da sala.", "");
 }
@@ -568,7 +617,7 @@ function chooseFile(file) {
     worker.terminate();
     if (data.error) {
       $("hashing").hidden = true;
-      app.notice = "Não foi possível ler o arquivo.";
+      setNotice("Não foi possível ler o arquivo.", NOTICE_MS);
       if (app.role === "host") {
         hostCtrl.call((h) => h.set_media(undefined, 0, undefined, now()));
       } else {
@@ -578,7 +627,7 @@ function chooseFile(file) {
     }
     if (app.objectUrl) URL.revokeObjectURL(app.objectUrl);
     app.objectUrl = URL.createObjectURL(file);
-    app.notice = null;
+    setNotice(null);
     if (app.role === "host") {
       const isMkv = /\.(mkv|mka|mks)$/i.test(file.name);
       if (isMkv) {
@@ -601,7 +650,7 @@ function chooseFile(file) {
           hostCtrl.pump();
           return;
         }
-        if (typeof MediaSource === "undefined" || !MediaSource.isTypeSupported(probe.mse.mime)) {
+        if (!mseSupported(probe.mse.mime)) {
           remux.close();
           app.hostRemuxNotice = {
             kind: "unsupported",
@@ -671,6 +720,17 @@ function chooseFile(file) {
       const generation = app.guest.set_media(data.media.hash, data.media.bytes, file.name);
       player.load(app.objectUrl, generation);
       pump();
+    }
+  };
+  worker.onerror = () => {
+    worker.terminate();
+    if (id !== app.hashJob) return;
+    $("hashing").hidden = true;
+    setNotice("Não foi possível conferir este arquivo.", NOTICE_MS);
+    if (app.role === "host") {
+      hostCtrl.call((h) => h.set_media(undefined, 0, undefined, now()));
+    } else {
+      call((g) => g.set_media(undefined, 0, undefined));
     }
   };
   worker.postMessage({ id, file, includeTable: app.role === "host" });
@@ -846,6 +906,7 @@ function render(force) {
 }
 
 function renderRoom(view) {
+  expireNotice();
   show("room");
   if (app.toast && now() > app.toastUntil) {
     app.toast = null;
@@ -1008,6 +1069,11 @@ function renderRoom(view) {
   $("popover-metrics").textContent = metrics.join(" · ");
 
   const presence = peerPresence(view, app.stream);
+  if (app.stream && app.stream.phase === "reconnecting") {
+    presence.detail = "reconectando P2P…";
+    presence.state = "waiting";
+    presence.warning = true;
+  }
   $("peer").textContent = presence.name;
   $("peer-detail").textContent = presence.detail;
   $("peer-detail").classList.toggle("is-warning", presence.warning);
@@ -1168,11 +1234,16 @@ function seekBy(delta) {
 
 function toggleFullscreen() {
   const stage = $("stage");
+  const video = $("video");
   if (document.fullscreenElement) {
     document.exitFullscreen().catch(() => {});
-  } else {
-    (stage.requestFullscreen?.() || $("video").webkitEnterFullscreen?.());
+    return;
   }
+  if (typeof stage.requestFullscreen === "function") {
+    stage.requestFullscreen().catch(() => video.webkitEnterFullscreen?.());
+    return;
+  }
+  video.webkitEnterFullscreen?.();
 }
 
 export function bindEvents() {
@@ -1214,7 +1285,7 @@ export function bindEvents() {
     app.guest = null;
     app.role = "guest";
     app.everConnected = false;
-    app.notice = null;
+    setNotice(null);
     app.toast = null;
     $("entry-code").value = "";
     showEntry("");
@@ -1228,13 +1299,24 @@ export function bindEvents() {
   });
   $("stream").addEventListener("click", async () => {
     player.unlock();
-    const module = await import("./stream.js");
+    let module = null;
+    try {
+      module = await import("./stream.js");
+    } catch {
+      setNotice("Não foi possível abrir o streaming nesta página. Recarregue e tente de novo.", NOTICE_MS);
+      render(true);
+      return;
+    }
     startStreaming(module.createStream);
   });
   $("toggle").addEventListener("click", togglePlay);
   $("back").addEventListener("click", () => seekBy(-10));
   $("forward").addEventListener("click", () => seekBy(10));
   $("video").addEventListener("click", () => {
+    if (app.revealOnly) {
+      app.revealOnly = false;
+      return;
+    }
     if (app.popoverOpen || app.subtitleMenuOpen) {
       app.popoverOpen = false;
       $("room-popover").hidden = true;
@@ -1254,6 +1336,14 @@ export function bindEvents() {
     noteActivity();
     if (app.view) renderRoom(app.view);
   });
+  const releaseSeek = () => {
+    if (!app.dragging) return;
+    app.dragging = false;
+    seekWrap.classList.remove("is-dragging");
+  };
+  seekbar.addEventListener("pointerup", releaseSeek);
+  seekbar.addEventListener("pointercancel", releaseSeek);
+  window.addEventListener("blur", releaseSeek);
   seekbar.addEventListener("change", () => {
     app.dragging = false;
     seekWrap.classList.remove("is-dragging");
@@ -1369,7 +1459,11 @@ export function bindEvents() {
   });
 
   $("stage").addEventListener("pointermove", noteActivity);
-  $("stage").addEventListener("pointerdown", noteActivity);
+  $("stage").addEventListener("pointerdown", (event) => {
+    app.revealOnly = event.pointerType === "touch"
+      && document.body.classList.contains("controls-hidden");
+    noteActivity();
+  });
 
   window.addEventListener("keydown", (event) => {
     if (!document.body.classList.contains("in-player")) return;
@@ -1399,14 +1493,18 @@ export function bindEvents() {
   });
 
   document.addEventListener("visibilitychange", () => {
-    if (app.role === "host" && hostStream.active()) {
-      if (document.hidden) {
+    if (document.hidden) {
+      if (app.role === "host" && hostStream.active()) {
         hostStream.noteHidden();
-        app.notice = "Esta aba ficou em segundo plano durante o streaming. Mantenha-a visível para evitar travamentos.";
+        setNotice("Esta aba ficou em segundo plano durante o streaming. Mantenha-a visível para evitar travamentos.", NOTICE_MS);
+        render(true);
       }
-      render(true);
+      return;
     }
+    resumeConnection();
   });
+
+  window.addEventListener("online", resumeConnection);
 
   window.addEventListener("pagehide", () => {
     if (app.role === "host") {
@@ -1414,11 +1512,19 @@ export function bindEvents() {
       hostCtrl.pagehide();
       return;
     }
-    if (app.guest && app.socket) {
-      app.guest.leave(now());
-      const output = app.guest.take_output();
-      if (output.length && app.socket.readyState === WebSocket.OPEN) app.socket.send(output);
+    if (!app.guest) return;
+    remember();
+    closeSocket();
+  });
+
+  window.addEventListener("pageshow", (event) => {
+    if (!event.persisted) return;
+    if (app.role === "host") {
+      tick();
+      return;
     }
+    if (!app.guest) return;
+    resumeConnection();
   });
 }
 

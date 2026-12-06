@@ -1,11 +1,18 @@
 import { WebStreamClient } from "./pkg/sync2gether_web.js";
-import { MseController } from "./mse.js";
-import { SegmentStore } from "./segment-store.js";
+import { MseController, isMseSupported } from "./mse.js";
+import { SegmentStore, memoryBudget } from "./segment-store.js";
 
 const LABEL = "sync2gether-stream";
 const ICE_SERVERS = [{ urls: ["stun:stun.cloudflare.com:3478", "stun:stun.l.google.com:19302"] }];
 const GATHER_MS = 4000;
 const ANSWER_MS = 20000;
+const CONNECT_MS = 18000;
+const DISCONNECT_MS = 5000;
+const STORE_OPEN_MS = 5000;
+const STALL_MS = 12000;
+const MAX_SEND_BYTES = 4 * 1024 * 1024;
+const MAX_RECONNECTS = 6;
+const BACKOFF_MS = [800, 1500, 3000, 5000, 8000, 12000];
 const PROGRESS_MS = 500;
 const WAIT_NOTICE_SECS = 30;
 const MIME = {
@@ -19,16 +26,11 @@ const MIME = {
 
 let current = null;
 let worker = null;
+let listening = false;
 
 function mimeFor(name) {
   const extension = (name.split(".").pop() || "").toLowerCase();
   return MIME[extension] || "video/mp4";
-}
-
-function budget() {
-  const mobile = /Mobi|Android|iPhone|iPad/.test(navigator.userAgent);
-  const small = typeof navigator.deviceMemory === "number" && navigator.deviceMemory <= 4;
-  return (mobile || small ? 128 : 256) * 1024 * 1024;
 }
 
 function waitText(seconds) {
@@ -36,43 +38,146 @@ function waitText(seconds) {
   return minutes === 1 ? "1 minuto" : `${minutes} minutos`;
 }
 
+function simpleHash(text) {
+  let hash = 0x811c9dc5;
+  const value = String(text || "");
+  for (let i = 0; i < value.length; i++) {
+    hash ^= value.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return hash.toString(16).padStart(8, "0");
+}
+
+function cacheNamespace(answer) {
+  const hash = answer.media.hash.slice(0, 24);
+  if (answer.mse) return `v1-mse-${hash}-${simpleHash(answer.mse.mime)}`;
+  return `v1-raw-${hash}-${answer.chunk_size}-${(answer.hash_table_digest || "").slice(0, 12)}`;
+}
+
+function requestSize(opcode) {
+  switch (opcode) {
+    case 0:
+    case 1:
+    case 3:
+    case 4:
+      return 1;
+    case 5:
+      return 2;
+    case 2:
+      return 5;
+    case 6:
+      return 6;
+    default:
+      return 0;
+  }
+}
+
 function splitRequests(bytes) {
   const out = [];
   let i = 0;
   while (i < bytes.length) {
-    const size = bytes[i] === 2 ? 5 : 1;
+    const size = requestSize(bytes[i]);
+    if (size === 0 || i + size > bytes.length) break;
     out.push(bytes.slice(i, i + size));
     i += size;
   }
   return out;
 }
 
+function postRange(entry, bytes, total, mime) {
+  try {
+    entry.port.postMessage({ bytes, total, mime }, [bytes.buffer]);
+  } catch {}
+}
+
+function postMissing(port) {
+  try {
+    port.postMessage({ missing: true });
+  } catch {}
+}
+
+function quiet(promise) {
+  if (promise && typeof promise.catch === "function") promise.catch(() => {});
+  return promise;
+}
+
+function streamId() {
+  return (crypto.getRandomValues(new Uint32Array(1))[0] >>> 1) + 1;
+}
+
+function storeWithTimeout(namespace) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      resolve(SegmentStore.memoryOnly(memoryBudget()));
+    }, STORE_OPEN_MS);
+    SegmentStore.open(namespace).then(
+      (store) => {
+        if (settled) {
+          quiet(store.close());
+          return;
+        }
+        settled = true;
+        clearTimeout(timer);
+        resolve(store);
+      },
+      () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(SegmentStore.memoryOnly(memoryBudget()));
+      },
+    );
+  });
+}
+
+function onServiceWorkerMessage(event) {
+  const port = event.ports[0];
+  const data = event.data;
+  if (!data) return;
+  if (data.type === "range") {
+    if (!port) return;
+    if (current && current.id === data.id) {
+      current.range(data, port);
+    } else {
+      postMissing(port);
+    }
+    return;
+  }
+  if (data.type === "range_abort" && current) current.abortRange(data);
+}
+
 async function serviceWorker() {
   if (!("serviceWorker" in navigator)) {
     throw new Error("Este navegador não permite streaming nesta página. Use sua cópia do filme ou o app.");
   }
+  if (!listening) {
+    listening = true;
+    navigator.serviceWorker.addEventListener("message", onServiceWorkerMessage);
+  }
   if (!worker) {
-    navigator.serviceWorker.addEventListener("message", (event) => {
-      const port = event.ports[0];
-      if (!port || !event.data || event.data.type !== "range") return;
-      if (current && current.id === event.data.id) {
-        current.range(event.data, port);
-      } else {
-        port.postMessage({ missing: true });
-      }
+    worker = navigator.serviceWorker.register("sw.js", { scope: "./" }).catch((error) => {
+      worker = null;
+      throw error;
     });
-    worker = navigator.serviceWorker.register("sw.js", { scope: "./" });
   }
   await worker;
   await navigator.serviceWorker.ready;
   if (navigator.serviceWorker.controller) return;
-  await new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error("Não foi possível preparar o streaming nesta aba. Recarregue a página e tente de novo.")), 5000);
-    navigator.serviceWorker.addEventListener("controllerchange", () => {
-      clearTimeout(timer);
-      resolve();
-    }, { once: true });
-  });
+  let timer = null;
+  let onController = null;
+  try {
+    await new Promise((resolve, reject) => {
+      timer = setTimeout(() => reject(new Error("Não foi possível preparar o streaming nesta aba. Recarregue a página e tente de novo.")), 5000);
+      onController = () => resolve();
+      navigator.serviceWorker.addEventListener("controllerchange", onController);
+    });
+  } finally {
+    if (timer !== null) clearTimeout(timer);
+    if (onController) navigator.serviceWorker.removeEventListener("controllerchange", onController);
+  }
 }
 
 function gathered(pc) {
@@ -96,18 +201,32 @@ class Stream {
     this.now = now;
     this.onTracksChange = onTracksChange;
     this.onSubtitleTracks = onSubtitleTracks;
-    this.id = (crypto.getRandomValues(new Uint32Array(1))[0] >>> 1) + 1;
+    this.id = streamId();
+    this.offer = null;
     this.phase = "preparing";
     this.error = null;
     this.client = null;
     this.mse = null;
     this.store = null;
+    this.storeNamespace = null;
     this.answer = null;
     this.started = false;
     this.pending = [];
     this.pc = null;
     this.dc = null;
-    this.timer = null;
+    this.answerTimer = null;
+    this.connectTimer = null;
+    this.disconnectTimer = null;
+    this.reconnectTimer = null;
+    this.reconnectAttempts = 0;
+    this.waitingAnswer = false;
+    this.awaitingOpen = false;
+    this.closed = false;
+    this.diskReading = new Set();
+    this.diskMissing = new Set();
+    this.hashesStored = false;
+    this.lastArrival = 0;
+    this.stalls = 0;
     this.lastProgress = 0;
     this.lastBytes = 0;
     this.bps = 0;
@@ -116,119 +235,396 @@ class Stream {
   async start() {
     current = this;
     try {
-      const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
-      this.pc = pc;
-      const dc = pc.createDataChannel(LABEL, { ordered: true });
-      dc.binaryType = "arraybuffer";
-      this.dc = dc;
-      dc.onopen = () => {
-        this.phase = "streaming";
-        if (this.mse) {
-          this.mse.onOpen();
-        } else {
-          this.flush();
-        }
-        this.ask();
-      };
-      dc.onmessage = (event) => {
-        if (!(event.data instanceof ArrayBuffer)) return;
-        if (this.mse) {
-          this.mse.onMessage(event.data);
-          this.started = this.mse.started;
-          return;
-        }
-        if (!this.client) return;
-        this.client.on_message(new Uint8Array(event.data));
-        const error = this.client.error();
-        if (error) {
-          this.fail(error, true);
-          return;
-        }
-        this.begin();
-        this.serve();
-        this.flush();
-      };
-      dc.onclose = () => this.fail("A conexão direta com o anfitrião caiu. Escolha sua cópia ou tente o streaming de novo.", true);
-      pc.onconnectionstatechange = () => {
-        if (pc.connectionState === "failed") {
-          this.fail("Não foi possível conectar diretamente ao anfitrião. A rede de um dos dois bloqueia conexões diretas; use sua cópia do filme ou o app.", true);
-        }
-      };
-      await pc.setLocalDescription(await pc.createOffer());
-      await gathered(pc);
-      if (this.phase === "failed") return;
-      if (!this.guest.stream_offer(this.id, pc.localDescription.sdp, this.now())) {
-        throw new Error("O anfitrião não está oferecendo streaming agora.");
-      }
-      this.phase = "negotiating";
-      this.timer = setTimeout(() => {
-        if (this.phase === "negotiating") this.fail("O anfitrião não respondeu ao pedido de streaming.", true);
-      }, ANSWER_MS);
-      this.ask();
+      const sent = await this.negotiate(streamId());
+      if (!sent) throw new Error("O anfitrião não está oferecendo streaming agora.");
     } catch (error) {
       this.fail(String(error && error.message || error), true);
     }
   }
 
-  command(command) {
-    if (command.kind === "stream_answer" && command.answer.id === this.id) {
-      this.accept(command.answer);
-    } else if (command.kind === "stream_stopped" && command.id === this.id) {
-      this.fail("O anfitrião encerrou o streaming.", false);
+  async negotiate(id) {
+    this.offer = id;
+    this.closeTransport();
+    this.waitingAnswer = false;
+    const sdp = await this.connectTransport();
+    if (sdp === null || this.closed || this.phase === "failed") return false;
+    if (!this.guest.stream_offer(this.offer, sdp, this.now())) return false;
+    this.waitingAnswer = true;
+    if (!this.started) this.phase = "negotiating";
+    this.clearAnswerTimer();
+    this.answerTimer = setTimeout(() => {
+      this.answerTimer = null;
+      if (this.waitingAnswer) this.scheduleReconnect("answer timeout");
+    }, ANSWER_MS);
+    this.ask();
+    return true;
+  }
+
+  async connectTransport() {
+    const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
+    const dc = pc.createDataChannel(LABEL, { ordered: true });
+    dc.binaryType = "arraybuffer";
+    this.pc = pc;
+    this.dc = dc;
+    dc.onopen = () => this.onOpen();
+    dc.onmessage = (event) => this.onMessage(event);
+    dc.onclose = () => this.scheduleReconnect("data channel closed");
+    dc.onerror = () => this.scheduleReconnect("data channel error");
+    pc.oniceconnectionstatechange = () => this.onIceState(pc);
+    pc.onconnectionstatechange = () => this.onConnectionState(pc);
+    await pc.setLocalDescription(await pc.createOffer());
+    await gathered(pc);
+    if (this.closed || this.pc !== pc) return null;
+    return pc.localDescription ? pc.localDescription.sdp : null;
+  }
+
+  closeTransport() {
+    this.clearAnswerTimer();
+    this.clearConnectTimer();
+    this.clearDisconnectTimer();
+    this.waitingAnswer = false;
+    this.awaitingOpen = false;
+    const dc = this.dc;
+    const pc = this.pc;
+    this.dc = null;
+    this.pc = null;
+    if (dc) {
+      dc.onopen = null;
+      dc.onmessage = null;
+      dc.onclose = null;
+      dc.onerror = null;
+      try { dc.close(); } catch {}
+    }
+    if (pc) {
+      pc.oniceconnectionstatechange = null;
+      pc.onconnectionstatechange = null;
+      try { pc.close(); } catch {}
     }
   }
 
+  onOpen() {
+    this.clearConnectTimer();
+    this.clearDisconnectTimer();
+    this.clearAnswerTimer();
+    this.waitingAnswer = false;
+    this.awaitingOpen = false;
+    this.reconnectAttempts = 0;
+    this.stalls = 0;
+    this.lastArrival = this.now();
+    this.phase = "streaming";
+    if (this.mse) {
+      this.mse.onOpen();
+    } else {
+      this.flush();
+    }
+    this.ask();
+  }
+
+  onIceState(pc) {
+    if (this.closed || this.pc !== pc) return;
+    const state = pc.iceConnectionState;
+    if (state === "connected" || state === "completed") {
+      this.clearDisconnectTimer();
+      return;
+    }
+    if (state === "disconnected") {
+      this.armDisconnect();
+      return;
+    }
+    if (state === "failed" || state === "closed") this.scheduleReconnect(`ice ${state}`);
+  }
+
+  onConnectionState(pc) {
+    if (this.closed || this.pc !== pc) return;
+    const state = pc.connectionState;
+    if (state === "connected") {
+      this.clearDisconnectTimer();
+      return;
+    }
+    if (state === "disconnected") {
+      this.armDisconnect();
+      return;
+    }
+    if (state === "failed" || state === "closed") this.scheduleReconnect(`transport ${state}`);
+  }
+
+  armDisconnect() {
+    if (this.disconnectTimer !== null) return;
+    this.disconnectTimer = setTimeout(() => {
+      this.disconnectTimer = null;
+      if (this.closed || this.phase === "failed") return;
+      if (this.dc && this.dc.readyState === "open") return;
+      this.scheduleReconnect("transport disconnected");
+    }, DISCONNECT_MS);
+  }
+
+  scheduleReconnect(reason) {
+    if (this.closed || this.phase === "failed") return;
+    if (this.reconnectTimer !== null) return;
+    this.clearAnswerTimer();
+    this.clearConnectTimer();
+    this.clearDisconnectTimer();
+    if (this.reconnectAttempts >= MAX_RECONNECTS) {
+      this.fail("Não foi possível reconectar ao computador do anfitrião. Use sua cópia do filme ou tente o streaming de novo.", true);
+      return;
+    }
+    const attempt = this.reconnectAttempts;
+    this.reconnectAttempts += 1;
+    if (this.mse) {
+      this.mse.onTransportLost();
+    } else if (this.client && typeof this.client.reset_transport === "function") {
+      this.client.reset_transport();
+    }
+    this.closeTransport();
+    this.phase = "reconnecting";
+    const delay = BACKOFF_MS[Math.min(attempt, BACKOFF_MS.length - 1)];
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      this.attempt();
+    }, delay);
+    this.ask();
+  }
+
+  async attempt() {
+    if (this.closed || this.phase === "failed") return;
+    try {
+      const sent = await this.negotiate(streamId());
+      if (!sent && !this.closed && this.phase !== "failed") this.scheduleReconnect("offer refused");
+    } catch (error) {
+      if (!this.closed && this.phase !== "failed") {
+        this.scheduleReconnect(String(error && error.message || error));
+      }
+    }
+  }
+
+  onNetworkResume() {
+    if (this.closed || this.phase === "failed") return;
+    if (this.phase !== "reconnecting") return;
+    if (this.reconnectTimer !== null) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    this.attempt();
+  }
+
+  command(command) {
+    if (command.kind === "stream_answer" && command.answer.id === this.offer) {
+      this.accept(command.answer);
+    } else if (command.kind === "stream_stopped" && command.id === this.offer) {
+      this.stopped();
+    }
+  }
+
+  hostStreaming() {
+    try {
+      const view = JSON.parse(this.guest.view());
+      return Boolean(view.host_web_stream && view.host_media);
+    } catch {
+      return true;
+    }
+  }
+
+  stopped() {
+    if (this.closed || this.phase === "failed") return;
+    const recovering = this.phase === "reconnecting"
+      || this.phase === "negotiating"
+      || this.phase === "connecting"
+      || this.awaitingOpen;
+    if ((this.started || this.phase === "negotiating") && recovering
+      && this.reconnectAttempts < MAX_RECONNECTS && this.hostStreaming()) {
+      this.scheduleReconnect("host refused the offer");
+      return;
+    }
+    this.fail("O anfitrião encerrou o streaming.", false);
+  }
+
   async accept(answer) {
-    if (this.phase !== "negotiating") return;
-    clearTimeout(this.timer);
+    if (!this.waitingAnswer || this.closed || this.phase === "failed") return;
+    this.clearAnswerTimer();
+    this.waitingAnswer = false;
+    const previous = this.answer;
+    const reuse = Boolean(previous
+      && previous.media
+      && previous.media.hash === answer.media.hash
+      && Boolean(previous.mse) === Boolean(answer.mse)
+      && (this.mse || this.client));
     this.answer = answer;
     this.onSubtitleTracks?.(Array.isArray(answer.subtitle_tracks) ? answer.subtitle_tracks : []);
+    try {
+      await this.prepare(answer, reuse);
+    } catch (error) {
+      this.fail(String(error && error.message || error), true);
+      return;
+    }
+    if (this.closed || this.phase === "failed" || !this.pc) return;
+    this.phase = this.started ? "reconnecting" : "connecting";
+    this.awaitingOpen = true;
+    this.ask();
+    try {
+      await this.pc.setRemoteDescription({ type: "answer", sdp: answer.sdp });
+    } catch {
+      this.fail("A resposta de streaming do anfitrião não pôde ser usada.", true);
+      return;
+    }
+    if (this.closed || !this.awaitingOpen) return;
+    this.clearConnectTimer();
+    this.connectTimer = setTimeout(() => {
+      this.connectTimer = null;
+      if (this.awaitingOpen) this.scheduleReconnect("connect timeout");
+    }, CONNECT_MS);
+  }
+
+  async prepare(answer, reuse) {
+    if (reuse) return;
+    this.releaseSession();
+    this.id = streamId();
+    for (const { port } of this.pending) postMissing(port);
+    this.pending = [];
     if (answer.mse) {
-      if (typeof MediaSource === "undefined" || !MediaSource.isTypeSupported(answer.mse.mime)) {
-        this.fail("Este navegador não suporta o codec de vídeo deste arquivo. Use o app de desktop.", true);
+      if (!isMseSupported(answer.mse.mime)) {
+        throw new Error("Este navegador não suporta o codec de vídeo deste arquivo. Use o app de desktop.");
+      }
+      const store = await this.openStore(answer);
+      if (this.closed || this.phase === "failed") {
+        quiet(store.close());
         return;
       }
-      const store = await SegmentStore.open();
-      if (this.phase === "failed") {
-        store.close();
-        return;
-      }
-      this.store = store;
       this.mse = new MseController({
         answer,
         store,
         video: this.player.video,
         player: this.player,
         guest: this.guest,
-        send: (bytes) => {
-          if (!this.dc || this.dc.readyState !== "open") return false;
-          this.dc.send(bytes);
-          return true;
-        },
-        fail: (msg, notify) => this.fail(msg, notify),
+        send: (bytes) => this.send(bytes),
+        fail: (message, notify) => this.fail(message, notify),
         onTracksChange: (tracks, active) => this.onTracksChange?.(tracks, active),
+        onStall: () => this.scheduleReconnect("mse stalled"),
         ask: () => {
           this.started = Boolean(this.mse?.started);
           this.ask();
         },
       });
-    } else {
+      return;
+    }
+    await serviceWorker();
+    if (this.closed || this.phase === "failed") return;
+    const store = await this.openStore(answer);
+    if (this.closed || this.phase === "failed") {
+      quiet(store.close());
+      return;
+    }
+    const client = new WebStreamClient(
+      answer.media.bytes,
+      answer.chunk_size,
+      answer.hash_table_digest,
+      memoryBudget(),
+    );
+    this.client = client;
+    await this.hydrate(store, client);
+  }
+
+  async openStore(answer) {
+    const namespace = cacheNamespace(answer);
+    if (this.store && this.storeNamespace === namespace) return this.store;
+    if (this.store) {
+      quiet(this.store.close());
+      this.store = null;
+      this.storeNamespace = null;
+    }
+    const store = await storeWithTimeout(namespace);
+    this.storeNamespace = namespace;
+    this.store = store;
+    return store;
+  }
+
+  async hydrate(store, client) {
+    if (typeof client.set_hash_table === "function") {
       try {
-        await serviceWorker();
-      } catch (error) {
-        this.fail(String(error && error.message || error), true);
-        return;
-      }
-      if (this.phase === "failed") return;
-      this.client = new WebStreamClient(answer.media.bytes, answer.chunk_size, answer.hash_table_digest, budget());
+        const table = await store.getMeta("hashes");
+        if (table && table.byteLength && client.set_hash_table(table)) this.hashesStored = true;
+      } catch {}
     }
-    this.phase = "connecting";
+    if (this.closed || typeof client.mark_disk_cached !== "function") return;
     try {
-      await this.pc.setRemoteDescription({ type: "answer", sdp: answer.sdp });
-    } catch {
-      this.fail("A resposta de streaming do anfitrião não pôde ser usada.", true);
+      const chunks = await store.listChunks();
+      const indices = [];
+      for (const chunk of chunks || []) {
+        const index = typeof chunk === "number" ? chunk : Number(chunk && (chunk.index ?? chunk.id));
+        if (Number.isInteger(index) && index >= 0) indices.push(index);
+      }
+      if (indices.length) client.mark_disk_cached(new Uint32Array(indices));
+    } catch {}
+  }
+
+  persist() {
+    const client = this.client;
+    if (!client || !this.store) return;
+    if (!this.hashesStored && typeof client.hash_table_bytes === "function") {
+      try {
+        const table = client.hash_table_bytes();
+        if (table && table.byteLength) {
+          this.hashesStored = true;
+          quiet(this.store.putMeta("hashes", table));
+        }
+      } catch {}
     }
-    this.ask();
+    if (typeof client.take_verified_indices !== "function") return;
+    let indices = null;
+    try {
+      indices = client.take_verified_indices();
+    } catch {
+      return;
+    }
+    if (!indices || !indices.length) return;
+    for (const index of indices) {
+      let bytes = null;
+      try {
+        bytes = client.get_chunk(index);
+      } catch {
+        continue;
+      }
+      if (!bytes || !bytes.byteLength) continue;
+      quiet(this.store.putChunk(index, bytes));
+    }
+  }
+
+  onMessage(event) {
+    if (this.closed || !(event.data instanceof ArrayBuffer)) return;
+    this.lastArrival = this.now();
+    this.stalls = 0;
+    if (this.mse) {
+      this.mse.onMessage(event.data);
+      this.started = this.mse.started;
+      return;
+    }
+    if (!this.client) return;
+    try {
+      this.client.on_message(new Uint8Array(event.data));
+    } catch (error) {
+      this.fail(String(error && error.message || error), true);
+      return;
+    }
+    const error = this.client.error();
+    if (error) {
+      this.fail(error, true);
+      return;
+    }
+    this.persist();
+    this.begin();
+    this.serve();
+    this.flush();
+  }
+
+  send(bytes) {
+    const dc = this.dc;
+    if (!dc || dc.readyState !== "open") return false;
+    if (dc.bufferedAmount >= MAX_SEND_BYTES) return false;
+    try {
+      dc.send(bytes);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   audioTracks() {
@@ -244,10 +640,23 @@ class Stream {
   }
 
   flush() {
-    if (!this.client || !this.dc || this.dc.readyState !== "open") return;
-    for (const request of splitRequests(this.client.take_requests())) {
-      this.dc.send(request);
+    const dc = this.dc;
+    if (!this.client || !dc || dc.readyState !== "open") return false;
+    if (dc.bufferedAmount >= MAX_SEND_BYTES) return false;
+    let requests = null;
+    try {
+      requests = splitRequests(this.client.take_requests());
+    } catch {
+      return false;
     }
+    for (const request of requests) {
+      try {
+        dc.send(request);
+      } catch {
+        return false;
+      }
+    }
+    return true;
   }
 
   begin() {
@@ -260,27 +669,113 @@ class Stream {
   }
 
   range(request, port) {
-    this.pending.push({ start: request.start, end: request.end, port });
+    if (this.closed) {
+      postMissing(port);
+      return;
+    }
+    this.pending.push({
+      start: request.start,
+      end: request.end,
+      reqId: request.reqId === undefined || request.reqId === null ? null : request.reqId,
+      port,
+    });
     this.serve();
     this.flush();
   }
 
+  abortRange(message) {
+    if (!this.pending.length) return;
+    if (message.reqId !== undefined && message.reqId !== null) {
+      this.pending = this.pending.filter((entry) => entry.reqId !== message.reqId);
+      return;
+    }
+    if (message.start !== undefined && message.end !== undefined) {
+      this.pending = this.pending.filter((entry) => !(entry.start === message.start && entry.end === message.end));
+    }
+  }
+
   serve() {
-    if (!this.client) return;
-    const total = this.client.file_size();
+    const client = this.client;
+    if (!client || this.closed || !this.answer || !this.pending.length) return;
+    const total = client.file_size();
     const mime = mimeFor(this.answer.file_name);
-    this.pending = this.pending.filter(({ start, end, port }) => {
-      const bytes = this.client.read(start, end);
-      if (!bytes) return true;
-      port.postMessage({ bytes, total, mime }, [bytes.buffer]);
-      return false;
-    });
+    const keep = [];
+    for (const entry of this.pending) {
+      if (total > 0 && entry.start >= total) {
+        postRange(entry, new Uint8Array(0), total, mime);
+        continue;
+      }
+      let bytes = null;
+      try {
+        bytes = client.read(entry.start, entry.end);
+      } catch {
+        keep.push(entry);
+        continue;
+      }
+      if (bytes) {
+        postRange(entry, bytes, total, mime);
+        continue;
+      }
+      const index = this.missingChunk(entry.start, entry.end);
+      if (index !== null) this.readFromDisk(index);
+      keep.push(entry);
+    }
+    this.pending = keep;
+  }
+
+  missingChunk(start, end) {
+    if (typeof this.client.missing_disk_chunk !== "function") return null;
+    try {
+      const index = this.client.missing_disk_chunk(start, end);
+      if (!Number.isInteger(index) || index < 0) return null;
+      return this.diskMissing.has(index) ? null : index;
+    } catch {
+      return null;
+    }
+  }
+
+  readFromDisk(index) {
+    const store = this.store;
+    const client = this.client;
+    if (!store || !client || typeof client.hydrate_chunk !== "function") return;
+    if (this.diskReading.has(index)) return;
+    this.diskReading.add(index);
+    let reading = null;
+    try {
+      reading = Promise.resolve(store.getChunk(index));
+    } catch {
+      this.diskReading.delete(index);
+      return;
+    }
+    quiet(reading.then((bytes) => {
+      if (this.closed || this.client !== client) return;
+      if (!bytes || !bytes.byteLength) {
+        this.diskMissing.add(index);
+        return;
+      }
+      try {
+        if (!client.hydrate_chunk(index, bytes)) this.diskMissing.add(index);
+      } catch {
+        this.diskMissing.add(index);
+      }
+    }).finally(() => {
+      this.diskReading.delete(index);
+      if (this.closed) return;
+      this.serve();
+      this.flush();
+    }));
   }
 
   pump() {
-    if ((!this.client && !this.mse) || this.phase === "failed") return;
-    this.mse?.pump();
+    if (this.closed || this.phase === "failed") return;
+    if (!this.client && !this.mse) return;
+    if (this.mse) {
+      this.mse.pump();
+    } else {
+      this.flush();
+    }
     const time = this.now();
+    this.watch(time);
     if (time - this.lastProgress < PROGRESS_MS) return;
     const elapsed = Math.max(1, time - this.lastProgress);
     const received = this.mse ? this.mse.receivedBytes : this.client.received_bytes();
@@ -288,10 +783,44 @@ class Stream {
     if (this.mse && this.lastProgress && this.phase === "streaming") this.mse.noteRate(this.bps);
     this.lastProgress = time;
     this.lastBytes = received;
+    const reconnecting = this.phase !== "streaming";
     const progress = this.mse
-      ? this.mse.progress(this.bps, this.phase !== "streaming")
-      : this.client.progress(this.bps, this.phase !== "streaming");
+      ? this.mse.progress(this.bps, reconnecting)
+      : this.client.progress(this.bps, reconnecting);
     this.guest.stream_progress(progress);
+  }
+
+  watch(time) {
+    const client = this.client;
+    if (!client || this.phase !== "streaming") return;
+    if (typeof client.in_flight_indices !== "function") return;
+    if (this.lastArrival === 0) {
+      this.lastArrival = time;
+      return;
+    }
+    if (time - this.lastArrival < STALL_MS) return;
+    this.lastArrival = time;
+    let indices = null;
+    try {
+      indices = client.in_flight_indices();
+    } catch {
+      return;
+    }
+    if (!indices || !indices.length) return;
+    this.stalls += 1;
+    if (this.stalls > 1) {
+      this.scheduleReconnect("stalled");
+      return;
+    }
+    if (typeof client.fail_in_flight === "function") {
+      for (const index of indices) {
+        try {
+          client.fail_in_flight(index);
+        } catch {}
+      }
+    }
+    this.serve();
+    this.flush();
   }
 
   describe() {
@@ -301,6 +830,10 @@ class Stream {
         return "Pedindo o streaming ao anfitrião…";
       case "connecting":
         return "Conectando direto ao computador do anfitrião…";
+      case "reconnecting":
+        return this.started
+          ? "Reconectando ao computador do anfitrião… o vídeo continua a partir do cache."
+          : "Reconectando ao computador do anfitrião…";
       case "streaming": {
         const mbps = (this.bps / 1e6).toFixed(1);
         if (this.mse) {
@@ -323,23 +856,73 @@ class Stream {
     }
   }
 
-  close() {
-    clearTimeout(this.timer);
-    this.mse?.close();
+  finalProgress() {
+    if (!this.mse && !this.client) return;
+    try {
+      const progress = this.mse
+        ? this.mse.progress(this.bps, false)
+        : this.client.progress(this.bps, false);
+      this.guest.stream_progress(progress);
+    } catch {}
+  }
+
+  releaseSession() {
+    const mse = this.mse;
+    const store = this.store;
     this.mse = null;
-    this.store?.close();
+    this.client = null;
     this.store = null;
+    this.storeNamespace = null;
+    this.started = false;
+    this.hashesStored = false;
+    this.diskReading.clear();
+    this.diskMissing.clear();
+    this.lastArrival = 0;
+    this.lastProgress = 0;
+    this.lastBytes = 0;
+    this.stalls = 0;
+    if (mse) {
+      try { mse.close(); } catch {}
+    }
+    if (store) quiet(store.close());
+  }
+
+  clearAnswerTimer() {
+    if (this.answerTimer !== null) {
+      clearTimeout(this.answerTimer);
+      this.answerTimer = null;
+    }
+  }
+
+  clearConnectTimer() {
+    if (this.connectTimer !== null) {
+      clearTimeout(this.connectTimer);
+      this.connectTimer = null;
+    }
+  }
+
+  clearDisconnectTimer() {
+    if (this.disconnectTimer !== null) {
+      clearTimeout(this.disconnectTimer);
+      this.disconnectTimer = null;
+    }
+  }
+
+  close() {
+    if (this.closed) return;
+    this.closed = true;
+    this.clearAnswerTimer();
+    this.clearConnectTimer();
+    this.clearDisconnectTimer();
+    if (this.reconnectTimer !== null) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    this.releaseSession();
     this.onSubtitleTracks?.([]);
-    for (const { port } of this.pending) port.postMessage({ missing: true });
+    for (const { port } of this.pending) postMissing(port);
     this.pending = [];
-    if (this.dc) {
-      this.dc.onclose = null;
-      this.dc.onmessage = null;
-    }
-    if (this.pc) {
-      this.pc.onconnectionstatechange = null;
-      try { this.pc.close(); } catch {}
-    }
+    this.closeTransport();
     if (current === this) current = null;
   }
 
@@ -347,6 +930,7 @@ class Stream {
     if (this.phase === "failed") return;
     this.phase = "failed";
     this.error = message;
+    this.finalProgress();
     if (notify) this.guest.stop_stream(this.now());
     if (this.started) this.player.unload(this.guest.generation());
     this.close();

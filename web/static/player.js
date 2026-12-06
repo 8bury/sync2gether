@@ -1,5 +1,7 @@
 const HAVE_FUTURE_DATA = 3;
 const START_SPIN_MS = 25;
+const SPIN_LIMIT_MS = 30;
+const RETRY_START_MS = 1000;
 
 export function now() {
   return performance.now();
@@ -12,10 +14,12 @@ export class Player {
     this.generation = 0;
     this.loaded = false;
     this.waiting = false;
+    this.lastTime = 0;
     this.incompatible = null;
     this.preparing = null;
     this.prepared = null;
     this.timer = null;
+    this.retry = null;
     this.silentWarned = false;
     for (const name of ["waiting", "stalled"]) {
       video.addEventListener(name, () => { this.waiting = !video.paused || this.preparing !== null; });
@@ -27,7 +31,19 @@ export class Player {
       });
     }
     video.addEventListener("loadedmetadata", () => this.inspect());
-    video.addEventListener("timeupdate", () => this.checkAudio());
+    video.addEventListener("pause", () => { this.waiting = false; });
+    video.addEventListener("emptied", () => {
+      this.waiting = false;
+      this.lastTime = 0;
+    });
+    video.addEventListener("timeupdate", () => {
+      const time = video.currentTime || 0;
+      if (Math.abs(time - this.lastTime) > 0.05) {
+        this.waiting = false;
+        this.lastTime = time;
+      }
+      this.checkAudio();
+    });
     video.addEventListener("error", () => {
       if (!this.video.getAttribute("src")) return;
       this.fail("O navegador não conseguiu abrir este arquivo. Tente um MP4 (H.264 e AAC) ou use o app.");
@@ -36,9 +52,11 @@ export class Player {
 
   load(url, generation) {
     this.cancelSchedule();
+    this.cancelRetry();
     this.generation = generation;
     this.loaded = false;
     this.waiting = false;
+    this.lastTime = 0;
     this.incompatible = null;
     this.silentWarned = false;
     this.preparing = null;
@@ -50,8 +68,11 @@ export class Player {
 
   unload(generation) {
     this.cancelSchedule();
+    this.cancelRetry();
     this.generation = generation;
     this.loaded = false;
+    this.waiting = false;
+    this.lastTime = 0;
     this.preparing = null;
     this.prepared = null;
     this.video.pause();
@@ -109,7 +130,7 @@ export class Player {
       paused: video.paused,
       seeking: video.seeking,
       loaded: this.loaded && this.incompatible === null,
-      buffering: this.waiting && this.loaded,
+      buffering: this.waiting && this.loaded && (!video.paused || this.preparing !== null),
       blocked: this.incompatible !== null,
       ended: video.ended,
       buffered_until: this.bufferedUntil(),
@@ -138,7 +159,7 @@ export class Player {
           this.cancelSchedule();
           video.pause();
         } else {
-          video.play().catch(() => {});
+          this.resume();
         }
         break;
       case "seek":
@@ -149,6 +170,21 @@ export class Player {
         video.playbackRate = command.speed;
         break;
     }
+  }
+
+  resume() {
+    const video = this.video;
+    const blocked = () => this.hooks.unlock?.();
+    video.play().then(() => {}, (error) => {
+      if (!error || error.name === "AbortError") return;
+      if (error.name !== "NotAllowedError" || video.muted) {
+        blocked();
+        return;
+      }
+      video.muted = true;
+      this.hooks.muted?.();
+      video.play().then(() => {}, blocked);
+    });
   }
 
   checkPrepared() {
@@ -167,6 +203,12 @@ export class Player {
     }
   }
 
+  cancelRetry() {
+    const cancel = this.retry;
+    this.retry = null;
+    if (cancel) cancel();
+  }
+
   schedule(token, at) {
     this.cancelSchedule();
     if (this.prepared !== token || at <= now()) {
@@ -175,8 +217,9 @@ export class Player {
     }
     const fire = () => {
       this.timer = null;
-      while (now() < at) {}
-      this.start(token);
+      const spinLimit = now() + SPIN_LIMIT_MS;
+      while (now() < at && now() < spinLimit) {}
+      this.start(token, false);
     };
     const wait = at - now() - START_SPIN_MS;
     if (wait > 0) {
@@ -193,29 +236,59 @@ export class Player {
     }
   }
 
-  start(token) {
+  start(token, retried) {
     const video = this.video;
-    const at = now();
     video.play().then(
-      () => this.hooks.started?.(token, at),
+      () => this.hooks.started?.(token, now()),
       (error) => {
+        if (error && error.name === "AbortError") {
+          if (retried) {
+            this.blocked(token);
+            return;
+          }
+          this.retryStart(token);
+          return;
+        }
         if (error && error.name === "NotAllowedError" && !video.muted) {
           video.muted = true;
           video.play().then(
             () => {
               this.hooks.muted?.();
-              this.hooks.started?.(token, at);
+              this.hooks.started?.(token, now());
             },
             () => this.blocked(token),
           );
-        } else {
-          this.blocked(token);
+          return;
         }
+        this.blocked(token);
       },
     );
   }
 
+  retryStart(token) {
+    this.cancelRetry();
+    const video = this.video;
+    let timer = setTimeout(() => {
+      timer = null;
+      this.cancelRetry();
+      this.blocked(token);
+    }, RETRY_START_MS);
+    const onCanPlay = () => {
+      this.cancelRetry();
+      this.start(token, true);
+    };
+    this.retry = () => {
+      video.removeEventListener("canplay", onCanPlay);
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+    };
+    video.addEventListener("canplay", onCanPlay);
+  }
+
   blocked(token) {
+    this.cancelRetry();
     this.hooks.unlock?.();
     this.hooks.missed?.(token);
   }

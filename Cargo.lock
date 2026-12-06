@@ -4160,7 +4160,7 @@ dependencies = [
 
 [[package]]
 name = "sync2gether"
-version = "0.8.3"
+version = "0.8.4"
 dependencies = [
  "blake3",
  "clap",

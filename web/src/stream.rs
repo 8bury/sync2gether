@@ -1,12 +1,15 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use sync2gether_core::{
     chunks,
-    datachannel::{self, Assembly, Item, Request},
+    datachannel::{self, Assembly, Fragment, Item, Request},
     protocol::StreamProgress,
 };
 
 pub const MAX_IN_FLIGHT: usize = 3;
 pub const READ_WINDOW: u64 = 2 * 1024 * 1024;
+pub const MAX_CHUNK_RETRIES: u8 = 3;
+pub const MAX_TABLE_RETRIES: u8 = 3;
+pub const CORRUPTED: &str = "Os dados recebidos do anfitrião estão corrompidos.";
 const RANGE_BUCKETS: u64 = 1000;
 const MAX_RANGES: usize = 64;
 
@@ -16,6 +19,7 @@ pub struct StreamClient {
     count: u32,
     digest: String,
     hashes: Option<Vec<[u8; 32]>>,
+    raw_hash_table: Option<Vec<u8>>,
     assembly: Option<Assembly>,
     cache: HashMap<u32, Vec<u8>>,
     order: VecDeque<u32>,
@@ -24,6 +28,10 @@ pub struct StreamClient {
     in_flight: VecDeque<u32>,
     needed: VecDeque<u32>,
     seen: HashSet<u32>,
+    disk_cached: HashSet<u32>,
+    newly_verified: Vec<u32>,
+    failures: HashMap<u32, u8>,
+    table_failures: u8,
     playhead: u32,
     outgoing: Vec<Vec<u8>>,
     received: u64,
@@ -32,6 +40,7 @@ pub struct StreamClient {
 
 impl StreamClient {
     pub fn new(file_size: u64, chunk_size: u32, digest: &str, budget_bytes: u64) -> Self {
+        let chunk_size = chunk_size.max(1);
         let count = chunks::chunk_count(file_size, chunk_size) as u32;
         let budget = (budget_bytes / u64::from(chunk_size)).max(8) as usize;
         Self {
@@ -40,6 +49,7 @@ impl StreamClient {
             count,
             digest: digest.to_owned(),
             hashes: None,
+            raw_hash_table: None,
             assembly: None,
             cache: HashMap::new(),
             order: VecDeque::new(),
@@ -48,6 +58,10 @@ impl StreamClient {
             in_flight: VecDeque::new(),
             needed: VecDeque::new(),
             seen: HashSet::new(),
+            disk_cached: HashSet::new(),
+            newly_verified: Vec::new(),
+            failures: HashMap::new(),
+            table_failures: 0,
             playhead: 0,
             outgoing: vec![Request::HashTable.encode()],
             received: 0,
@@ -71,6 +85,110 @@ impl StreamClient {
         std::mem::take(&mut self.outgoing)
     }
 
+    pub fn hash_table_bytes(&self) -> Option<&[u8]> {
+        self.raw_hash_table.as_deref()
+    }
+
+    pub fn set_hash_table(&mut self, table: &[u8]) -> bool {
+        let Ok(hashes) = chunks::verify_table(table, &self.digest, self.file_size, self.chunk_size)
+        else {
+            return false;
+        };
+        self.hashes = Some(hashes);
+        self.raw_hash_table = Some(table.to_vec());
+        let pending = Request::HashTable.encode();
+        self.outgoing.retain(|request| *request != pending);
+        self.schedule();
+        true
+    }
+
+    pub fn mark_disk_cached(&mut self, indices: &[u32]) {
+        for index in indices {
+            if *index >= self.count {
+                continue;
+            }
+            self.disk_cached.insert(*index);
+            self.seen.insert(*index);
+            self.in_flight.retain(|i| i != index);
+            self.needed.retain(|i| i != index);
+            if self
+                .assembly
+                .as_ref()
+                .is_some_and(|a| a.item() == Item::Chunk(*index))
+            {
+                self.assembly = None;
+            }
+        }
+        self.schedule();
+    }
+
+    pub fn is_disk_cached(&self, index: u32) -> bool {
+        self.disk_cached.contains(&index)
+    }
+
+    pub fn get_chunk(&self, index: u32) -> Option<&[u8]> {
+        self.cache.get(&index).map(Vec::as_slice)
+    }
+
+    pub fn take_verified_indices(&mut self) -> Vec<u32> {
+        std::mem::take(&mut self.newly_verified)
+    }
+
+    pub fn in_flight_indices(&self) -> Vec<u32> {
+        self.in_flight.iter().copied().collect()
+    }
+
+    pub fn fail_in_flight(&mut self, index: u32) {
+        self.in_flight.retain(|i| *i != index);
+        if self
+            .assembly
+            .as_ref()
+            .is_some_and(|a| a.item() == Item::Chunk(index))
+        {
+            self.assembly = None;
+        }
+        self.need(index);
+    }
+
+    pub fn hydrate_chunk(&mut self, index: u32, data: Vec<u8>) -> bool {
+        if index >= self.count || data.len() != self.chunk_len(index) {
+            return false;
+        }
+        if let Some(hashes) = &self.hashes
+            && hashes
+                .get(index as usize)
+                .is_none_or(|hash| !chunks::chunk_matches(hash, &data))
+        {
+            return false;
+        }
+        self.in_flight.retain(|i| *i != index);
+        if self
+            .assembly
+            .as_ref()
+            .is_some_and(|a| a.item() == Item::Chunk(index))
+        {
+            self.assembly = None;
+        }
+        self.store_hydrated(index, data);
+        self.schedule();
+        true
+    }
+
+    pub fn missing_disk_chunk(&self, start: u64, end_inclusive: u64) -> Option<u32> {
+        if start >= self.file_size || self.count == 0 {
+            return None;
+        }
+        let chunk_size = u64::from(self.chunk_size);
+        let end = end_inclusive
+            .saturating_add(1)
+            .min(self.file_size)
+            .max(start + 1);
+        let first = (start / chunk_size) as u32;
+        let last = ((end - 1) / chunk_size).min(u64::from(self.count - 1)) as u32;
+        (first..=last)
+            .find(|index| self.disk_cached.contains(index) && !self.cache.contains_key(index))
+    }
+
     pub fn reset_transport(&mut self) {
         self.assembly = None;
         self.in_flight.clear();
@@ -87,96 +205,117 @@ impl StreamClient {
             return;
         };
         match fragment.item {
-            Item::HashTable => {
-                if self.hashes.is_some() {
-                    return;
-                }
-                if !fragment.ok {
-                    self.error = Some("O anfitrião não enviou a tabela de blocos.".into());
-                    return;
-                }
-                let max = self.count as usize * 32;
-                if fragment.offset == 0
-                    || self
-                        .assembly
-                        .as_ref()
-                        .is_none_or(|a| a.item() != Item::HashTable)
-                {
-                    self.assembly = Some(Assembly::new(Item::HashTable));
-                }
-                let Some(assembly) = &mut self.assembly else {
-                    return;
-                };
-                match assembly.push(&fragment, max) {
-                    Ok(Some(table)) => {
-                        self.assembly = None;
-                        match chunks::verify_table(
-                            &table,
-                            &self.digest,
-                            self.file_size,
-                            self.chunk_size,
-                        ) {
-                            Ok(hashes) => {
-                                self.hashes = Some(hashes);
-                                self.schedule();
-                            }
-                            Err(_) => {
-                                self.error = Some(
-                                    "A tabela de blocos não confere com a do anfitrião.".into(),
-                                )
-                            }
-                        }
-                    }
-                    Ok(None) => {}
-                    Err(_) => self.assembly = None,
-                }
-            }
-            Item::Chunk(index) => {
-                if !self.in_flight.contains(&index) {
-                    return;
-                }
-                if !fragment.ok {
-                    self.in_flight.retain(|i| *i != index);
-                    self.error = Some("O anfitrião não conseguiu ler um trecho do filme.".into());
-                    return;
-                }
-                if fragment.offset == 0
-                    || self
-                        .assembly
-                        .as_ref()
-                        .is_none_or(|a| a.item() != Item::Chunk(index))
-                {
-                    if fragment.offset != 0 {
-                        return;
-                    }
-                    self.assembly = Some(Assembly::new(Item::Chunk(index)));
-                }
-                let max = self.chunk_len(index);
-                let Some(assembly) = &mut self.assembly else {
-                    return;
-                };
-                match assembly.push(&fragment, max) {
-                    Ok(Some(data)) => {
-                        self.assembly = None;
-                        self.in_flight.retain(|i| *i != index);
-                        self.received += data.len() as u64;
-                        let valid = data.len() == max
-                            && self
-                                .hashes
-                                .as_ref()
-                                .and_then(|h| h.get(index as usize))
-                                .is_some_and(|hash| chunks::chunk_matches(hash, &data));
-                        if valid {
-                            self.store(index, data);
-                        }
-                        self.schedule();
-                    }
-                    Ok(None) => {}
-                    Err(_) => self.assembly = None,
-                }
-            }
+            Item::HashTable => self.table_fragment(&fragment),
+            Item::Chunk(index) => self.chunk_fragment(index, &fragment),
             Item::MseIndex | Item::MseInit(_) | Item::MseSegment { .. } => {}
         }
+    }
+
+    fn table_fragment(&mut self, fragment: &Fragment<'_>) {
+        if self.hashes.is_some() {
+            return;
+        }
+        if !fragment.ok {
+            self.error = Some("O anfitrião não enviou a tabela de blocos.".into());
+            return;
+        }
+        let max = self.count as usize * 32;
+        if fragment.offset == 0
+            || self
+                .assembly
+                .as_ref()
+                .is_none_or(|a| a.item() != Item::HashTable)
+        {
+            self.assembly = Some(Assembly::new(Item::HashTable));
+        }
+        let Some(assembly) = &mut self.assembly else {
+            return;
+        };
+        match assembly.push(fragment, max) {
+            Ok(Some(table)) => {
+                self.assembly = None;
+                if !self.set_hash_table(&table) {
+                    self.error = Some("A tabela de blocos não confere com a do anfitrião.".into());
+                }
+            }
+            Ok(None) => {}
+            Err(_) => {
+                self.assembly = None;
+                self.retry_hash_table();
+            }
+        }
+    }
+
+    fn retry_hash_table(&mut self) {
+        self.table_failures = self.table_failures.saturating_add(1);
+        if self.table_failures >= MAX_TABLE_RETRIES {
+            self.error = Some("A tabela de blocos não confere com a do anfitrião.".into());
+            return;
+        }
+        self.outgoing.push(Request::HashTable.encode());
+    }
+
+    fn chunk_fragment(&mut self, index: u32, fragment: &Fragment<'_>) {
+        if !self.in_flight.contains(&index) {
+            return;
+        }
+        if !fragment.ok {
+            self.in_flight.retain(|i| *i != index);
+            self.error = Some("O anfitrião não conseguiu ler um trecho do filme.".into());
+            return;
+        }
+        if fragment.offset == 0
+            || self
+                .assembly
+                .as_ref()
+                .is_none_or(|a| a.item() != Item::Chunk(index))
+        {
+            if fragment.offset != 0 {
+                return;
+            }
+            self.assembly = Some(Assembly::new(Item::Chunk(index)));
+        }
+        let max = self.chunk_len(index);
+        let Some(assembly) = &mut self.assembly else {
+            return;
+        };
+        match assembly.push(fragment, max) {
+            Ok(Some(data)) => {
+                self.assembly = None;
+                self.in_flight.retain(|i| *i != index);
+                self.received += data.len() as u64;
+                let valid = data.len() == max
+                    && self
+                        .hashes
+                        .as_ref()
+                        .and_then(|h| h.get(index as usize))
+                        .is_some_and(|hash| chunks::chunk_matches(hash, &data));
+                if valid {
+                    self.failures.remove(&index);
+                    self.store(index, data);
+                } else {
+                    self.retry_chunk(index);
+                }
+                self.schedule();
+            }
+            Ok(None) => {}
+            Err(_) => {
+                self.assembly = None;
+                self.retry_chunk(index);
+                self.schedule();
+            }
+        }
+    }
+
+    fn retry_chunk(&mut self, index: u32) {
+        self.in_flight.retain(|i| *i != index);
+        let failures = self.failures.entry(index).or_default();
+        *failures = failures.saturating_add(1);
+        if *failures >= MAX_CHUNK_RETRIES {
+            self.error = Some(CORRUPTED.into());
+            return;
+        }
+        self.need(index);
     }
 
     fn chunk_len(&self, index: u32) -> usize {
@@ -187,6 +326,13 @@ impl StreamClient {
     }
 
     fn store(&mut self, index: u32, data: Vec<u8>) {
+        if !self.newly_verified.contains(&index) {
+            self.newly_verified.push(index);
+        }
+        self.store_hydrated(index, data);
+    }
+
+    fn store_hydrated(&mut self, index: u32, data: Vec<u8>) {
         self.seen.insert(index);
         self.needed.retain(|i| *i != index);
         self.cache.insert(index, data);
@@ -223,9 +369,14 @@ impl StreamClient {
         let chunk_size = u64::from(self.chunk_size);
         let first = (start / chunk_size) as u32;
         let last = ((end.max(start + 1) - 1) / chunk_size) as u32;
-        self.playhead = first;
+        let probe_at_end = first == last && first + 2 >= self.count;
+        if !probe_at_end {
+            self.playhead = first;
+        }
         if !self.cache.contains_key(&first) {
-            self.need(first);
+            if !self.disk_cached.contains(&first) {
+                self.need(first);
+            }
             return None;
         }
         let mut out = Vec::with_capacity((end - start) as usize);
@@ -256,6 +407,16 @@ impl StreamClient {
         self.schedule();
     }
 
+    fn wanted(&self, index: u32) -> bool {
+        !self.cache.contains_key(&index)
+            && !self.disk_cached.contains(&index)
+            && !self.in_flight.contains(&index)
+            && self
+                .failures
+                .get(&index)
+                .is_none_or(|failures| *failures < MAX_CHUNK_RETRIES)
+    }
+
     fn schedule(&mut self) {
         if self.hashes.is_none() {
             return;
@@ -265,10 +426,10 @@ impl StreamClient {
                 .needed
                 .iter()
                 .copied()
-                .find(|i| !self.cache.contains_key(i) && !self.in_flight.contains(i))
+                .find(|index| self.wanted(*index))
                 .or_else(|| {
                     (self.playhead..self.playhead.saturating_add(self.ahead).min(self.count))
-                        .find(|i| !self.cache.contains_key(i) && !self.in_flight.contains(i))
+                        .find(|index| self.wanted(*index))
                 });
             let Some(index) = next else {
                 break;
@@ -280,17 +441,36 @@ impl StreamClient {
     }
 
     pub fn progress(&self, transfer_bps: u64, reconnecting: bool) -> StreamProgress {
-        let cached_bytes: u64 = self.cache.values().map(|data| data.len() as u64).sum();
-        let mut ahead = 0;
+        let chunk_size = u64::from(self.chunk_size);
+        let mut cached_bytes = 0u64;
+        let mut ahead = 0u64;
         let mut index = self.playhead;
-        while let Some(data) = self.cache.get(&index) {
-            ahead += data.len() as u64;
+        while index < self.count {
+            if let Some(data) = self.cache.get(&index) {
+                ahead += data.len() as u64;
+            } else if self.disk_cached.contains(&index) {
+                ahead += self.chunk_len(index) as u64;
+            } else {
+                break;
+            }
             index += 1;
         }
-        let mut ranges: Vec<(u16, u16)> = Vec::new();
-        let mut cached: Vec<u32> = self.cache.keys().copied().collect();
+        let mut cached: Vec<u32> = self
+            .cache
+            .keys()
+            .chain(self.disk_cached.iter())
+            .copied()
+            .collect();
         cached.sort_unstable();
-        let chunk_size = u64::from(self.chunk_size);
+        cached.dedup();
+        for index in &cached {
+            let length = self
+                .cache
+                .get(index)
+                .map_or_else(|| self.chunk_len(*index) as u64, |data| data.len() as u64);
+            cached_bytes += length;
+        }
+        let mut ranges: Vec<(u16, u16)> = Vec::new();
         for index in cached {
             let start = u64::from(index) * chunk_size * RANGE_BUCKETS / self.file_size.max(1);
             let end = ((u64::from(index) + 1) * chunk_size).min(self.file_size) * RANGE_BUCKETS
@@ -312,7 +492,7 @@ impl StreamClient {
             link_bps: None,
             buffered_ahead_bytes: ahead.min(self.file_size),
             reconnecting,
-            complete: false,
+            complete: self.count > 0 && self.seen.len() >= self.count as usize,
             cached_ranges: ranges,
         }
     }
@@ -450,5 +630,163 @@ mod tests {
         serve(&mut client, &data, &hashes, None);
         assert!(!client.ready());
         assert!(client.error().is_some());
+    }
+
+    #[test]
+    fn a_chunk_that_never_matches_the_hash_stops_with_a_clear_error() {
+        let data: Vec<u8> = (0..(CHUNK as usize * 4)).map(|n| (n % 251) as u8).collect();
+        let (hashes, digest) = host(&data);
+        let mut client = StreamClient::new(data.len() as u64, CHUNK, &digest, 16 * CHUNK as u64);
+        for _ in 0..8 {
+            serve(&mut client, &data, &hashes, Some(0));
+        }
+        assert!(client.get_chunk(0).is_none());
+        assert_eq!(client.error(), Some(CORRUPTED));
+        let requests: Vec<Request> = client
+            .take_requests()
+            .iter()
+            .map(|request| Request::decode(request).unwrap())
+            .collect();
+        assert!(!requests.contains(&Request::Chunk(0)), "{requests:?}");
+    }
+
+    #[test]
+    fn a_broken_table_transfer_is_requested_again_and_then_given_up() {
+        let mut client = StreamClient::new(1 << 20, CHUNK, &"0".repeat(64), 1 << 20);
+        let table = vec![0u8; 40_000];
+        let pieces: Vec<Vec<u8>> = datachannel::fragments(Item::HashTable, &table).collect();
+        assert!(pieces.len() > 1);
+        for attempt in 1..=MAX_TABLE_RETRIES {
+            client.on_message(&pieces[1]);
+            let requests: Vec<Request> = client
+                .take_requests()
+                .iter()
+                .map(|request| Request::decode(request).unwrap())
+                .collect();
+            if attempt < MAX_TABLE_RETRIES {
+                assert!(requests.contains(&Request::HashTable), "{requests:?}");
+                assert!(client.error().is_none());
+            } else {
+                assert!(client.error().is_some());
+            }
+        }
+    }
+
+    #[test]
+    fn a_zero_chunk_size_does_not_panic() {
+        let mut client = StreamClient::new(4096, 0, &"0".repeat(64), 0);
+        assert_eq!(client.read(0, 10), None);
+        assert!(client.progress(0, false).valid());
+    }
+
+    #[test]
+    fn a_probe_at_the_end_keeps_the_playback_window() {
+        let data: Vec<u8> = (0..(CHUNK as usize * 20))
+            .map(|n| (n % 239) as u8)
+            .collect();
+        let (hashes, digest) = host(&data);
+        let mut client = StreamClient::new(data.len() as u64, CHUNK, &digest, 16 * CHUNK as u64);
+        for _ in 0..10 {
+            serve(&mut client, &data, &hashes, None);
+        }
+        assert!(client.read(0, 10).is_some());
+        let ahead = client.progress(0, false).buffered_ahead_bytes;
+        assert!(ahead > 0);
+        let end = data.len() as u64 - 4;
+        assert_eq!(client.read(end, end + 10), None);
+        assert_eq!(client.playhead, 0);
+        assert_eq!(client.progress(0, false).buffered_ahead_bytes, ahead);
+
+        let middle = CHUNK as u64 * 5;
+        client.read(middle, middle + 10);
+        assert_eq!(client.playhead, 5);
+    }
+
+    #[test]
+    fn chunks_already_saved_to_disk_are_not_downloaded_again() {
+        let data: Vec<u8> = (0..(CHUNK as usize * 20 + 7))
+            .map(|n| (n % 233) as u8)
+            .collect();
+        let (hashes, digest) = host(&data);
+        let table = hashes.concat();
+        let mut client = StreamClient::new(data.len() as u64, CHUNK, &digest, 8 * CHUNK as u64);
+        assert!(!client.ready());
+        assert!(client.set_hash_table(&table));
+        assert!(client.ready());
+        assert_eq!(client.hash_table_bytes(), Some(table.as_slice()));
+        let requests = client.take_requests();
+        assert!(
+            !requests
+                .iter()
+                .any(|request| Request::decode(request).unwrap() == Request::HashTable)
+        );
+
+        client.mark_disk_cached(&[0, 1, 2, 999]);
+        assert!(client.is_disk_cached(2));
+        assert!(!client.is_disk_cached(999));
+        let requests: Vec<Request> = client
+            .take_requests()
+            .iter()
+            .map(|request| Request::decode(request).unwrap())
+            .collect();
+        assert!(!requests.contains(&Request::Chunk(0)), "{requests:?}");
+        assert!(requests.contains(&Request::Chunk(3)), "{requests:?}");
+
+        assert_eq!(client.read(0, 10), None);
+        let requests: Vec<Request> = client
+            .take_requests()
+            .iter()
+            .map(|request| Request::decode(request).unwrap())
+            .collect();
+        assert!(!requests.contains(&Request::Chunk(0)), "{requests:?}");
+
+        assert_eq!(client.missing_disk_chunk(0, 10), Some(0));
+        assert!(client.hydrate_chunk(0, data[..CHUNK as usize].to_vec()));
+        assert!(!client.hydrate_chunk(0, vec![0u8; CHUNK as usize]));
+        assert!(client.get_chunk(0).is_some());
+        assert_eq!(client.missing_disk_chunk(0, 10), None);
+        let second = u64::from(CHUNK) + 10;
+        assert_eq!(client.missing_disk_chunk(u64::from(CHUNK), second), Some(1));
+        assert_eq!(client.read(0, 10).unwrap(), data[..11]);
+        assert!(client.take_verified_indices().is_empty());
+    }
+
+    #[test]
+    fn verified_chunks_and_in_flight_are_reported_to_the_page() {
+        let data: Vec<u8> = (0..(CHUNK as usize * 20))
+            .map(|n| (n % 227) as u8)
+            .collect();
+        let (hashes, digest) = host(&data);
+        let mut client = StreamClient::new(data.len() as u64, CHUNK, &digest, 16 * CHUNK as u64);
+        serve(&mut client, &data, &hashes, None);
+        serve(&mut client, &data, &hashes, None);
+        let verified = client.take_verified_indices();
+        assert!(verified.contains(&0), "{verified:?}");
+        assert!(client.take_verified_indices().is_empty());
+        let in_flight = client.in_flight_indices();
+        assert!(!in_flight.is_empty());
+        client.take_requests();
+        let index = in_flight[0];
+        client.fail_in_flight(index);
+        let requests: Vec<Request> = client
+            .take_requests()
+            .iter()
+            .map(|request| Request::decode(request).unwrap())
+            .collect();
+        assert!(requests.contains(&Request::Chunk(index)), "{requests:?}");
+    }
+
+    #[test]
+    fn a_fully_cached_stream_reports_complete() {
+        let data = vec![3u8; CHUNK as usize * 4];
+        let (hashes, digest) = host(&data);
+        let mut client = StreamClient::new(data.len() as u64, CHUNK, &digest, 16 * CHUNK as u64);
+        assert!(client.set_hash_table(&hashes.concat()));
+        assert!(!client.progress(0, false).complete);
+        client.mark_disk_cached(&[0, 1, 2, 3]);
+        let progress = client.progress(0, false);
+        assert!(progress.complete, "{progress:?}");
+        assert_eq!(progress.cached_bytes, data.len() as u64);
+        assert_eq!(progress.cached_ranges, vec![(0, 1000)]);
     }
 }

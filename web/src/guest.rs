@@ -14,7 +14,12 @@ use sync2gether_core::{
 pub const HEARTBEAT_MS: f64 = 200.0;
 pub const CORRECT_MS: f64 = 20.0;
 const BUFFER_RESUME_SECS: f64 = 3.0;
-const BUFFER_MIN_CLEAR_MS: f64 = 1200.0;
+const BUFFER_STREAM_CLEAR_WAIT_MS: f64 = 4000.0;
+const BUFFER_MAX_RECOVERY_MS: f64 = 12_000.0;
+const BUFFER_MIN_AHEAD_SECS: f64 = 0.25;
+const START_GRACE_MS: f64 = 1500.0;
+const LATE_START_MS: f64 = 100.0;
+const MIN_SCHEDULE_LEAD_MS: f64 = 50.0;
 const STATUS_FRESH_MS: f64 = 1500.0;
 const CORRECT_FRESH_MS: f64 = 350.0;
 
@@ -169,6 +174,7 @@ pub struct Guest {
     error: Option<String>,
     player_failed: bool,
     scheduled_start_ms: Option<f64>,
+    start_deadline_ms: Option<f64>,
     last_heartbeat: f64,
     last_correct: f64,
     now: f64,
@@ -213,6 +219,7 @@ impl Guest {
             error: None,
             player_failed: false,
             scheduled_start_ms: None,
+            start_deadline_ms: None,
             last_heartbeat: f64::NEG_INFINITY,
             last_correct: f64::NEG_INFINITY,
             now: 0.0,
@@ -354,11 +361,6 @@ impl Guest {
         }
         self.player = status;
         self.refresh_presence();
-        if self.presence.blocked
-            && let Some(id) = self.starting
-        {
-            self.operation_failed(id);
-        }
         self.progress();
     }
 
@@ -563,6 +565,9 @@ impl Guest {
                 });
             }
             Event::Retry { at } => {
+                if self.connected {
+                    self.disconnected();
+                }
                 self.commands.push(Command::Close);
                 self.commands.push(Command::Connect { at });
             }
@@ -590,9 +595,18 @@ impl Guest {
     fn message(&mut self, message: Message) {
         match message {
             Message::State(state) if state.valid() => {
-                if self.snapshot.as_ref().is_none_or(|old| {
-                    state.revision >= old.revision && state.host_ms >= old.host_ms
-                }) {
+                let accept = self.snapshot.as_ref().is_none_or(|old| {
+                    state.revision > old.revision
+                        || (state.revision == old.revision && state.host_ms >= old.host_ms)
+                });
+                if accept {
+                    if self
+                        .snapshot
+                        .as_ref()
+                        .is_some_and(|old| state.host_ms + 5000.0 < old.host_ms)
+                    {
+                        self.clock = Clock::default();
+                    }
                     self.apply_snapshot(*state);
                 }
             }
@@ -672,6 +686,7 @@ impl Guest {
         self.scheduled = None;
         self.starting = None;
         self.scheduled_start_ms = None;
+        self.start_deadline_ms = None;
         self.last_pause = None;
         self.controller.reset(self.now);
         self.command(Command::Pause { paused: true });
@@ -683,6 +698,7 @@ impl Guest {
         self.prepared = None;
         self.starting = None;
         self.scheduled_start_ms = None;
+        self.start_deadline_ms = None;
     }
 
     fn disconnected(&mut self) {
@@ -726,7 +742,13 @@ impl Guest {
                     BUFFER_RESUME_SECS
                 };
                 let target = BUFFER_RESUME_SECS.min(remaining.max(0.5)).min(2.0);
-                if ahead >= target || now - cleared_at >= BUFFER_MIN_CLEAR_MS {
+                let near_end = p.duration > 0.0 && p.position + 1.0 >= p.duration;
+                let waited = now - cleared_at;
+                let settled = ahead >= target
+                    || near_end
+                    || (waited >= BUFFER_STREAM_CLEAR_WAIT_MS && ahead > BUFFER_MIN_AHEAD_SECS)
+                    || waited >= BUFFER_MAX_RECOVERY_MS;
+                if settled {
                     self.buffer = BufferLatch::Idle;
                 }
             }
@@ -816,26 +838,30 @@ impl Guest {
             }
             if let Some(start) = t.start_at_ms {
                 if self.prepared != Some(t.id) {
-                    self.operation_failed(t.id);
+                    let early = self
+                        .clock
+                        .host_now(self.now)
+                        .is_some_and(|host_now| start > host_now + MIN_SCHEDULE_LEAD_MS);
+                    if !early {
+                        self.operation_failed(t.id);
+                    }
                     return;
                 }
                 if self.scheduled != Some(t.id) {
                     let Some(host_now) = self.clock.host_now(self.now) else {
-                        self.operation_failed(t.id);
                         return;
                     };
-                    if start - host_now < 50.0 {
+                    if start + LATE_START_MS < host_now {
                         self.operation_failed(t.id);
                         return;
                     }
                     let token = self.player_operation.map_or(0, |(token, _)| token);
+                    let at = self.now + (start - host_now).max(0.0);
                     self.scheduled = Some(t.id);
                     self.starting = Some(t.id);
                     self.scheduled_start_ms = Some(start);
-                    self.command(Command::Schedule {
-                        token,
-                        at: self.now + (start - host_now),
-                    });
+                    self.start_deadline_ms = Some(at);
+                    self.command(Command::Schedule { token, at });
                     self.send(Message::Armed { id: t.id });
                 }
             }
@@ -851,9 +877,13 @@ impl Guest {
 
     fn progress(&mut self) {
         self.refresh_presence();
-        if (!self.clock.ready(self.now) || !self.presence.ready || self.presence.blocked)
-            && let Some(id) = self.starting
-        {
+        let Some(id) = self.starting else {
+            return;
+        };
+        let late = self
+            .start_deadline_ms
+            .is_some_and(|at| self.now > at + START_GRACE_MS);
+        if self.player.blocked || !self.player.loaded || late {
             self.operation_failed(id);
         }
     }
@@ -900,10 +930,50 @@ impl Guest {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sync2gether_core::{
+        frame,
+        relay_wire::{MAX_CONTROL, Reply},
+        secure::{self, INTRO_PAKE, MAX_FRAME},
+    };
+
+    fn first_frame(guest: &mut Guest) -> Vec<u8> {
+        let mut reader = frame::Reader::default();
+        let output = guest.link.take_output();
+        reader.push(&output);
+        reader.next(MAX_FRAME).unwrap().unwrap()
+    }
+
+    fn paired_guest() -> Guest {
+        let code = Code::parse("4821-gato-lua").unwrap();
+        let mut guest = Guest::new("4821-gato-lua", "Firefox").unwrap();
+        guest.link.open(0.0).unwrap();
+        guest.link.take_output();
+        guest.link.receive(
+            &frame::encode_json(&Reply::Paired, MAX_CONTROL).unwrap(),
+            0.0,
+        );
+        let intro = first_frame(&mut guest);
+        let (host, host_message) = secure::pake_start(code.room(), &code.to_string());
+        let key = secure::pake_finish(host, &intro[1..]).unwrap();
+        let mut answer = vec![INTRO_PAKE];
+        answer.extend(host_message);
+        guest
+            .link
+            .receive(&frame::encode(&answer, MAX_FRAME).unwrap(), 1.0);
+        let first = first_frame(&mut guest);
+        let responded = secure::respond(&key, "desktop", &first).unwrap();
+        let events = guest
+            .link
+            .receive(&frame::encode(&responded.answer, MAX_FRAME).unwrap(), 2.0);
+        for event in events {
+            guest.link_event(event);
+        }
+        assert!(guest.is_connected());
+        guest
+    }
 
     fn loaded_guest() -> Guest {
-        let mut guest = Guest::new("4821-gato-lua", "Firefox").unwrap();
-        guest.connected = true;
+        let mut guest = paired_guest();
         guest.generation = 1;
         guest.presence.media = Some(Media {
             hash: "a".repeat(64),
@@ -961,5 +1031,215 @@ mod tests {
             Some("outro.mkv".into()),
         );
         assert!(!guest.player_failed);
+    }
+
+    fn state(revision: u64, host_ms: f64) -> Snapshot {
+        Snapshot {
+            revision,
+            position: 1.0,
+            paused: true,
+            paused_by: None,
+            waiting_buffer: false,
+            host_ms,
+            transition: None,
+            host: Presence {
+                media: Some(Media {
+                    hash: "a".repeat(64),
+                    bytes: 4096,
+                }),
+                file_name: Some("Filme.mp4".into()),
+                ready: true,
+                duration: 60.0,
+                ..Presence::default()
+            },
+            guest: Presence {
+                media: Some(Media {
+                    hash: "a".repeat(64),
+                    bytes: 4096,
+                }),
+                web_guest: true,
+                ..Presence::default()
+            },
+        }
+    }
+
+    fn resume_start(id: u64, start_ms: f64) -> Snapshot {
+        let mut state = state(9, 0.0);
+        state.paused = false;
+        state.transition = Some(sync2gether_core::protocol::Transition {
+            id,
+            position: 1.0,
+            resume: true,
+            start_at_ms: Some(start_ms),
+        });
+        state
+    }
+
+    #[test]
+    fn a_retry_while_connected_resets_the_connection_state() {
+        let mut guest = loaded_guest();
+        assert!(guest.is_connected());
+        guest.link_event(Event::Retry { at: 900.0 });
+        assert!(!guest.is_connected());
+        assert!(guest.snapshot.is_none());
+        let tail: Vec<&Command> = guest.commands.iter().rev().take(2).collect();
+        assert!(
+            matches!(
+                tail.as_slice(),
+                [Command::Connect { at }, Command::Close] if (*at - 900.0).abs() < 0.001
+            ),
+            "{:?}",
+            guest.commands
+        );
+    }
+
+    #[test]
+    fn buffering_stays_latched_until_there_is_audio_ahead() {
+        let mut guest = loaded_guest();
+        let mut stalled = healthy_status(10.0);
+        stalled.buffering = true;
+        stalled.position = 10.0;
+        stalled.buffered_until = 10.0;
+        guest.player_status(stalled.clone(), 10.0);
+        assert!(guest.presence.buffering);
+
+        let mut blip = stalled.clone();
+        blip.buffering = false;
+        blip.measured_ms = 11.0;
+        guest.player_status(blip.clone(), 11.0);
+        assert!(guest.presence.buffering);
+
+        let mut late = blip.clone();
+        late.measured_ms = 16.0;
+        guest.player_status(late, 16.0);
+        assert!(guest.presence.buffering);
+
+        let mut patient = blip.clone();
+        patient.measured_ms = 19.0;
+        guest.player_status(patient, 19.0);
+        assert!(guest.presence.buffering);
+
+        let mut recovered = blip;
+        recovered.measured_ms = 20.0;
+        recovered.buffered_until = 13.0;
+        guest.player_status(recovered, 20.0);
+        assert!(!guest.presence.buffering);
+    }
+
+    #[test]
+    fn a_latch_that_never_fills_up_gives_up_after_twelve_seconds() {
+        let mut guest = loaded_guest();
+        let mut stalled = healthy_status(10.0);
+        stalled.buffering = true;
+        stalled.position = 10.0;
+        stalled.buffered_until = 10.0;
+        guest.player_status(stalled.clone(), 10.0);
+        stalled.buffering = false;
+        stalled.measured_ms = 11.0;
+        guest.player_status(stalled.clone(), 11.0);
+        assert!(guest.presence.buffering);
+        stalled.measured_ms = 11.0 + BUFFER_MAX_RECOVERY_MS;
+        guest.player_status(stalled, 11.0 + BUFFER_MAX_RECOVERY_MS);
+        assert!(!guest.presence.buffering);
+    }
+
+    #[test]
+    fn a_scheduled_start_survives_a_buffer_blip_but_not_a_broken_player() {
+        let mut guest = loaded_guest();
+        guest.requested = Some(9);
+        guest.scheduled = Some(9);
+        guest.starting = Some(9);
+        guest.start_deadline_ms = Some(20_000.0);
+
+        let mut buffering = healthy_status(10.0);
+        buffering.buffering = true;
+        buffering.buffered_until = 10.0;
+        guest.player_status(buffering, 10.0);
+        assert_eq!(guest.starting, Some(9));
+        assert!(guest.failed.is_none());
+
+        let mut broken = healthy_status(11.0);
+        broken.blocked = true;
+        guest.player_status(broken, 11.0);
+        assert_eq!(guest.failed, Some(9));
+    }
+
+    #[test]
+    fn a_scheduled_start_is_given_up_after_the_grace_period() {
+        let mut guest = loaded_guest();
+        guest.requested = Some(4);
+        guest.scheduled = Some(4);
+        guest.starting = Some(4);
+        guest.start_deadline_ms = Some(1_000.0);
+        guest.tick(1_000.0 + START_GRACE_MS - 1.0);
+        assert_eq!(guest.starting, Some(4));
+        guest.tick(1_000.0 + START_GRACE_MS + 1.0);
+        assert_eq!(guest.failed, Some(4));
+    }
+
+    #[test]
+    fn a_countdown_that_arrives_before_preparing_is_given_a_chance() {
+        let mut guest = loaded_guest();
+        guest.clock = Clock::host();
+        guest.message(Message::State(Box::new(resume_start(4, 9_000.0))));
+        assert_eq!(guest.requested, Some(4));
+        assert!(guest.failed.is_none());
+        assert!(
+            guest
+                .commands
+                .iter()
+                .any(|command| matches!(command, Command::Prepare { .. }))
+        );
+
+        let (token, _) = guest.player_operation.unwrap();
+        guest.player_prepared(token, 10.0);
+        assert_eq!(guest.prepared, Some(4));
+        guest.message(Message::State(Box::new(resume_start(4, 9_000.0))));
+        assert_eq!(guest.scheduled, Some(4));
+        assert!(matches!(
+            guest.commands.last(),
+            Some(Command::Schedule { at, .. }) if (*at - 9_000.0).abs() < 1.0
+        ));
+    }
+
+    #[test]
+    fn a_start_already_in_the_past_is_cancelled() {
+        let mut guest = loaded_guest();
+        guest.clock = Clock::host();
+        guest.now = 10_000.0;
+        guest.requested = Some(4);
+        guest.prepared = Some(4);
+        guest.player_operation = Some((11, 4));
+        guest.message(Message::State(Box::new(resume_start(4, 500.0))));
+        assert_eq!(guest.failed, Some(4));
+        assert_eq!(guest.scheduled, None);
+    }
+
+    #[test]
+    fn a_restarted_host_clock_is_accepted_with_a_newer_revision() {
+        let mut guest = loaded_guest();
+        guest.clock = Clock::host();
+        guest.message(Message::State(Box::new(state(5, 1_000_000.0))));
+        assert_eq!(guest.snapshot.as_ref().unwrap().revision, 5);
+        guest.message(Message::State(Box::new(state(6, 1_000.0))));
+        assert_eq!(guest.snapshot.as_ref().unwrap().revision, 6);
+        assert_eq!(guest.snapshot.as_ref().unwrap().host_ms, 1_000.0);
+        assert!(!guest.clock.ready(guest.now));
+        guest.message(Message::State(Box::new(state(6, 500.0))));
+        assert_eq!(guest.snapshot.as_ref().unwrap().host_ms, 1_000.0);
+    }
+
+    #[test]
+    fn a_new_stream_offer_replaces_the_previous_one() {
+        let mut guest = loaded_guest();
+        let mut streaming = state(1, 0.0);
+        streaming.paused = false;
+        streaming.host.web_stream = true;
+        guest.message(Message::State(Box::new(streaming)));
+        let sdp = "v=0\r\na=fingerprint:sha-256 AA:BB\r\n".to_owned();
+        assert!(guest.stream_offer(1, sdp.clone(), 0.0));
+        assert_eq!(guest.stream, Some((1, None)));
+        assert!(guest.stream_offer(2, sdp, 0.0));
+        assert_eq!(guest.stream, Some((2, None)));
     }
 }

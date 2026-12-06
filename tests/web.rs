@@ -957,3 +957,98 @@ async fn guest_view_tracks_preparing_scheduled_and_playing_transitions() {
         .await;
     assert!(browser.guest.view().scheduled_start_ms.is_none());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn browser_guest_prepares_a_countdown_that_arrived_before_preparing() {
+    let (relay, web) = start_relay().await;
+    let (mut rx, code, origin) = host(relay).await;
+    let mut browser = Browser::new(&code, web);
+    let (tx, _peer) = host_connected(&mut rx, &mut browser).await;
+    browser
+        .until("conectado", |b| b.guest.view().connected)
+        .await;
+    let generation = browser
+        .guest
+        .set_media(Some(media()), Some("Filme.mp4".into()));
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        assert!(Instant::now() < deadline, "relógio não aqueceu");
+        let now = browser.now();
+        browser.guest.player_status(
+            PlayerStatus {
+                generation,
+                measured_ms: now,
+                duration: 60.0,
+                speed: 1.0,
+                paused: true,
+                loaded: true,
+                ..PlayerStatus::default()
+            },
+            now,
+        );
+        host_until(
+            &mut browser,
+            &mut rx,
+            &tx,
+            origin,
+            |message| matches!(message, Message::Presence(p) if p.clock_ready && p.ready),
+        )
+        .await;
+        if browser.guest.view().clock_ready {
+            break;
+        }
+    }
+
+    let host_ms = origin.elapsed().as_secs_f64() * 1000.0;
+    let transition = Transition {
+        id: 11,
+        position: 3.0,
+        resume: true,
+        start_at_ms: Some(host_ms + 2000.0),
+    };
+    tx.send(Message::State(Box::new(snapshot(
+        2,
+        host_ms,
+        Some(transition),
+    ))))
+    .await
+    .unwrap();
+    browser
+        .until("preparar o início agendado", |b| b.prepared.len() == 1)
+        .await;
+    let (token, position) = browser.prepared[0];
+    assert_eq!(position, 3.0);
+    let now = browser.now();
+    browser.guest.player_prepared(token, now);
+    host_until(&mut browser, &mut rx, &tx, origin, |message| {
+        assert!(
+            !matches!(message, Message::Failed { .. }),
+            "o início foi cancelado antes de tentar"
+        );
+        matches!(message, Message::Prepared { id: 11 })
+    })
+    .await;
+
+    let host_ms = origin.elapsed().as_secs_f64() * 1000.0;
+    let transition = Transition {
+        id: 11,
+        position: 3.0,
+        resume: true,
+        start_at_ms: Some(host_ms + 1500.0),
+    };
+    tx.send(Message::State(Box::new(snapshot(
+        3,
+        host_ms,
+        Some(transition),
+    ))))
+    .await
+    .unwrap();
+    host_until(&mut browser, &mut rx, &tx, origin, |message| {
+        matches!(message, Message::Armed { id: 11 })
+    })
+    .await;
+    let view = browser.guest.view();
+    assert!(view.scheduled);
+    assert!(view.scheduled_start_ms.is_some());
+}

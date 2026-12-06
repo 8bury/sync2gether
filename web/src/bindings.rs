@@ -19,6 +19,10 @@ fn json<T: serde::Serialize>(value: &T) -> String {
     serde_json::to_string(value).unwrap_or_else(|_| "null".into())
 }
 
+fn list<T: serde::Serialize>(value: &[T]) -> String {
+    serde_json::to_string(value).unwrap_or_else(|_| "[]".into())
+}
+
 #[wasm_bindgen]
 pub struct WebGuest(Guest);
 
@@ -104,7 +108,7 @@ impl WebGuest {
         self.0.take_output()
     }
     pub fn take_commands(&mut self) -> String {
-        json(&self.0.take_commands())
+        list(&self.0.take_commands())
     }
     pub fn view(&self) -> String {
         json(&self.0.view())
@@ -257,7 +261,7 @@ impl WebHost {
         self.0.take_accept_output(id.into())
     }
     pub fn take_commands(&mut self) -> String {
-        json(&self.0.take_commands())
+        list(&self.0.take_commands())
     }
     pub fn view(&self) -> String {
         json(&self.0.view())
@@ -379,6 +383,37 @@ impl WebStreamClient {
     }
     pub fn progress(&self, transfer_bps: f64, reconnecting: bool) -> String {
         json(&self.0.progress(transfer_bps.max(0.0) as u64, reconnecting))
+    }
+    pub fn set_hash_table(&mut self, bytes: &[u8]) -> bool {
+        self.0.set_hash_table(bytes)
+    }
+    pub fn hash_table_bytes(&self) -> Option<Vec<u8>> {
+        self.0.hash_table_bytes().map(<[u8]>::to_vec)
+    }
+    pub fn mark_disk_cached(&mut self, indices: &[u32]) {
+        self.0.mark_disk_cached(indices);
+    }
+    pub fn is_disk_cached(&self, index: u32) -> bool {
+        self.0.is_disk_cached(index)
+    }
+    pub fn hydrate_chunk(&mut self, index: u32, bytes: &[u8]) -> bool {
+        self.0.hydrate_chunk(index, bytes.to_vec())
+    }
+    pub fn take_verified_indices(&mut self) -> Vec<u32> {
+        self.0.take_verified_indices()
+    }
+    pub fn get_chunk(&self, index: u32) -> Option<Vec<u8>> {
+        self.0.get_chunk(index).map(<[u8]>::to_vec)
+    }
+    pub fn missing_disk_chunk(&self, start: f64, end_inclusive: f64) -> Option<u32> {
+        self.0
+            .missing_disk_chunk(start.max(0.0) as u64, end_inclusive.max(0.0) as u64)
+    }
+    pub fn in_flight_indices(&self) -> Vec<u32> {
+        self.0.in_flight_indices()
+    }
+    pub fn fail_in_flight(&mut self, index: u32) {
+        self.0.fail_in_flight(index);
     }
 }
 
@@ -513,6 +548,9 @@ impl MseDownloadPlan {
     }
     pub fn received(&mut self, segment: u32, bytes: f64) -> Vec<u32> {
         self.0.received(segment, bytes.max(0.0) as u64)
+    }
+    pub fn hydrate(&mut self, segment: u32, bytes: f64) -> Vec<u32> {
+        self.0.hydrate(segment, bytes.max(0.0) as u64)
     }
     pub fn forget(&mut self, segment: u32) {
         self.0.forget(segment);

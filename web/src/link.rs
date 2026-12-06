@@ -109,6 +109,8 @@ impl Link {
         self.cipher = None;
         self.sent = 0;
         self.received = 0;
+        self.gone_since = None;
+        self.out.clear();
         self.step = Step::Join;
         self.since = now;
         self.started.get_or_insert(now);
@@ -359,6 +361,29 @@ mod tests {
         link.open(now).unwrap();
         let _ = link.take_output();
         assert!(link.receive(&reply(&Reply::Paired), now).is_empty());
+    }
+
+    #[test]
+    fn opening_again_drops_bytes_from_a_dead_socket() {
+        let code = Code::parse("4821-gato-lua").unwrap();
+        let mut link = Link::new(code, "Firefox");
+        link.out.extend([1, 2, 3, 4, 5]);
+        link.gone_since = Some(42.0);
+        link.open(100.0).unwrap();
+        assert!(link.gone_since.is_none());
+        let sent = link.take_output();
+        let mut reader = frame::Reader::default();
+        reader.push(&sent);
+        let only = reader.next(MAX_CONTROL).unwrap().unwrap();
+        assert_eq!(reader.next(MAX_CONTROL).unwrap(), None);
+        let request: Request = serde_json::from_slice(&only).unwrap();
+        assert_eq!(
+            request,
+            Request::Join {
+                version: relay_wire::VERSION,
+                room: "4821".into()
+            }
+        );
     }
 
     #[test]

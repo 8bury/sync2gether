@@ -7,7 +7,7 @@ use sync2gether_core::{
 pub const MAX_IN_FLIGHT: usize = 3;
 pub const NEED_AHEAD: u32 = 8;
 pub const KEEP_BEHIND: u32 = 2;
-pub const MIN_BUDGET: u64 = 64 * 1024 * 1024;
+pub const MIN_BUDGET: u64 = 32 * 1024 * 1024;
 const RANGE_BUCKETS: u64 = 1000;
 const MAX_RANGES: usize = 64;
 const WAIT_MARGIN: f64 = 1.15;
@@ -127,6 +127,20 @@ impl DownloadPlan {
     }
 
     pub fn received(&mut self, segment: u32, bytes: u64) -> Vec<u32> {
+        if segment >= self.len() {
+            return Vec::new();
+        }
+        self.in_flight.retain(|s| *s != segment);
+        if let Some(previous) = self.stored.insert(segment, bytes) {
+            self.stored_bytes -= previous;
+        }
+        self.stored_bytes += bytes;
+        self.sampled_bytes += bytes;
+        self.sampled_ms += self.duration_ms(segment);
+        self.evict()
+    }
+
+    pub fn hydrate(&mut self, segment: u32, bytes: u64) -> Vec<u32> {
         if segment >= self.len() {
             return Vec::new();
         }
@@ -310,21 +324,41 @@ impl DownloadPlan {
     fn evict(&mut self) -> Vec<u32> {
         let mut out = Vec::new();
         while self.stored_bytes > self.budget {
-            let floor = self.evict_floor();
-            let need_end = self.need_end();
-            let victim = self
-                .stored
-                .range(..floor)
-                .next()
-                .or_else(|| self.stored.range(need_end..).next_back())
-                .map(|(s, _)| *s);
-            let Some(victim) = victim else {
+            let Some(victim) = self.eviction_candidate() else {
                 break;
             };
             self.forget(victim);
             out.push(victim);
         }
         out
+    }
+
+    fn eviction_candidate(&self) -> Option<u32> {
+        let floor = self.evict_floor();
+        let need_end = self.need_end();
+        if let Some(victim) = self
+            .stored
+            .range(..floor)
+            .next()
+            .map(|(segment, _)| *segment)
+            .or_else(|| {
+                self.stored
+                    .range(need_end..)
+                    .next_back()
+                    .map(|(segment, _)| *segment)
+            })
+        {
+            return Some(victim);
+        }
+        if self.stored.len() <= 2 {
+            return None;
+        }
+        let keep = [self.playhead, self.playhead.saturating_add(1)];
+        self.stored
+            .keys()
+            .copied()
+            .filter(|segment| !keep.contains(segment))
+            .max_by_key(|segment| segment.abs_diff(self.playhead))
     }
 }
 
@@ -529,5 +563,34 @@ mod tests {
         plan.forget(0);
         plan.cancel();
         assert_eq!(plan.next_requests(), vec![0, 1, 2]);
+    }
+
+    #[test]
+    fn hydrated_segments_count_as_stored_and_are_not_downloaded_again() {
+        assert_eq!(MIN_BUDGET, 32 * 1024 * 1024);
+        let mut plan = DownloadPlan::new(index(20), u64::MAX).unwrap();
+        assert!(plan.hydrate(0, SEGMENT).is_empty());
+        assert!(plan.is_stored(0));
+        assert_eq!(plan.stored_bytes(), SEGMENT);
+        assert_eq!(plan.next_requests(), vec![1, 2, 3]);
+        let wait = plan.wait_seconds(0.0, 8_000_000).unwrap();
+        assert!(wait.is_finite());
+        assert!(plan.hydrate(99, SEGMENT).is_empty());
+        assert_eq!(plan.stored_bytes(), SEGMENT);
+        assert!(!plan.complete());
+    }
+
+    #[test]
+    fn a_huge_bitrate_stream_never_grows_past_the_kept_window() {
+        let big = 20 * 1024 * 1024;
+        let mut plan = DownloadPlan::new(index(20), 0).unwrap();
+        for segment in plan.next_requests() {
+            plan.received(segment, big);
+        }
+        assert_eq!(plan.stored.len(), 2);
+        assert!(plan.is_stored(0));
+        assert!(plan.is_stored(1));
+        assert!(!plan.is_stored(2));
+        assert!(plan.stored_bytes() <= plan.budget() + 2 * big);
     }
 }

@@ -1,3 +1,4 @@
+use futures_util::{SinkExt, StreamExt};
 use std::{
     net::SocketAddr,
     time::{Duration, Instant},
@@ -10,12 +11,17 @@ use sync2gether::{
     },
     protocol::{Control, Message},
 };
-use sync2gether_relay::{Limits, Reply, Request, VERSION};
+use sync2gether_core::relay_wire::MAX_CONTROL;
+use sync2gether_relay::{Limits, Reply, Request, VERSION, ws};
 use tokio::{
     net::{TcpListener, TcpStream},
     sync::mpsc,
     task::JoinSet,
     time::timeout,
+};
+use tokio_tungstenite::{
+    WebSocketStream,
+    tungstenite::{Message as Frame, client::IntoClientRequest, protocol::WebSocketConfig},
 };
 
 struct Relay(Option<tokio::runtime::Runtime>);
@@ -670,6 +676,139 @@ async fn tls_rejects_untrusted_certificate_and_wrong_hostname_without_downgrade(
     ));
     let _ = room_code(&mut host_rx).await;
     host.abort();
+}
+
+type TunnelSocket = WebSocketStream<TcpStream>;
+
+struct Tunnel {
+    socket: TunnelSocket,
+    buffer: Vec<u8>,
+}
+
+impl Tunnel {
+    async fn connect(web: SocketAddr) -> Self {
+        let tcp = TcpStream::connect(web).await.unwrap();
+        let request = format!("ws://{web}{}", ws::PATH)
+            .into_client_request()
+            .unwrap();
+        let (socket, _) = tokio_tungstenite::client_async_with_config(
+            request,
+            tcp,
+            Some(
+                WebSocketConfig::default()
+                    .max_message_size(Some(64 * 1024))
+                    .max_frame_size(Some(64 * 1024)),
+            ),
+        )
+        .await
+        .unwrap();
+        Self {
+            socket,
+            buffer: Vec::new(),
+        }
+    }
+
+    async fn request(&mut self, request: &Request) {
+        let bytes = sync2gether_core::frame::encode_json(request, MAX_CONTROL).unwrap();
+        self.socket.send(Frame::Binary(bytes.into())).await.unwrap();
+    }
+
+    async fn reply(&mut self) -> Reply {
+        let size = self.bytes(4).await;
+        let size = u32::from_be_bytes([size[0], size[1], size[2], size[3]]) as usize;
+        serde_json::from_slice(&self.bytes(size).await).unwrap()
+    }
+
+    async fn bytes(&mut self, wanted: usize) -> Vec<u8> {
+        while self.buffer.len() < wanted {
+            let frame = timeout(Duration::from_secs(20), self.socket.next())
+                .await
+                .expect("o relay ficou calado")
+                .expect("o relay fechou a conexão")
+                .expect("quadro inválido do relay");
+            match frame {
+                Frame::Binary(bytes) => self.buffer.extend_from_slice(&bytes),
+                Frame::Close(_) | Frame::Ping(_) | Frame::Pong(_) | Frame::Text(_) => {}
+                Frame::Frame(_) => {}
+            }
+        }
+        self.buffer.drain(..wanted).collect()
+    }
+}
+
+async fn start_ws_relay() -> SocketAddr {
+    let web = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = web.local_addr().unwrap();
+    let relay = sync2gether_relay::Relay::new(Limits::default(), None);
+    tokio::spawn(async move {
+        relay
+            .serve_ws(
+                web,
+                ws::Config {
+                    origins: Vec::new(),
+                    client_ip_header: None,
+                },
+            )
+            .await
+    });
+    address
+}
+
+#[tokio::test]
+async fn websocket_rooms_relay_batches_bigger_than_the_old_message_limit() {
+    let web = start_ws_relay().await;
+    let secret = "b".repeat(32);
+    let mut host = Tunnel::connect(web).await;
+    host.request(&Request::Host {
+        version: VERSION,
+        room: None,
+        secret: secret.clone(),
+    })
+    .await;
+    let Reply::Hosting { room } = host.reply().await else {
+        panic!("o anfitrião não recebeu a sala");
+    };
+
+    let mut guest = Tunnel::connect(web).await;
+    guest
+        .request(&Request::Join {
+            version: VERSION,
+            room: room.clone(),
+        })
+        .await;
+    let Reply::Incoming { ticket } = host.reply().await else {
+        panic!("o anfitrião não foi avisado do convidado");
+    };
+
+    let mut accept = Tunnel::connect(web).await;
+    accept
+        .request(&Request::Accept {
+            version: VERSION,
+            room,
+            secret,
+            ticket,
+        })
+        .await;
+    assert_eq!(accept.reply().await, Reply::Paired);
+    assert_eq!(guest.reply().await, Reply::Paired);
+
+    let payload: Vec<u8> = (0..40 * 1024).map(|n| (n % 251) as u8).collect();
+    guest
+        .socket
+        .send(Frame::Binary(payload.clone().into()))
+        .await
+        .unwrap();
+    assert_eq!(accept.bytes(payload.len()).await, payload);
+
+    let reply: Vec<u8> = (0..30 * 1024).map(|n| (n % 241) as u8).collect();
+    accept
+        .socket
+        .send(Frame::Binary(reply.clone().into()))
+        .await
+        .unwrap();
+    assert_eq!(guest.bytes(reply.len()).await, reply);
+
+    let _ = host;
 }
 
 #[tokio::test]

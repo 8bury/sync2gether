@@ -121,25 +121,34 @@ partir da posição atual, depois o resto do filme até o fim, depois o que fico
 para trás. Numa busca para um trecho que ainda não chegou, os pedidos em
 andamento são cancelados e o download recomeça na nova posição.
 
-Os segmentos ficam no armazenamento privado da página (Origin Private File
-System), numa pasta só desta aba, usando até 80% do espaço livre que o
-navegador oferece, mais 256 MiB na memória (128 MiB em celulares e aparelhos
-com pouca memória) como reserva. Quando o espaço acaba, a página descarta
-primeiro o que já foi assistido e nunca os próximos segmentos. Sem esse
-armazenamento (janela anônima do Firefox, por exemplo), fica só a reserva na
-memória. A pasta é apagada quando o streaming termina, quando a pessoa sai da
-sala e ao fechar a aba. Como o navegador não garante que a página termine de
-apagar arquivos enquanto a aba fecha, a próxima visita à página remove as
-pastas de abas que já não existem (cada aba mantém uma trava do navegador
-enquanto está aberta).
+Os segmentos e blocos verificados ficam no armazenamento local do navegador em
+um espaço persistente identificado pelo arquivo: Origin Private File System
+(OPFS) quando suportado (Chrome, Edge, Firefox no PC e Android), IndexedDB como
+armazenamento em disco nos navegadores sem `createWritable` no OPFS (como Safari
+no iOS, iPadOS e macOS), ou reserva limitada em memória com descarte LRU quando
+o navegador bloqueia armazenamento persistente. O espaço em disco usa até 45% do
+espaço livre reportado pelo navegador (limitado a 1,5 GiB em celulares e 4 GiB
+no computador) e a reserva em memória fica em 48 MiB em celulares/aparelhos com
+pouca memória e 128 MiB no computador. Quando o espaço acaba, a página descarta
+primeiro o que já foi assistido e nunca o trecho atual. Em reconexões WebRTC,
+trocas de rede, suspensão em segundo plano no celular (`pagehide`/`pageshow`) ou
+recarregamento da página, o cache permanece em disco e a reprodução retoma sem
+baixar tudo de novo. O cache do filme atual é apagado ao sair explicitamente da
+sala; caches antigos de sessões abandonadas expiram após 7 dias ou quando o
+espaço fica apertado.
 
 O aviso sobre o vídeo mostra a velocidade e quanto do filme já foi baixado. Se
 a conexão for mais lenta que o filme, a página estima quanto tempo pausado
 evita travamentos até o fim, ou avisa que vai travar quando nem o espaço
-disponível resolve. No modo de blocos (formatos que o navegador toca direto,
-como MP4 com H.264 e AAC), o streaming continua guardando até 256 MiB na memória
-(128 MiB em celulares e aparelhos com pouca memória), sem cache em disco: depois
-de uma reconexão longa, os blocos são pedidos de novo.
+disponível resolve. No modo MSE, a página também usa `ManagedMediaSource` (com
+`disableRemotePlayback`) no Safari do iOS 17.1+, recusa perfis H.264 10-bit e
+transcodifica áudio HE-AAC ou multicanal para AAC-LC estéreo. Em caso de queda
+do canal direto WebRTC, o navegador mantém o vídeo em reprodução a partir do
+cache e reconecta automaticamente com backoff exponencial, enquanto o relay
+envia pings WebSocket periódicos para manter abas de celular ativas. No modo de
+blocos diretos (formatos nativos como MP4 com H.264 e AAC), os blocos verificados
+e a tabela de hashes também são persistidos no mesmo armazenamento em disco e
+reaproveitados em buscas e reconexões.
 
 Não há servidor TURN. Quando as duas redes bloqueiam conexão direta (NAT
 simétrico nos dois lados, por exemplo), o streaming falha com uma mensagem

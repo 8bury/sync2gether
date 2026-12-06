@@ -916,4 +916,30 @@ export class SegmentStore {
     }
     this.unlock();
   }
+
+  async purge() {
+    if (this.closed) return;
+    this.closed = true;
+    await Promise.allSettled([...this.writes]);
+    await Promise.allSettled([...this.keyChains.values()]);
+    const { kind, base, db, namespace } = this;
+    this.memory.clear();
+    this.memoryBytes = 0;
+    this.entries.clear();
+    this.diskBytes = 0;
+    this.keyChains.clear();
+    this.writes.clear();
+    this.dir = null;
+    this.base = null;
+    this.db = null;
+    if (kind === "opfs" && base) {
+      try { await base.removeEntry(namespace, { recursive: true }); } catch {}
+    } else if (kind === "idb" && db) {
+      await dropIdbNamespace(db, namespace);
+    }
+    if (db) {
+      try { db.close(); } catch {}
+    }
+    this.unlock();
+  }
 }

@@ -568,7 +568,7 @@ function leave() {
   }
   call((g) => g.leave(now()));
   forget();
-  app.stream?.stop();
+  app.stream?.stop(true);
   app.stream = null;
   setAudioTracks([], null);
   subtitles.clearAll();

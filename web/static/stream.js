@@ -884,7 +884,13 @@ class Stream {
     if (mse) {
       try { mse.close(); } catch {}
     }
-    if (store) quiet(store.close());
+    if (store) {
+      if (this.purgeStore && typeof store.purge === "function") {
+        quiet(store.purge());
+      } else {
+        quiet(store.close());
+      }
+    }
   }
 
   clearAnswerTimer() {
@@ -937,7 +943,8 @@ class Stream {
     this.ask();
   }
 
-  stop() {
+  stop(purge = false) {
+    this.purgeStore = Boolean(purge);
     if (this.phase !== "failed") {
       this.phase = "failed";
       this.error = "Streaming encerrado.";

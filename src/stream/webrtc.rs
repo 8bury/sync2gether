@@ -375,6 +375,7 @@ impl WebHost {
         let mut reading: Option<Reading> = None;
         let mut happenings = Vec::new();
         let mut ice = IceWatch::default();
+        let mut zero_timeouts: u32 = 0;
         let mut report = tokio::time::interval(TELEMETRY);
         report.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut deadline = self.drain(&mut happenings)?;
@@ -478,11 +479,12 @@ impl WebHost {
                         .channel(open)
                         .is_some_and(|mut handle| handle.buffered_amount() >= window.limit())
             });
-            if backpressured && wait.is_zero() {
+            if backpressured && wait.is_zero() && zero_timeouts >= 4 {
                 wait = IDLE_WAIT;
             }
             tokio::select! {
                 packet = packets.recv() => {
+                    zero_timeouts = 0;
                     let Some((local, source, bytes)) = packet else {
                         return Err("A conexão de streaming com o navegador falhou.".into());
                     };
@@ -494,12 +496,19 @@ impl WebHost {
                     deadline = self.drain(&mut happenings)?;
                 }
                 _ = tokio::time::sleep(wait) => {
+                    let prev_deadline = deadline;
                     self.rtc
                         .handle_input(Input::Timeout(Instant::now()))
                         .map_err(|_| "A conexão de streaming com o navegador falhou.".to_owned())?;
                     deadline = self.drain(&mut happenings)?;
+                    if happenings.is_empty() && deadline <= prev_deadline {
+                        zero_timeouts = zero_timeouts.saturating_add(1);
+                    } else {
+                        zero_timeouts = 0;
+                    }
                 }
                 done = async { (&mut reading.as_mut().unwrap().task).await }, if reading.is_some() => {
+                    zero_timeouts = 0;
                     if let Some(job) = reading.take() {
                         let pieces = match done {
                             Ok(Ok(data)) => {

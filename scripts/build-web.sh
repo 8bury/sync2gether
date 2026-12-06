@@ -21,12 +21,13 @@ if ! "$tools/bin/wasm-bindgen" --version 2>/dev/null | grep -qx "wasm-bindgen $b
     --version "$bindgen_version" --root "$tools"
 fi
 
+target_dir=$(cargo metadata --format-version 1 --no-deps | python3 -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')
 cargo build --locked --release -p sync2gether-web --target wasm32-unknown-unknown
 
 rm -rf -- "$out"
 mkdir -p -- "$out/pkg" "$out/fonts"
 "$tools/bin/wasm-bindgen" --target web --no-typescript --out-dir "$out/pkg" \
-  target/wasm32-unknown-unknown/release/sync2gether_web.wasm
+  "$target_dir/wasm32-unknown-unknown/release/sync2gether_web.wasm"
 cp web/static/*.html web/static/*.css web/static/*.js "$out/"
 if [[ $preview -eq 1 ]]; then
   cp web/preview/*.css web/preview/*.js "$out/"

@@ -51,11 +51,11 @@ function idbSupported() {
 function cleanName(value) {
   return String(value === undefined || value === null ? "" : value)
     .replace(/[^A-Za-z0-9._-]/g, "_")
-    .slice(0, 64);
+    .slice(0, 96);
 }
 
 function namespaceName(value) {
-  const clean = cleanName(value).slice(0, 120) || "default";
+  const clean = cleanName(value) || "default";
   return clean.startsWith(NAMESPACE_PREFIX) ? clean : `${NAMESPACE_PREFIX}${clean}`;
 }
 
@@ -233,16 +233,13 @@ async function namespaceCap() {
 }
 
 async function evictOtherNamespaces(namespace, needed) {
-  const now = Date.now();
   let released = 0;
-  const floor = now - RECENT_MS;
   const opfs = await opfsNamespaces();
   if (opfs) {
     const candidates = [];
     for (const item of opfs.list) {
       if (!item.name.startsWith(NAMESPACE_PREFIX) || item.name === namespace) continue;
       const usage = await namespaceUsage(item.handle);
-      if (!usage.lastUsed || usage.lastUsed > floor) continue;
       candidates.push({ name: item.name, ...usage });
     }
     candidates.sort((left, right) => left.lastUsed - right.lastUsed);
@@ -264,7 +261,6 @@ async function evictOtherNamespaces(namespace, needed) {
       const name = record && record.ns;
       if (!name || !String(name).startsWith(NAMESPACE_PREFIX) || name === namespace) continue;
       const lastUsed = Number(record.lastUsed) || 0;
-      if (!lastUsed || lastUsed > floor) continue;
       candidates.push({ name, lastUsed, bytes: Number(record.totalBytes) || 0 });
     }
     candidates.sort((left, right) => left.lastUsed - right.lastUsed);
@@ -363,6 +359,7 @@ export class SegmentStore {
     this.recovering = false;
     this.quotaCooldownUntil = 0;
     this.closed = false;
+    this.purging = false;
   }
 
   static memoryOnly(limit) {
@@ -481,12 +478,30 @@ export class SegmentStore {
   }
 
   async hydrateIdb(db) {
+    let record = null;
+    try {
+      const tx = db.transaction([NAMESPACE_STORE], "readonly");
+      record = await idbRequest(tx.objectStore(NAMESPACE_STORE).get(this.namespace));
+    } catch {}
+    if (record && Number(record.lastUsed)) {
+      this.lastUsed = Number(record.lastUsed);
+    }
+    if (record && record.entries && typeof record.entries === "object") {
+      for (const [key, size] of Object.entries(record.entries)) {
+        const bytes = Number(size) || 0;
+        if (bytes > 0 && isDataKey(key)) this.setEntry(key, "idb", bytes);
+      }
+      return;
+    }
     const found = [];
     try {
       const tx = db.transaction([BLOB_STORE], "readonly");
       const index = tx.objectStore(BLOB_STORE).index("ns");
+      const prefix = `${this.namespace}/`;
       await new Promise((resolve) => {
-        const request = index.openCursor(IDBKeyRange.only(this.namespace));
+        const request = typeof index.openKeyCursor === "function"
+          ? index.openKeyCursor(IDBKeyRange.only(this.namespace))
+          : index.openCursor(IDBKeyRange.only(this.namespace));
         request.onerror = () => resolve();
         request.onsuccess = () => {
           const cursor = request.result;
@@ -494,21 +509,25 @@ export class SegmentStore {
             resolve();
             return;
           }
-          const record = cursor.value;
-          if (record && record.key && Number(record.size) > 0) {
-            found.push([String(record.key), Number(record.size)]);
+          const primary = String(cursor.primaryKey || "");
+          if (primary.startsWith(prefix)) {
+            const key = primary.slice(prefix.length);
+            const size = cursor.value && Number(cursor.value.size) > 0 ? Number(cursor.value.size) : 1;
+            if (isDataKey(key)) found.push([key, size]);
           }
           cursor.continue();
         };
       });
     } catch {}
     for (const [key, size] of found) this.setEntry(key, "idb", size);
-    try {
-      const tx = db.transaction([NAMESPACE_STORE], "readonly");
-      const record = await idbRequest(tx.objectStore(NAMESPACE_STORE).get(this.namespace));
-      const lastUsed = record && Number(record.lastUsed) ? Number(record.lastUsed) : 0;
-      if (lastUsed) this.lastUsed = lastUsed;
-    } catch {}
+  }
+
+  idbEntriesSnapshot() {
+    const map = {};
+    for (const [key, entry] of this.entries) {
+      if (entry.backend === "idb" && entry.size > 0) map[key] = entry.size;
+    }
+    return map;
   }
 
   async computeDiskLimit(existing) {
@@ -602,10 +621,11 @@ export class SegmentStore {
       try { await dir.removeEntry(key); } catch {}
       throw error;
     }
-    if (this.closed || this.dir !== dir) {
+    if (this.purging || (this.dir !== null && this.dir !== dir)) {
       try { await dir.removeEntry(key); } catch {}
       return false;
     }
+    if (this.closed) return true;
     this.setEntry(key, "opfs", size);
     this.touch();
     return true;
@@ -629,21 +649,29 @@ export class SegmentStore {
   }
 
   async storeIdb(db, key, bytes, size) {
-    if (this.closed) return false;
+    if (this.purging) return false;
     const previous = this.entries.get(key);
     const previousDisk = previous && previous.backend !== "memory" ? previous.size : 0;
     const totalBytes = Math.max(0, this.diskBytes - previousDisk) + size;
+    const entries = this.idbEntriesSnapshot();
+    entries[key] = size;
+    const payload = bytes instanceof Uint8Array
+      && bytes.byteOffset === 0
+      && bytes.byteLength === bytes.buffer.byteLength
+      ? bytes
+      : new Uint8Array(bytes);
     const record = {
       ns: this.namespace,
       key,
-      bytes: new Uint8Array(bytes),
+      bytes: payload,
       size,
       ts: Date.now(),
     };
     const tx = db.transaction([BLOB_STORE, NAMESPACE_STORE], "readwrite");
     tx.objectStore(BLOB_STORE).put(record, `${this.namespace}/${key}`);
-    tx.objectStore(NAMESPACE_STORE).put({ ns: this.namespace, lastUsed: Date.now(), totalBytes });
+    tx.objectStore(NAMESPACE_STORE).put({ ns: this.namespace, lastUsed: Date.now(), totalBytes, entries });
     await idbTransaction(tx);
+    if (this.closed) return true;
     this.setEntry(key, "idb", size);
     this.touch();
     return true;
@@ -682,12 +710,13 @@ export class SegmentStore {
       try {
         released = await evictOtherNamespaces(this.namespace, Math.max(1, needed));
       } catch {}
-      this.diskLimit = Math.max(
-        this.diskBytes + Math.max(0, needed),
-        Math.floor(this.diskLimit * 0.7),
-      ) + Math.max(0, released);
+      if (released > 0) {
+        this.diskLimit = Math.max(MIN_BUDGET, this.diskBytes + released);
+      } else {
+        this.diskLimit = Math.max(MIN_BUDGET, Math.floor(this.diskBytes * 0.85));
+      }
       this.quotaCooldownUntil = now + QUOTA_COOLDOWN_MS;
-      return true;
+      return released > 0;
     } finally {
       this.recovering = false;
     }
@@ -769,8 +798,14 @@ export class SegmentStore {
     }
     if (this.kind === "idb" && this.db) {
       try {
-        const tx = this.db.transaction([BLOB_STORE], "readwrite");
+        const tx = this.db.transaction([BLOB_STORE, NAMESPACE_STORE], "readwrite");
         tx.objectStore(BLOB_STORE).delete(`${this.namespace}/${key}`);
+        tx.objectStore(NAMESPACE_STORE).put({
+          ns: this.namespace,
+          lastUsed: this.lastUsed,
+          totalBytes: this.diskBytes,
+          entries: this.idbEntriesSnapshot(),
+        });
         await idbTransaction(tx);
       } catch {}
     }
@@ -882,6 +917,7 @@ export class SegmentStore {
         ns: this.namespace,
         lastUsed: this.lastUsed,
         totalBytes: this.diskBytes,
+        entries: this.idbEntriesSnapshot(),
       });
       await idbTransaction(tx);
     } catch {}
@@ -920,6 +956,7 @@ export class SegmentStore {
   async purge() {
     if (this.closed) return;
     this.closed = true;
+    this.purging = true;
     await Promise.allSettled([...this.writes]);
     await Promise.allSettled([...this.keyChains.values()]);
     const { kind, base, db, namespace } = this;

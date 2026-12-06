@@ -213,7 +213,7 @@ pub async fn prepare_with_cache(
 enum Happening {
     Opened(ChannelId),
     Data(ChannelId, Vec<u8>),
-    Closed,
+    Closed(ChannelId),
     Ice(IceConnectionState),
 }
 
@@ -308,7 +308,7 @@ impl WebHost {
                     Event::ChannelData(data) if data.binary => {
                         happenings.push(Happening::Data(data.id, data.data))
                     }
-                    Event::ChannelClose(_) => happenings.push(Happening::Closed),
+                    Event::ChannelClose(id) => happenings.push(Happening::Closed(id)),
                     Event::IceConnectionStateChange(state) => {
                         happenings.push(Happening::Ice(state))
                     }
@@ -405,12 +405,16 @@ impl WebHost {
                             }
                         }
                     }
-                    Happening::Closed => return Ok(()),
+                    Happening::Closed(closed) => {
+                        if channel == Some(closed) {
+                            return Ok(());
+                        }
+                    }
                     Happening::Ice(state) => {
                         let was_interrupted = ice.interrupted();
                         ice.observe(state, Instant::now());
                         if was_interrupted && !ice.interrupted() {
-                            window = SendWindow::new(Instant::now());
+                            window.reset_after_blip(Instant::now());
                         }
                     }
                 }
@@ -711,6 +715,12 @@ impl SendWindow {
     fn resumed(&mut self) {
         self.blocked_since = None;
         self.last_acked = self.acked();
+    }
+
+    fn reset_after_blip(&mut self, now: Instant) {
+        self.blocked_since = None;
+        self.last_acked = self.acked();
+        self.at = now;
     }
 }
 
@@ -1116,5 +1126,19 @@ mod tests {
             strict.contains(&IpAddr::V4(Ipv4Addr::LOCALHOST)),
             local.len() == 1
         );
+    }
+
+    #[test]
+    fn resetting_the_send_window_after_an_ice_blip_preserves_byte_counters() {
+        let start = Instant::now();
+        let mut window = SendWindow::new(start);
+        window.wrote(2_000_000);
+        window.sample(500_000, start + Duration::from_millis(500));
+        assert_eq!(window.acked(), 1_500_000);
+        assert!(!window.stalled(start + Duration::from_secs(1)));
+        window.reset_after_blip(start + Duration::from_secs(3));
+        window.sample(400_000, start + Duration::from_secs(4));
+        assert_eq!(window.acked(), 1_600_000);
+        assert!(!window.stalled(start + Duration::from_secs(4)));
     }
 }

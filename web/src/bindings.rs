@@ -396,6 +396,9 @@ impl WebStreamClient {
     pub fn is_disk_cached(&self, index: u32) -> bool {
         self.0.is_disk_cached(index)
     }
+    pub fn unmark_disk_cached(&mut self, index: u32) {
+        self.0.unmark_disk_cached(index);
+    }
     pub fn hydrate_chunk(&mut self, index: u32, bytes: &[u8]) -> bool {
         self.0.hydrate_chunk(index, bytes.to_vec())
     }

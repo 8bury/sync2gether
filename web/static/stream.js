@@ -180,16 +180,23 @@ async function serviceWorker() {
   }
 }
 
-function gathered(pc) {
-  if (pc.iceGatheringState === "complete") return Promise.resolve();
+function gathered(pc, onAbort) {
+  if (pc.iceGatheringState === "complete" || pc.signalingState === "closed") return Promise.resolve();
   return new Promise((resolve) => {
-    const timer = setTimeout(resolve, GATHER_MS);
-    pc.addEventListener("icegatheringstatechange", () => {
-      if (pc.iceGatheringState === "complete") {
-        clearTimeout(timer);
-        resolve();
-      }
-    });
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      try { pc.removeEventListener("icegatheringstatechange", onState); } catch {}
+      resolve();
+    };
+    const onState = () => {
+      if (pc.iceGatheringState === "complete" || pc.signalingState === "closed") finish();
+    };
+    const timer = setTimeout(finish, GATHER_MS);
+    pc.addEventListener("icegatheringstatechange", onState);
+    if (typeof onAbort === "function") onAbort(finish);
   });
 }
 
@@ -222,6 +229,9 @@ class Stream {
     this.waitingAnswer = false;
     this.awaitingOpen = false;
     this.closed = false;
+    this.purgeStore = false;
+    this.transportGen = 0;
+    this.abortGather = null;
     this.diskReading = new Set();
     this.diskMissing = new Set();
     this.hashesStored = false;
@@ -245,40 +255,57 @@ class Stream {
   async negotiate(id) {
     this.offer = id;
     this.closeTransport();
+    const gen = this.transportGen;
     this.waitingAnswer = false;
-    const sdp = await this.connectTransport();
-    if (sdp === null || this.closed || this.phase === "failed") return false;
+    const sdp = await this.connectTransport(gen);
+    if (sdp === null || this.closed || this.phase === "failed" || gen !== this.transportGen) return false;
     if (!this.guest.stream_offer(this.offer, sdp, this.now())) return false;
     this.waitingAnswer = true;
     if (!this.started) this.phase = "negotiating";
     this.clearAnswerTimer();
     this.answerTimer = setTimeout(() => {
       this.answerTimer = null;
-      if (this.waitingAnswer) this.scheduleReconnect("answer timeout");
+      if (this.waitingAnswer && gen === this.transportGen) this.scheduleReconnect("answer timeout");
     }, ANSWER_MS);
     this.ask();
     return true;
   }
 
-  async connectTransport() {
+  async connectTransport(gen) {
     const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
     const dc = pc.createDataChannel(LABEL, { ordered: true });
     dc.binaryType = "arraybuffer";
     this.pc = pc;
     this.dc = dc;
-    dc.onopen = () => this.onOpen();
-    dc.onmessage = (event) => this.onMessage(event);
-    dc.onclose = () => this.scheduleReconnect("data channel closed");
-    dc.onerror = () => this.scheduleReconnect("data channel error");
+    dc.onopen = () => {
+      if (this.dc === dc && gen === this.transportGen) this.onOpen();
+    };
+    dc.onmessage = (event) => {
+      if (this.dc === dc && gen === this.transportGen) this.onMessage(event);
+    };
+    dc.onclose = () => {
+      if (this.dc === dc && gen === this.transportGen) this.scheduleReconnect("data channel closed");
+    };
+    dc.onerror = () => {
+      if (this.dc === dc && gen === this.transportGen) this.scheduleReconnect("data channel error");
+    };
     pc.oniceconnectionstatechange = () => this.onIceState(pc);
     pc.onconnectionstatechange = () => this.onConnectionState(pc);
     await pc.setLocalDescription(await pc.createOffer());
-    await gathered(pc);
-    if (this.closed || this.pc !== pc) return null;
+    if (this.closed || this.pc !== pc || gen !== this.transportGen) return null;
+    await gathered(pc, (abort) => { this.abortGather = abort; });
+    this.abortGather = null;
+    if (this.closed || this.pc !== pc || gen !== this.transportGen) return null;
     return pc.localDescription ? pc.localDescription.sdp : null;
   }
 
   closeTransport() {
+    this.transportGen += 1;
+    const abort = this.abortGather;
+    this.abortGather = null;
+    if (abort) {
+      try { abort(); } catch {}
+    }
     this.clearAnswerTimer();
     this.clearConnectTimer();
     this.clearDisconnectTimer();
@@ -315,6 +342,8 @@ class Stream {
     if (this.mse) {
       this.mse.onOpen();
     } else {
+      this.begin();
+      this.serve();
       this.flush();
     }
     this.ask();
@@ -350,10 +379,14 @@ class Stream {
 
   armDisconnect() {
     if (this.disconnectTimer !== null) return;
+    const pc = this.pc;
+    const gen = this.transportGen;
     this.disconnectTimer = setTimeout(() => {
       this.disconnectTimer = null;
-      if (this.closed || this.phase === "failed") return;
-      if (this.dc && this.dc.readyState === "open") return;
+      if (this.closed || this.phase === "failed" || this.pc !== pc || gen !== this.transportGen) return;
+      const iceHealthy = pc.iceConnectionState === "connected" || pc.iceConnectionState === "completed";
+      const connHealthy = !pc.connectionState || pc.connectionState === "connected";
+      if (iceHealthy && connHealthy) return;
       this.scheduleReconnect("transport disconnected");
     }, DISCONNECT_MS);
   }
@@ -387,11 +420,14 @@ class Stream {
 
   async attempt() {
     if (this.closed || this.phase === "failed") return;
+    const id = streamId();
     try {
-      const sent = await this.negotiate(streamId());
-      if (!sent && !this.closed && this.phase !== "failed") this.scheduleReconnect("offer refused");
+      const sent = await this.negotiate(id);
+      if (!sent && !this.closed && this.phase !== "failed" && this.offer === id) {
+        this.scheduleReconnect("offer refused");
+      }
     } catch (error) {
-      if (!this.closed && this.phase !== "failed") {
+      if (!this.closed && this.phase !== "failed" && this.offer === id) {
         this.scheduleReconnect(String(error && error.message || error));
       }
     }
@@ -400,10 +436,9 @@ class Stream {
   onNetworkResume() {
     if (this.closed || this.phase === "failed") return;
     if (this.phase !== "reconnecting") return;
-    if (this.reconnectTimer !== null) {
-      clearTimeout(this.reconnectTimer);
-      this.reconnectTimer = null;
-    }
+    if (this.reconnectTimer === null) return;
+    clearTimeout(this.reconnectTimer);
+    this.reconnectTimer = null;
     this.attempt();
   }
 
@@ -440,6 +475,9 @@ class Stream {
 
   async accept(answer) {
     if (!this.waitingAnswer || this.closed || this.phase === "failed") return;
+    const gen = this.transportGen;
+    const pc = this.pc;
+    if (!pc) return;
     this.clearAnswerTimer();
     this.waitingAnswer = false;
     const previous = this.answer;
@@ -453,29 +491,36 @@ class Stream {
     try {
       await this.prepare(answer, reuse);
     } catch (error) {
-      this.fail(String(error && error.message || error), true);
+      if (!this.closed && gen === this.transportGen) {
+        this.fail(String(error && error.message || error), true);
+      }
       return;
     }
-    if (this.closed || this.phase === "failed" || !this.pc) return;
+    if (this.closed || this.phase === "failed" || this.pc !== pc || gen !== this.transportGen) return;
     this.phase = this.started ? "reconnecting" : "connecting";
     this.awaitingOpen = true;
     this.ask();
     try {
-      await this.pc.setRemoteDescription({ type: "answer", sdp: answer.sdp });
+      await pc.setRemoteDescription({ type: "answer", sdp: answer.sdp });
     } catch {
-      this.fail("A resposta de streaming do anfitrião não pôde ser usada.", true);
+      if (!this.closed && gen === this.transportGen) {
+        this.fail("A resposta de streaming do anfitrião não pôde ser usada.", true);
+      }
       return;
     }
-    if (this.closed || !this.awaitingOpen) return;
+    if (this.closed || !this.awaitingOpen || this.pc !== pc || gen !== this.transportGen) return;
     this.clearConnectTimer();
     this.connectTimer = setTimeout(() => {
       this.connectTimer = null;
-      if (this.awaitingOpen) this.scheduleReconnect("connect timeout");
+      if (this.awaitingOpen && this.pc === pc && gen === this.transportGen) {
+        this.scheduleReconnect("connect timeout");
+      }
     }, CONNECT_MS);
   }
 
   async prepare(answer, reuse) {
     if (reuse) return;
+    if (this.started) this.player.unload(this.guest.generation());
     this.releaseSession();
     this.id = streamId();
     for (const { port } of this.pending) postMissing(port);
@@ -521,6 +566,10 @@ class Stream {
     );
     this.client = client;
     await this.hydrate(store, client);
+    if (!this.closed && this.client === client && client.ready()) {
+      this.begin();
+      this.serve();
+    }
   }
 
   async openStore(answer) {
@@ -653,6 +702,7 @@ class Stream {
       try {
         dc.send(request);
       } catch {
+        this.scheduleReconnect("data channel send failed");
         return false;
       }
     }
@@ -749,14 +799,20 @@ class Stream {
     }
     quiet(reading.then((bytes) => {
       if (this.closed || this.client !== client) return;
-      if (!bytes || !bytes.byteLength) {
-        this.diskMissing.add(index);
-        return;
+      let ok = false;
+      if (bytes && bytes.byteLength) {
+        try {
+          ok = Boolean(client.hydrate_chunk(index, bytes));
+        } catch {
+          ok = false;
+        }
       }
-      try {
-        if (!client.hydrate_chunk(index, bytes)) this.diskMissing.add(index);
-      } catch {
+      if (!ok) {
         this.diskMissing.add(index);
+        if (typeof store.deleteChunk === "function") quiet(store.deleteChunk(index));
+        if (typeof client.unmark_disk_cached === "function") {
+          try { client.unmark_disk_cached(index); } catch {}
+        }
       }
     }).finally(() => {
       this.diskReading.delete(index);
@@ -868,6 +924,7 @@ class Stream {
 
   releaseSession() {
     const mse = this.mse;
+    const client = this.client;
     const store = this.store;
     this.mse = null;
     this.client = null;
@@ -883,6 +940,9 @@ class Stream {
     this.stalls = 0;
     if (mse) {
       try { mse.close(); } catch {}
+    }
+    if (client && typeof client.free === "function") {
+      try { client.free(); } catch {}
     }
     if (store) {
       if (this.purgeStore && typeof store.purge === "function") {

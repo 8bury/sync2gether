@@ -143,6 +143,7 @@ export class MseController {
     this.appended = new Set();
     this.queuedAppend = new Set();
     this.epoch = 0;
+    this.transportEpoch = 0;
     this.receivedBytes = 0;
     this.rate = 0;
     this.started = false;
@@ -173,6 +174,7 @@ export class MseController {
 
   async onOpen() {
     if (this.closed) return;
+    const epoch = ++this.transportEpoch;
     this.assembly = null;
     this.awaiting.clear();
     this.awaitingSentAt.clear();
@@ -181,8 +183,10 @@ export class MseController {
     this.failures.clear();
     this.timeoutBurst = 0;
     this.stallReported = false;
-    await this.hydrateFromStore();
-    if (this.closed) return;
+    if (!this.segments || !this.initCache.has(this.activeTrack)) {
+      await this.hydrateFromStore();
+      if (this.closed || epoch !== this.transportEpoch) return;
+    }
     if (!this.segments) this.requestControl(OP_MSE_INDEX, 0, encodeMseIndex());
     if (!this.initCache.has(this.activeTrack)) {
       this.requestControl(OP_MSE_INIT, this.activeTrack, encodeMseInit(this.activeTrack));
@@ -194,6 +198,7 @@ export class MseController {
 
   onTransportLost() {
     if (this.closed) return;
+    this.transportEpoch++;
     this.assembly = null;
     this.awaiting.clear();
     this.awaitingSentAt.clear();
@@ -280,9 +285,9 @@ export class MseController {
   requestControl(kind, index, bytes) {
     const key = controlKey(kind, index);
     if (this.awaiting.has(key)) return;
+    if (!this.send(bytes)) return;
     this.awaiting.set(key, bytes);
     this.awaitingSentAt.set(key, clock());
-    this.send(bytes);
   }
 
   expects(kind, index) {
@@ -454,7 +459,7 @@ export class MseController {
 
   maybeStart() {
     if (this.started || !this.plan || !this.initCache.has(this.activeTrack)) return;
-    if (!this.plan.is_stored(this.plan.playhead())) return;
+    if (!this.restore && !this.plan.is_stored(this.plan.playhead())) return;
     const Ctor = mediaSourceCtor();
     if (!Ctor) {
       this.fail("Este navegador não suporta o formato de vídeo deste arquivo. Use o app.", true);
@@ -509,6 +514,7 @@ export class MseController {
       sb.mode = "segments";
       this.sourceBuffer = sb;
       sb.addEventListener("updateend", () => {
+        if (this.closed || this.sourceBuffer !== sb) return;
         if (this.appendingSeg !== null) {
           this.queuedAppend.delete(this.appendingSeg);
           this.appendingSeg = null;
@@ -517,10 +523,12 @@ export class MseController {
         this.pump();
       });
       sb.addEventListener("error", () => {
-        if (!this.closed) this.fail("O navegador não conseguiu decodificar o fluxo deste arquivo.", true);
+        if (!this.closed && this.sourceBuffer === sb) {
+          this.fail("O navegador não conseguiu decodificar o fluxo deste arquivo.", true);
+        }
       });
-      this.restorePlayback();
       this.pump();
+      this.scheduleRestore();
     } catch {
       this.fail("Este navegador não suporta o formato de vídeo deste arquivo. Use o app.", true);
     }
@@ -537,6 +545,19 @@ export class MseController {
     if (!this.segments || this.segments.length === 0) return 0;
     const last = this.segments[this.segments.length - 1];
     return (last.startMs + Math.max(0, last.durationMs)) / 1000;
+  }
+
+  scheduleRestore() {
+    if (!this.restore) return;
+    if (this.video.readyState >= 1) {
+      this.restorePlayback();
+      return;
+    }
+    const onMeta = () => {
+      this.video.removeEventListener("loadedmetadata", onMeta);
+      if (!this.closed) this.restorePlayback();
+    };
+    this.video.addEventListener("loadedmetadata", onMeta);
   }
 
   restorePlayback() {
@@ -557,8 +578,9 @@ export class MseController {
   reopenMediaSource() {
     if (this.closed) return false;
     if (!mediaSourceCtor()) return false;
+    const position = Number(this.video.currentTime) || 0;
     this.restore = {
-      position: Number(this.video.currentTime) || 0,
+      position,
       wasPlaying: !this.video.paused,
     };
     this.detachMediaSource();
@@ -571,6 +593,7 @@ export class MseController {
     this.appended.clear();
     this.queuedAppend.clear();
     this.appendQueue = [];
+    try { this.plan?.set_playhead(position); } catch {}
     this.maybeStart();
     return true;
   }
@@ -708,6 +731,12 @@ export class MseController {
     if (cur - 0.5 > start) {
       if (this.removeRange(start, cur - 0.5)) return true;
     }
+    if (last > cur + 4) {
+      if (this.removeRange(cur + 4, last + 1)) {
+        this.forgetAppended(cur + 4, last + 1);
+        return true;
+      }
+    }
     return false;
   }
 
@@ -831,8 +860,15 @@ export class MseController {
     this.assembly = null;
     this.plan?.cancel();
     this.inFlightSince.clear();
-    const awaiting = [...this.awaiting.values()];
-    for (const bytes of awaiting) this.send(bytes);
+    const now = clock();
+    for (const [key, bytes] of [...this.awaiting]) {
+      if (this.send(bytes)) {
+        this.awaitingSentAt.set(key, now);
+      } else {
+        this.awaiting.delete(key);
+        this.awaitingSentAt.delete(key);
+      }
+    }
   }
 
   selectAudioTrack(trackIndex) {
@@ -931,9 +967,9 @@ export class MseController {
   }
 
   pump() {
-    if (this.closed || !this.plan) return;
-    this.watchdog();
     if (this.closed) return;
+    this.watchdog();
+    if (this.closed || !this.plan) return;
     this.plan.set_playhead(this.video.currentTime || 0);
     this.schedule();
     this.feed();

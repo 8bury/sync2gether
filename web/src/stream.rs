@@ -126,6 +126,12 @@ impl StreamClient {
         self.disk_cached.contains(&index)
     }
 
+    pub fn unmark_disk_cached(&mut self, index: u32) {
+        if self.disk_cached.remove(&index) && !self.cache.contains_key(&index) {
+            self.need(index);
+        }
+    }
+
     pub fn get_chunk(&self, index: u32) -> Option<&[u8]> {
         self.cache.get(&index).map(Vec::as_slice)
     }
@@ -788,5 +794,25 @@ mod tests {
         assert!(progress.complete, "{progress:?}");
         assert_eq!(progress.cached_bytes, data.len() as u64);
         assert_eq!(progress.cached_ranges, vec![(0, 1000)]);
+    }
+
+    #[test]
+    fn unmarking_a_missing_disk_chunk_requests_it_from_the_network() {
+        let data = vec![5u8; CHUNK as usize * 4];
+        let (hashes, digest) = host(&data);
+        let mut client = StreamClient::new(data.len() as u64, CHUNK, &digest, 16 * CHUNK as u64);
+        assert!(client.set_hash_table(&hashes.concat()));
+        client.mark_disk_cached(&[0, 1, 2, 3]);
+        client.take_requests();
+        assert_eq!(client.read(0, 10), None);
+        assert!(client.take_requests().is_empty());
+        client.unmark_disk_cached(0);
+        assert!(!client.is_disk_cached(0));
+        let requests: Vec<Request> = client
+            .take_requests()
+            .iter()
+            .map(|request| Request::decode(request).unwrap())
+            .collect();
+        assert!(requests.contains(&Request::Chunk(0)), "{requests:?}");
     }
 }

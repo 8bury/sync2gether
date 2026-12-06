@@ -5,9 +5,12 @@ use std::{
     collections::{HashMap, HashSet, VecDeque},
     fs::File,
     io,
-    net::{IpAddr, SocketAddr},
-    path::PathBuf,
-    sync::Arc,
+    net::{IpAddr, Ipv4Addr, SocketAddr},
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 use str0m::{
@@ -20,7 +23,11 @@ use sync2gether_core::{
     datachannel::{self, Item, Request},
     protocol::{SubtitleTrackInfo, WebStreamMse},
 };
-use tokio::{net::UdpSocket, sync::mpsc, task::JoinHandle};
+use tokio::{
+    net::UdpSocket,
+    sync::mpsc,
+    task::{JoinHandle, JoinSet},
+};
 
 const OPEN_TIMEOUT: Duration = Duration::from_secs(20);
 const MIN_WINDOW: usize = 256 * 1024;
@@ -29,8 +36,20 @@ const WINDOW_SECONDS: f64 = 0.75;
 const WINDOW_SAMPLE: Duration = Duration::from_millis(100);
 const RATE_DECAY: f64 = 0.97;
 const TELEMETRY: Duration = Duration::from_millis(500);
-const MAX_QUEUE: usize = 64;
-const ICE_GRACE: Duration = Duration::from_secs(10);
+const MAX_QUEUE: usize = 128;
+const ICE_GRACE: Duration = Duration::from_secs(15);
+const STALL_TIMEOUT: Duration = Duration::from_secs(20);
+const IDLE_WAIT: Duration = Duration::from_millis(1);
+const REMUX_UNAVAILABLE: &str = "Remux indisponível";
+const READ_CANCELLED: &str = "Leitura cancelada";
+const FILE_CHANGED: &str = "O arquivo mudou depois de aberto.";
+const STALLED: &str = "A conexão direta com o navegador parou de responder.";
+
+#[derive(Clone)]
+pub struct CachedWebMedia {
+    pub remux: Option<Arc<remux::RemuxSession>>,
+    pub subtitles: Arc<remux::EmbeddedSubtitles>,
+}
 
 pub struct WebHost {
     rtc: Rtc,
@@ -42,35 +61,44 @@ pub struct WebHost {
     subtitles: Arc<remux::EmbeddedSubtitles>,
 }
 
+fn usable_address(ip: &IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            !v4.is_loopback() && !v4.is_unspecified() && !v4.is_multicast() && !v4.is_link_local()
+        }
+        IpAddr::V6(v6) => {
+            !v6.is_loopback()
+                && !v6.is_unspecified()
+                && !v6.is_multicast()
+                && (v6.segments()[0] & 0xffc0) != 0xfe80
+        }
+    }
+}
+
 fn local_addresses(allow_loopback: bool) -> Vec<IpAddr> {
     let mut out: Vec<IpAddr> = if_addrs::get_if_addrs()
         .map(|interfaces| {
             interfaces
                 .into_iter()
                 .map(|iface| iface.ip())
-                .filter(|ip| ip.is_ipv4() && !ip.is_loopback() && !ip.is_unspecified())
+                .filter(usable_address)
                 .collect()
         })
         .unwrap_or_default();
     out.sort();
     out.dedup();
-    out.truncate(nat::MAX_CANDIDATES);
-    if allow_loopback || out.is_empty() {
-        out.push(IpAddr::from([127, 0, 0, 1]));
+    let loopback = IpAddr::V4(Ipv4Addr::LOCALHOST);
+    if !allow_loopback && !out.is_empty() {
+        out.truncate(nat::MAX_CANDIDATES);
+        return out;
     }
+    out.retain(|ip| *ip != loopback);
+    out.truncate(nat::MAX_CANDIDATES.saturating_sub(1));
+    out.push(loopback);
     out
 }
 
-pub async fn prepare(
-    offer: &str,
-    path: PathBuf,
-    index: Arc<ChunkIndex>,
-    duration: f64,
-    stun: bool,
-    allow_loopback: bool,
-) -> Result<(String, WebHost), String> {
-    let offer = SdpOffer::from_sdp_string(offer)
-        .map_err(|_| "O navegador enviou uma oferta de streaming inválida.".to_owned())?;
+fn bind_sockets(allow_loopback: bool) -> Vec<(std::net::UdpSocket, SocketAddr)> {
     let mut bound = Vec::new();
     for ip in local_addresses(allow_loopback) {
         let Ok(socket) = std::net::UdpSocket::bind(SocketAddr::new(ip, 0)) else {
@@ -82,23 +110,68 @@ pub async fn prepare(
         let Ok(local) = socket.local_addr() else {
             continue;
         };
-        let reflexive = if stun && !ip.is_loopback() {
-            nat::stun_discover(&socket, nat::DEFAULT_STUN_SERVERS).await
-        } else {
-            None
-        };
-        bound.push((socket, local, reflexive));
+        bound.push((socket, local));
     }
+    bound
+}
+
+pub async fn prepare(
+    offer: &str,
+    path: PathBuf,
+    index: Arc<ChunkIndex>,
+    duration: f64,
+    stun: bool,
+    allow_loopback: bool,
+) -> Result<(String, WebHost), String> {
+    prepare_with_cache(offer, path, index, duration, stun, allow_loopback, None).await
+}
+
+pub async fn prepare_with_cache(
+    offer: &str,
+    path: PathBuf,
+    index: Arc<ChunkIndex>,
+    duration: f64,
+    stun: bool,
+    allow_loopback: bool,
+    cached: Option<CachedWebMedia>,
+) -> Result<(String, WebHost), String> {
+    let offer = SdpOffer::from_sdp_string(offer)
+        .map_err(|_| "O navegador enviou uma oferta de streaming inválida.".to_owned())?;
+    let bound = bind_sockets(allow_loopback);
     if bound.is_empty() {
         return Err(crate::i18n::text().stream_errors.no_udp_port.into());
     }
-    let probe_path = path.clone();
-    let (remux, subtitles) =
+    let mut discovery = JoinSet::new();
+    for (socket, local) in bound {
+        let asking = stun && !local.ip().is_loopback();
+        discovery.spawn(async move {
+            let reflexive = if asking {
+                nat::stun_discover(&socket, nat::DEFAULT_STUN_SERVERS).await
+            } else {
+                None
+            };
+            (socket, local, reflexive)
+        });
+    }
+    let probing = cached.is_none().then(|| {
+        let probe_path = path.clone();
         tokio::task::spawn_blocking(move || remux::RemuxSession::open_for_web(&probe_path))
-            .await
-            .unwrap_or_else(|_| (None, remux::EmbeddedSubtitles::empty()));
-    let remux = remux.map(Arc::new);
-    let subtitles = Arc::new(subtitles);
+    });
+    let media = match cached {
+        Some(media) => media,
+        None => {
+            let (remux, subtitles) = match probing {
+                Some(task) => task
+                    .await
+                    .unwrap_or_else(|_| (None, remux::EmbeddedSubtitles::empty())),
+                None => (None, remux::EmbeddedSubtitles::empty()),
+            };
+            CachedWebMedia {
+                remux: remux.map(Arc::new),
+                subtitles: Arc::new(subtitles),
+            }
+        }
+    };
     let mut host = WebHost {
         rtc: Rtc::builder()
             .set_sctp_max_buffered_amount(MAX_WINDOW)
@@ -107,17 +180,21 @@ pub async fn prepare(
         path,
         index,
         duration,
-        remux,
-        subtitles,
+        remux: media.remux.clone(),
+        subtitles: media.subtitles.clone(),
     };
-    for (socket, local, reflexive) in bound {
+    while let Some(joined) = discovery.join_next().await {
+        let Ok((socket, local, reflexive)) = joined else {
+            continue;
+        };
         let socket = UdpSocket::from_std(socket).map_err(|e| e.to_string())?;
         host.sockets.insert(local, Arc::new(socket));
         if let Ok(candidate) = Candidate::host(local, "udp") {
             host.rtc.add_local_candidate(candidate);
             host.drain(&mut Vec::new())?;
         }
-        if let Some(mapped) = reflexive.filter(|mapped| *mapped != local && mapped.is_ipv4())
+        if let Some(mapped) =
+            reflexive.filter(|mapped| *mapped != local && mapped.is_ipv4() == local.is_ipv4())
             && let Ok(candidate) = Candidate::server_reflexive(mapped, local, "udp")
         {
             host.rtc.add_local_candidate(candidate);
@@ -135,7 +212,7 @@ pub async fn prepare(
 
 enum Happening {
     Opened(ChannelId),
-    Data(Vec<u8>),
+    Data(ChannelId, Vec<u8>),
     Closed,
     Ice(IceConnectionState),
 }
@@ -158,11 +235,15 @@ impl IceWatch {
             IceConnectionState::Disconnected => {
                 self.interrupted.get_or_insert(now);
             }
-            IceConnectionState::Checking
-            | IceConnectionState::Connected
-            | IceConnectionState::Completed => self.interrupted = None,
+            IceConnectionState::Connected | IceConnectionState::Completed => {
+                self.interrupted = None;
+            }
             _ => {}
         }
+    }
+
+    fn interrupted(&self) -> bool {
+        self.interrupted.is_some()
     }
 
     fn remaining(&self, now: Instant) -> Option<Duration> {
@@ -179,12 +260,21 @@ struct Outgoing {
     pieces: VecDeque<Vec<u8>>,
 }
 
+struct Reading {
+    item: Item,
+    cancel: Arc<AtomicBool>,
+    task: JoinHandle<io::Result<Vec<u8>>>,
+}
+
 impl WebHost {
     pub fn chunk_size(&self) -> u32 {
         self.index.chunk_size
     }
     pub fn digest(&self) -> &str {
         &self.index.digest
+    }
+    pub fn media_path(&self) -> &Path {
+        &self.path
     }
     pub fn mse_info(&self) -> Option<WebStreamMse> {
         self.remux.as_ref().map(|r| r.probe().web_stream_mse())
@@ -194,6 +284,12 @@ impl WebHost {
     }
     pub fn embedded_subtitles(&self) -> Arc<remux::EmbeddedSubtitles> {
         self.subtitles.clone()
+    }
+    pub fn cached_media(&self) -> CachedWebMedia {
+        CachedWebMedia {
+            remux: self.remux.clone(),
+            subtitles: self.subtitles.clone(),
+        }
     }
 
     fn drain(&mut self, happenings: &mut Vec<Happening>) -> Result<Instant, String> {
@@ -210,7 +306,7 @@ impl WebHost {
                         happenings.push(Happening::Opened(id))
                     }
                     Event::ChannelData(data) if data.binary => {
-                        happenings.push(Happening::Data(data.data))
+                        happenings.push(Happening::Data(data.id, data.data))
                     }
                     Event::ChannelClose(_) => happenings.push(Happening::Closed),
                     Event::IceConnectionStateChange(state) => {
@@ -240,6 +336,13 @@ impl WebHost {
             File::open(&self.path)
                 .map_err(|_| crate::i18n::text().stream_errors.open_file.to_owned())?,
         );
+        let length = file
+            .metadata()
+            .map_err(|_| crate::i18n::text().stream_errors.open_file.to_owned())?
+            .len();
+        if length != self.index.file_size {
+            return Err(FILE_CHANGED.into());
+        }
         let (packets_tx, mut packets) = mpsc::channel::<(SocketAddr, SocketAddr, Vec<u8>)>(256);
         let mut readers = Vec::new();
         for (local, socket) in &self.sockets {
@@ -259,19 +362,17 @@ impl WebHost {
         }
         let _readers = AbortOnDrop(readers);
         let mut telemetry = Telemetry::new(&self.index, self.duration);
-        let _ = events
-            .send(StreamEvent::Telemetry {
-                id,
-                telemetry: telemetry.snapshot(StreamPhase::Connecting),
-            })
-            .await;
+        let _ = events.try_send(StreamEvent::Telemetry {
+            id,
+            telemetry: telemetry.snapshot(StreamPhase::Connecting),
+        });
         let started = Instant::now();
         let mut channel: Option<ChannelId> = None;
         let mut queue: VecDeque<Item> = VecDeque::new();
         let mut window = SendWindow::new(Instant::now());
         let mut current: Option<Outgoing> = None;
         let mut prepared: Option<Outgoing> = None;
-        let mut reading: Option<JoinHandle<(Item, io::Result<Vec<u8>>)>> = None;
+        let mut reading: Option<Reading> = None;
         let mut happenings = Vec::new();
         let mut ice = IceWatch::default();
         let mut report = tokio::time::interval(TELEMETRY);
@@ -281,24 +382,36 @@ impl WebHost {
             for happening in happenings.drain(..) {
                 match happening {
                     Happening::Opened(opened) => channel = Some(opened),
-                    Happening::Data(bytes) => match incoming(&mut queue, &bytes) {
-                        Incoming::Cancel => {
-                            queue.clear();
-                            current = None;
-                            prepared = None;
-                            if let Some(task) = reading.take() {
-                                task.abort();
+                    Happening::Data(from, bytes) => {
+                        if channel != Some(from) {
+                            continue;
+                        }
+                        match incoming(&mut queue, reading.as_ref().map(|job| job.item), &bytes) {
+                            Incoming::Cancel => {
+                                queue.clear();
+                                current = None;
+                                prepared = None;
+                                if let Some(job) = reading.take() {
+                                    job.cancel.store(true, Ordering::Relaxed);
+                                    job.task.abort();
+                                }
+                            }
+                            Incoming::Accepted => {}
+                            Incoming::Invalid => {
+                                return Err(
+                                    "O navegador enviou um pedido de streaming inválido.".into()
+                                );
                             }
                         }
-                        Incoming::Accepted => {}
-                        Incoming::Invalid => {
-                            return Err(
-                                "O navegador enviou um pedido de streaming inválido.".into()
-                            );
-                        }
-                    },
+                    }
                     Happening::Closed => return Ok(()),
-                    Happening::Ice(state) => ice.observe(state, Instant::now()),
+                    Happening::Ice(state) => {
+                        let was_interrupted = ice.interrupted();
+                        ice.observe(state, Instant::now());
+                        if was_interrupted && !ice.interrupted() {
+                            window = SendWindow::new(Instant::now());
+                        }
+                    }
                 }
             }
             if channel.is_none() && started.elapsed() > OPEN_TIMEOUT {
@@ -358,6 +471,16 @@ impl WebHost {
             if let Some(left) = ice.remaining(now) {
                 wait = wait.min(left);
             }
+            let backpressured = channel.is_some_and(|open| {
+                current.is_some()
+                    && self
+                        .rtc
+                        .channel(open)
+                        .is_some_and(|mut handle| handle.buffered_amount() >= window.limit())
+            });
+            if backpressured && wait.is_zero() {
+                wait = IDLE_WAIT;
+            }
             tokio::select! {
                 packet = packets.recv() => {
                     let Some((local, source, bytes)) = packet else {
@@ -376,28 +499,29 @@ impl WebHost {
                         .map_err(|_| "A conexão de streaming com o navegador falhou.".to_owned())?;
                     deadline = self.drain(&mut happenings)?;
                 }
-                done = async { reading.as_mut().unwrap().await }, if reading.is_some() => {
-                    reading = None;
-                    let pieces = match done {
-                        Ok((item, Ok(data))) => {
-                            match item {
-                                Item::Chunk(index) => telemetry.sent_chunk(index),
-                                Item::MseSegment { segment, .. } => {
-                                    telemetry.sent_segment(segment, data.len() as u64);
+                done = async { (&mut reading.as_mut().unwrap().task).await }, if reading.is_some() => {
+                    if let Some(job) = reading.take() {
+                        let pieces = match done {
+                            Ok(Ok(data)) => {
+                                match job.item {
+                                    Item::Chunk(index) => telemetry.sent_chunk(index),
+                                    Item::MseSegment { segment, .. } => {
+                                        telemetry.sent_segment(segment, data.len() as u64);
+                                    }
+                                    _ => telemetry.sent_bytes(data.len() as u64),
                                 }
-                                _ => telemetry.sent_bytes(data.len() as u64),
+                                datachannel::fragments(job.item, &data).collect()
                             }
-                            datachannel::fragments(item, &data).collect()
-                        }
-                        Ok((item, Err(_))) => VecDeque::from([datachannel::failure(item)]),
-                        Err(_) => VecDeque::new(),
-                    };
-                    queue_outgoing(&mut current, &mut prepared, Outgoing { pieces });
+                            Ok(Err(_)) | Err(_) => VecDeque::from([datachannel::failure(job.item)]),
+                        };
+                        queue_outgoing(&mut current, &mut prepared, Outgoing { pieces });
+                    }
                 }
                 _ = report.tick() => {
                     let phase = if channel.is_some() { StreamPhase::Streaming } else { StreamPhase::Connecting };
-                    if events.send(StreamEvent::Telemetry { id, telemetry: telemetry.snapshot(phase) }).await.is_err() {
-                        return Ok(());
+                    match events.try_send(StreamEvent::Telemetry { id, telemetry: telemetry.snapshot(phase) }) {
+                        Ok(()) | Err(mpsc::error::TrySendError::Full(_)) => {}
+                        Err(mpsc::error::TrySendError::Closed(_)) => return Ok(()),
                     }
                 }
             }
@@ -407,53 +531,74 @@ impl WebHost {
         }
     }
 
-    fn read_chunk(&self, file: &Arc<File>, index: u32) -> JoinHandle<(Item, io::Result<Vec<u8>>)> {
+    fn read_chunk(&self, file: &Arc<File>, index: u32) -> Reading {
         let file = file.clone();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let token = cancel.clone();
         let chunks = &self.index;
         let valid = (index as usize) < chunks.hashes.len();
         let chunk_size = u64::from(chunks.chunk_size);
         let offset = u64::from(index) * chunk_size;
         let len = chunks.file_size.saturating_sub(offset).min(chunk_size) as usize;
-        tokio::task::spawn_blocking(move || {
+        let task = tokio::task::spawn_blocking(move || {
             if !valid {
-                return (
-                    Item::Chunk(index),
-                    Err(io::Error::other(
-                        crate::i18n::text().stream_errors.chunk_out_of_file,
-                    )),
-                );
+                return Err(io::Error::other(
+                    crate::i18n::text().stream_errors.chunk_out_of_file,
+                ));
+            }
+            if token.load(Ordering::Relaxed) {
+                return Err(io::Error::other(READ_CANCELLED));
             }
             let mut buffer = vec![0; len];
-            let result = file_io::read_exact_at(&file, &mut buffer, offset).map(|()| buffer);
-            (Item::Chunk(index), result)
-        })
+            file_io::read_exact_at(&file, &mut buffer, offset).map(|()| buffer)
+        });
+        Reading {
+            item: Item::Chunk(index),
+            cancel,
+            task,
+        }
     }
 
-    fn remux_init(&self, track: u8) -> JoinHandle<(Item, io::Result<Vec<u8>>)> {
+    fn remux_init(&self, track: u8) -> Reading {
         let remux = self.remux.clone();
-        tokio::task::spawn_blocking(move || {
-            let item = Item::MseInit(track);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let token = cancel.clone();
+        let task = tokio::task::spawn_blocking(move || {
             let Some(session) = remux else {
-                return (item, Err(io::Error::other("Remux indisponível")));
+                return Err(io::Error::other(REMUX_UNAVAILABLE));
             };
-            (item, session.init_segment(track).map_err(io::Error::other))
-        })
+            if token.load(Ordering::Relaxed) {
+                return Err(io::Error::other(READ_CANCELLED));
+            }
+            session.init_segment(track).map_err(io::Error::other)
+        });
+        Reading {
+            item: Item::MseInit(track),
+            cancel,
+            task,
+        }
     }
 
-    fn remux_segment(&self, track: u8, segment: u32) -> JoinHandle<(Item, io::Result<Vec<u8>>)> {
+    fn remux_segment(&self, track: u8, segment: u32) -> Reading {
         let remux = self.remux.clone();
-        tokio::task::spawn_blocking(move || {
-            let item = Item::MseSegment { track, segment };
+        let cancel = Arc::new(AtomicBool::new(false));
+        let token = cancel.clone();
+        let task = tokio::task::spawn_blocking(move || {
             let Some(session) = remux else {
-                return (item, Err(io::Error::other("Remux indisponível")));
+                return Err(io::Error::other(REMUX_UNAVAILABLE));
             };
-            (
-                item,
-                session
-                    .media_segment(track, segment)
-                    .map_err(io::Error::other),
-            )
-        })
+            if token.load(Ordering::Relaxed) {
+                return Err(io::Error::other(READ_CANCELLED));
+            }
+            session
+                .media_segment(track, segment)
+                .map_err(io::Error::other)
+        });
+        Reading {
+            item: Item::MseSegment { track, segment },
+            cancel,
+            task,
+        }
     }
 
     fn send_pending(
@@ -475,6 +620,9 @@ impl WebHost {
                 break;
             };
             if handle.buffered_amount() >= window.limit() {
+                if window.stalled(Instant::now()) {
+                    return Err(STALLED.into());
+                }
                 break;
             }
             let accepted = handle
@@ -488,6 +636,9 @@ impl WebHost {
                 window.wrote(piece.len());
             }
         }
+        if current.is_none() {
+            window.resumed();
+        }
         self.drain(happenings)
     }
 }
@@ -495,6 +646,8 @@ impl WebHost {
 struct SendWindow {
     written: u64,
     acked: u64,
+    last_acked: u64,
+    blocked_since: Option<Instant>,
     at: Instant,
     rate: f64,
 }
@@ -504,6 +657,8 @@ impl SendWindow {
         Self {
             written: 0,
             acked: 0,
+            last_acked: 0,
+            blocked_since: None,
             at: now,
             rate: 0.0,
         }
@@ -511,6 +666,10 @@ impl SendWindow {
 
     fn wrote(&mut self, bytes: usize) {
         self.written += bytes as u64;
+    }
+
+    fn acked(&self) -> u64 {
+        self.acked
     }
 
     fn sample(&mut self, buffered: usize, now: Instant) {
@@ -529,6 +688,20 @@ impl SendWindow {
         ((self.rate * WINDOW_SECONDS) as usize)
             .saturating_add(MIN_WINDOW)
             .min(MAX_WINDOW)
+    }
+
+    fn stalled(&mut self, now: Instant) -> bool {
+        if self.acked() != self.last_acked {
+            self.last_acked = self.acked();
+            self.blocked_since = None;
+        }
+        let since = *self.blocked_since.get_or_insert(now);
+        now.duration_since(since) >= STALL_TIMEOUT
+    }
+
+    fn resumed(&mut self) {
+        self.blocked_since = None;
+        self.last_acked = self.acked();
     }
 }
 
@@ -555,17 +728,28 @@ fn requested_item(request: Request) -> Option<Item> {
     }
 }
 
-fn incoming(queue: &mut VecDeque<Item>, bytes: &[u8]) -> Incoming {
+fn control_item(item: Item) -> bool {
+    matches!(item, Item::HashTable | Item::MseIndex | Item::MseInit(_))
+}
+
+fn incoming(queue: &mut VecDeque<Item>, reading: Option<Item>, bytes: &[u8]) -> Incoming {
     let Ok(request) = Request::decode(bytes) else {
         return Incoming::Invalid;
     };
     let Some(item) = requested_item(request) else {
         return Incoming::Cancel;
     };
+    if reading == Some(item) || queue.contains(&item) {
+        return Incoming::Accepted;
+    }
     if queue.len() >= MAX_QUEUE {
         return Incoming::Invalid;
     }
-    queue.push_back(item);
+    if control_item(item) {
+        queue.push_front(item);
+    } else {
+        queue.push_back(item);
+    }
     Incoming::Accepted
 }
 
@@ -585,6 +769,7 @@ struct Telemetry {
     bitrate: Option<u64>,
     unique: HashSet<u32>,
     sent: u64,
+    sent_segment_bytes: u64,
     previous: (u64, Instant),
 }
 impl Telemetry {
@@ -596,6 +781,7 @@ impl Telemetry {
             bitrate: file_bitrate_bps(index.file_size, duration),
             unique: HashSet::new(),
             sent: 0,
+            sent_segment_bytes: 0,
             previous: (0, Instant::now()),
         }
     }
@@ -606,6 +792,7 @@ impl Telemetry {
     fn sent_segment(&mut self, index: u32, bytes: u64) {
         self.unique.insert(index);
         self.sent += bytes;
+        self.sent_segment_bytes += bytes;
     }
     fn sent_bytes(&mut self, bytes: u64) {
         self.sent += bytes;
@@ -616,13 +803,19 @@ impl Telemetry {
         let bps = ((self.sent.saturating_sub(self.previous.0)) as f64 * 8.0 / elapsed) as u64;
         self.previous = (self.sent, now);
         let unique = self.unique.len() as u64;
+        let chunks = unique.saturating_mul(self.chunk_size).min(self.total_bytes);
+        let cached = if self.sent_segment_bytes > 0 {
+            self.sent_segment_bytes
+        } else {
+            chunks
+        };
         StreamTelemetry {
             active: true,
             is_sender: true,
             phase,
             file_bitrate_bps: self.bitrate,
             transfer_bps: bps,
-            cached_bytes: unique.saturating_mul(self.chunk_size).min(self.total_bytes),
+            cached_bytes: cached.min(self.total_bytes),
             total_bytes: self.total_bytes,
             chunks_cached: unique.min(self.chunks_total),
             chunks_total: self.chunks_total,
@@ -721,42 +914,83 @@ mod tests {
         let mut ice = IceWatch::default();
         ice.observe(IceConnectionState::Disconnected, start);
         ice.observe(IceConnectionState::Checking, start + Duration::from_secs(2));
-        assert_eq!(ice.remaining(start + Duration::from_secs(30)), None);
-        assert!(!ice.expired(start + Duration::from_secs(30)));
+        assert_eq!(
+            ice.remaining(start + Duration::from_secs(2)),
+            Some(ICE_GRACE - Duration::from_secs(2)),
+            "verificar de novo não é recuperar a conexão"
+        );
+        assert!(ice.interrupted());
+        assert!(ice.expired(start + ICE_GRACE));
+        assert!(!ice.expired(start + ICE_GRACE - Duration::from_millis(1)));
 
-        ice.observe(
-            IceConnectionState::Disconnected,
-            start + Duration::from_secs(40),
-        );
-        ice.observe(
+        let mut completed = IceWatch::default();
+        completed.observe(IceConnectionState::Disconnected, start);
+        completed.observe(
             IceConnectionState::Completed,
-            start + Duration::from_secs(41),
+            start + Duration::from_secs(1),
         );
-        assert!(!ice.expired(start + Duration::from_secs(400)));
+        assert!(!completed.interrupted());
+        assert_eq!(completed.remaining(start + Duration::from_secs(400)), None);
+        assert!(!completed.expired(start + Duration::from_secs(400)));
+
+        let mut connected = IceWatch::default();
+        connected.observe(IceConnectionState::Disconnected, start);
+        connected.observe(
+            IceConnectionState::Connected,
+            start + Duration::from_secs(1),
+        );
+        assert!(!connected.interrupted());
+        assert!(!connected.expired(start + Duration::from_secs(400)));
+    }
+
+    #[test]
+    fn a_blocked_data_channel_fails_once_nothing_is_acknowledged() {
+        let start = Instant::now();
+        let mut window = SendWindow::new(start);
+        window.wrote(4 * 1024 * 1024);
+        window.sample(4 * 1024 * 1024, start + Duration::from_secs(1));
+        assert!(!window.stalled(start + Duration::from_secs(1)));
+        assert!(
+            !window
+                .stalled(start + Duration::from_secs(1) + STALL_TIMEOUT - Duration::from_secs(1))
+        );
+        assert!(window.stalled(start + Duration::from_secs(1) + STALL_TIMEOUT));
+
+        window.wrote(1024);
+        window.sample(4 * 1024 * 1024 - 1_000_000, start + Duration::from_secs(30));
+        assert!(
+            !window.stalled(start + Duration::from_secs(30)),
+            "um ack novo reinicia a espera"
+        );
+        assert!(window.stalled(start + Duration::from_secs(30) + STALL_TIMEOUT));
+
+        window.resumed();
+        assert!(!window.stalled(start + Duration::from_secs(90)));
     }
 
     #[test]
     fn an_overflowing_queue_fails_instead_of_stalling_the_browser() {
         let mut queue: VecDeque<Item> = VecDeque::new();
-        for _ in 0..MAX_QUEUE {
+        for index in 0..MAX_QUEUE as u32 {
             assert_eq!(
-                incoming(&mut queue, &Request::HashTable.encode()),
+                incoming(&mut queue, None, &Request::Chunk(index).encode()),
                 Incoming::Accepted
             );
         }
         assert_eq!(
-            incoming(&mut queue, &Request::Chunk(7).encode()),
+            incoming(&mut queue, None, &Request::Chunk(u32::MAX).encode()),
             Incoming::Invalid
         );
         assert_eq!(queue.len(), MAX_QUEUE);
-        assert!(matches!(queue.back(), Some(Item::HashTable)));
+        assert!(matches!(queue.back(), Some(Item::Chunk(index)) if *index == 127));
 
         let mut empty: VecDeque<Item> = VecDeque::new();
-        assert_eq!(incoming(&mut empty, &[0xff, 0xff]), Incoming::Invalid);
+        assert_eq!(incoming(&mut empty, None, &[0xff, 0xff]), Incoming::Invalid);
         assert!(empty.is_empty());
         assert_eq!(
             incoming(
                 &mut empty,
+                None,
                 &Request::MseSegment {
                     track: 2,
                     segment: 9
@@ -773,8 +1007,105 @@ mod tests {
             })
         );
         assert_eq!(
-            incoming(&mut empty, &Request::Cancel.encode()),
+            incoming(&mut empty, None, &Request::Cancel.encode()),
             Incoming::Cancel
+        );
+    }
+
+    #[test]
+    fn control_requests_jump_ahead_of_queued_segments() {
+        let mut queue: VecDeque<Item> = VecDeque::new();
+        for index in 0..4u32 {
+            assert_eq!(
+                incoming(&mut queue, None, &Request::Chunk(index).encode()),
+                Incoming::Accepted
+            );
+        }
+        assert_eq!(
+            incoming(&mut queue, None, &Request::MseInit(1).encode()),
+            Incoming::Accepted
+        );
+        assert_eq!(queue.front(), Some(&Item::MseInit(1)));
+        assert_eq!(
+            incoming(&mut queue, None, &Request::MseIndex.encode()),
+            Incoming::Accepted
+        );
+        assert_eq!(queue.front(), Some(&Item::MseIndex));
+        assert_eq!(
+            incoming(&mut queue, None, &Request::HashTable.encode()),
+            Incoming::Accepted
+        );
+        assert_eq!(queue.front(), Some(&Item::HashTable));
+        assert_eq!(queue.len(), 7);
+        assert!(matches!(queue.back(), Some(Item::Chunk(index)) if *index == 3));
+    }
+
+    #[test]
+    fn repeated_requests_for_the_same_item_are_answered_once() {
+        let mut queue: VecDeque<Item> = VecDeque::new();
+        assert_eq!(
+            incoming(&mut queue, None, &Request::Chunk(5).encode()),
+            Incoming::Accepted
+        );
+        assert_eq!(
+            incoming(&mut queue, None, &Request::Chunk(5).encode()),
+            Incoming::Accepted
+        );
+        assert_eq!(queue.len(), 1);
+        assert_eq!(
+            incoming(
+                &mut queue,
+                Some(Item::MseSegment {
+                    track: 0,
+                    segment: 7
+                }),
+                &Request::MseSegment {
+                    track: 0,
+                    segment: 7
+                }
+                .encode()
+            ),
+            Incoming::Accepted
+        );
+        assert_eq!(
+            queue.len(),
+            1,
+            "o item em leitura não entra na fila de novo"
+        );
+        assert_eq!(
+            incoming(&mut queue, None, &Request::MseIndex.encode()),
+            Incoming::Accepted
+        );
+        assert_eq!(
+            incoming(&mut queue, None, &Request::MseIndex.encode()),
+            Incoming::Accepted
+        );
+        assert_eq!(queue.len(), 2);
+    }
+
+    #[test]
+    fn only_private_and_public_unicast_addresses_become_candidates() {
+        assert!(usable_address(&IpAddr::V4(Ipv4Addr::new(192, 168, 0, 10))));
+        assert!(usable_address(&IpAddr::V6("2001:db8::1".parse().unwrap())));
+        assert!(!usable_address(&IpAddr::V4(Ipv4Addr::LOCALHOST)));
+        assert!(!usable_address(&IpAddr::V4(Ipv4Addr::UNSPECIFIED)));
+        assert!(!usable_address(&IpAddr::V4(Ipv4Addr::new(224, 0, 0, 1))));
+        assert!(!usable_address(&IpAddr::V4(Ipv4Addr::new(169, 254, 3, 4))));
+        assert!(!usable_address(&IpAddr::V6("fe80::1".parse().unwrap())));
+        assert!(!usable_address(&IpAddr::V6("::1".parse().unwrap())));
+        assert!(!usable_address(&IpAddr::V6("ff02::1".parse().unwrap())));
+        assert!(!usable_address(&IpAddr::V6("::".parse().unwrap())));
+    }
+
+    #[test]
+    fn loopback_is_kept_when_the_offer_allows_it() {
+        let local = local_addresses(true);
+        assert_eq!(local.last(), Some(&IpAddr::V4(Ipv4Addr::LOCALHOST)));
+        assert!(local.len() <= nat::MAX_CANDIDATES);
+        let strict = local_addresses(false);
+        assert_eq!(
+            strict.contains(&IpAddr::V4(Ipv4Addr::LOCALHOST)),
+            local.len() == 1
         );
     }
 }

@@ -162,6 +162,7 @@ impl Worker {
                         self.clear_shared_subtitle(self.view.role == super::Role::Host);
                         self.clear_embedded_subtitles();
                         self.local_media = Some((path.clone(), Arc::new(index)));
+                        self.web_remux_cache = None;
                         if self.view.role == super::Role::Host {
                             self.sync_host_inputs();
                             self.host.set_media_loaded(media, self.now());

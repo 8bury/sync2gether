@@ -66,6 +66,9 @@ impl Worker {
         if let Some(task) = self.stream_task.take() {
             task.abort();
         }
+        if let Some(prep) = self.stream_prep_task.take() {
+            prep.abort();
+        }
         self.stream_pending = None;
         self.stream_waiting_since = None;
         self.stream_reconnect_at = None;
@@ -246,7 +249,7 @@ impl Worker {
                 };
                 self.presence.streaming = true;
                 let tx = self.stream_prep_tx.clone();
-                tokio::spawn(async move {
+                self.stream_prep_task = Some(tokio::spawn(async move {
                     match host::prepare(id, path, media, file_name, duration, index, stun).await {
                         Ok((offer, pending)) => {
                             let _ = tx
@@ -268,7 +271,7 @@ impl Worker {
                                 .await;
                         }
                     }
-                });
+                }));
             }
             Role::Guest => {
                 if self.guest_stream.is_some() {
@@ -346,7 +349,7 @@ impl Worker {
             };
         }
         let prep_tx = self.stream_prep_tx.clone();
-        tokio::spawn(async move {
+        self.stream_prep_task = Some(tokio::spawn(async move {
             match guest::prepare_with_cache(offer, stun, None, existing_cache).await {
                 Ok((answer, pending)) => {
                     let _ = prep_tx
@@ -368,7 +371,7 @@ impl Worker {
                         .await;
                 }
             }
-        });
+        }));
     }
 
     pub(super) fn handle_stream_answer(&mut self, answer: StreamAnswer) {
@@ -506,6 +509,7 @@ impl Worker {
                 self.view.stream = telemetry;
                 self.cancel_open();
                 self.local_media = None;
+                self.web_remux_cache = None;
                 self.control(Control::Pause);
                 self.reset_operation();
                 self.next_generation += 1;

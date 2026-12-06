@@ -389,3 +389,190 @@ async fn offers_that_are_not_sdp_are_refused() {
     let result = webrtc::prepare("bobagem", path, Arc::new(index), 1.0, false, true).await;
     assert!(result.is_err());
 }
+
+async fn sample_offer() -> String {
+    let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let local = socket.local_addr().unwrap();
+    let mut rtc = Rtc::builder().build(Instant::now());
+    rtc.add_local_candidate(Candidate::host(local, "udp").unwrap());
+    let mut change = rtc.sdp_api();
+    change.add_channel(datachannel::LABEL.into());
+    let (offer, _pending) = change.apply().unwrap();
+    offer.to_sdp_string()
+}
+
+async fn connected_host(
+    path: PathBuf,
+    index: Arc<ChunkIndex>,
+) -> (
+    Browser,
+    tokio::task::JoinHandle<()>,
+    mpsc::Receiver<StreamEvent>,
+) {
+    let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let local = socket.local_addr().unwrap();
+    let mut rtc = Rtc::builder().build(Instant::now());
+    rtc.add_local_candidate(Candidate::host(local, "udp").unwrap());
+    let mut browser = Browser {
+        rtc,
+        socket,
+        local,
+        channel: None,
+        received: VecDeque::new(),
+    };
+    browser.drain();
+    let mut change = browser.rtc.sdp_api();
+    change.add_channel(datachannel::LABEL.into());
+    let (offer, pending) = change.apply().unwrap();
+    browser.drain();
+    let (answer, host) = webrtc::prepare(&offer.to_sdp_string(), path, index, 30.0, false, true)
+        .await
+        .unwrap();
+    let (events, events_rx) = mpsc::channel(64);
+    let task = host.run(9, events);
+    browser
+        .rtc
+        .sdp_api()
+        .accept_answer(pending, SdpAnswer::from_sdp_string(&answer).unwrap())
+        .unwrap();
+    browser.drain();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while browser.channel.is_none() {
+        assert!(Instant::now() < deadline, "canal de dados não abriu");
+        browser.step().await;
+    }
+    (browser, task, events_rx)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_second_offer_reuses_the_cached_media() {
+    let (path, _) = write_fixture("cache.mp4", CHUNK_SIZE as usize + 4_321);
+    let (_, index) = ChunkIndex::compute_file(&path, CHUNK_SIZE).unwrap();
+    let index = Arc::new(index);
+    let offer = sample_offer().await;
+
+    let (first, host) = webrtc::prepare(&offer, path.clone(), index.clone(), 12.0, false, true)
+        .await
+        .unwrap();
+    assert!(sync2gether::protocol::valid_sdp(&first));
+    let cached = host.cached_media();
+    assert!(Arc::ptr_eq(&cached.subtitles, &host.embedded_subtitles()));
+
+    let (answer, again) = webrtc::prepare_with_cache(
+        &offer,
+        path.clone(),
+        index.clone(),
+        12.0,
+        false,
+        true,
+        Some(cached),
+    )
+    .await
+    .unwrap();
+    assert!(sync2gether::protocol::valid_sdp(&answer));
+    assert_eq!(again.chunk_size(), CHUNK_SIZE);
+    assert_eq!(again.digest(), index.digest);
+    assert_eq!(again.media_path(), path.as_path());
+    assert_eq!(again.subtitle_tracks(), host.subtitle_tracks());
+    assert!(Arc::ptr_eq(
+        &again.cached_media().subtitles,
+        &host.cached_media().subtitles
+    ));
+
+    let (fresh, _) = webrtc::prepare_with_cache(&offer, path, index, 12.0, false, true, None)
+        .await
+        .unwrap();
+    assert!(sync2gether::protocol::valid_sdp(&fresh));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn repeated_requests_for_the_same_chunk_are_answered_once() {
+    let count = 8u32;
+    let size = CHUNK_SIZE as usize * count as usize;
+    let (path, original) = write_fixture("repetido.mp4", size);
+    let (_, index) = ChunkIndex::compute_file(&path, CHUNK_SIZE).unwrap();
+    let index = Arc::new(index);
+    let (mut browser, task, _events) = connected_host(path, index.clone()).await;
+
+    for chunk in 0..count {
+        browser.request(Request::Chunk(chunk));
+    }
+    for _ in 0..3 {
+        browser.request(Request::Chunk(7));
+    }
+
+    let mut answers = HashMap::<Item, usize>::new();
+    let mut assembly = Assembly::new(Item::Chunk(7));
+    let mut seven: Option<Vec<u8>> = None;
+    let mut completed = 0usize;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while Instant::now() < deadline {
+        while let Some(message) = browser.received.pop_front() {
+            let fragment = datachannel::decode(&message).unwrap();
+            if fragment.offset == 0 {
+                *answers.entry(fragment.item).or_default() += 1;
+            }
+            if fragment.offset + fragment.data.len() as u32 == fragment.total {
+                completed += 1;
+            }
+            if fragment.item == Item::Chunk(7) && seven.is_none() {
+                seven = assembly.push(&fragment, CHUNK_SIZE as usize).unwrap();
+            }
+        }
+        if completed >= count as usize {
+            break;
+        }
+        browser.step().await;
+    }
+    assert_eq!(
+        answers.get(&Item::Chunk(7)),
+        Some(&1),
+        "o mesmo pedido não pode ser atendido duas vezes"
+    );
+    assert_eq!(answers.get(&Item::Chunk(6)), Some(&1));
+    assert_eq!(answers.len(), count as usize);
+
+    let data = seven.expect("o trecho pedido não foi entregue");
+    let start = 7 * CHUNK_SIZE as usize;
+    assert_eq!(data, original[start..start + data.len()]);
+    assert!(chunks::chunk_matches(&index.hashes[7], &data));
+    task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn control_requests_are_answered_before_queued_chunks() {
+    let count = 6u32;
+    let late = 4u32;
+    let size = CHUNK_SIZE as usize * count as usize;
+    let (path, _) = write_fixture("prioridade.mp4", size);
+    let (_, index) = ChunkIndex::compute_file(&path, CHUNK_SIZE).unwrap();
+    let (mut browser, task, _events) = connected_host(path, Arc::new(index)).await;
+
+    for chunk in 0..count {
+        browser.request(Request::Chunk(chunk));
+    }
+    browser.request(Request::MseIndex);
+
+    let mut order: Vec<Item> = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while Instant::now() < deadline {
+        while let Some(message) = browser.received.pop_front() {
+            let fragment = datachannel::decode(&message).unwrap();
+            if !order.contains(&fragment.item) {
+                order.push(fragment.item);
+            }
+        }
+        if order.contains(&Item::MseIndex) && order.contains(&Item::Chunk(late)) {
+            break;
+        }
+        browser.step().await;
+    }
+    let position = |item: Item| order.iter().position(|seen| *seen == item);
+    let control = position(Item::MseIndex).expect("o pedido de controle não foi respondido");
+    let queued = position(Item::Chunk(late)).expect("os trechos não foram respondidos");
+    assert!(
+        control < queued,
+        "um pedido de controle esperou atrás dos trechos: {order:?}"
+    );
+    task.abort();
+}

@@ -591,7 +591,7 @@ impl WebHost {
                 return Err(io::Error::other(READ_CANCELLED));
             }
             session
-                .media_segment(track, segment)
+                .media_segment_cancellable(track, segment, &token)
                 .map_err(io::Error::other)
         });
         Reading {

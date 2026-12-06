@@ -21,7 +21,8 @@ if ! "$tools/bin/wasm-bindgen" --version 2>/dev/null | grep -qx "wasm-bindgen $b
     --version "$bindgen_version" --root "$tools"
 fi
 
-target_dir=$(cargo metadata --format-version 1 --no-deps | python3 -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')
+target_dir=$(cargo metadata --format-version 1 --no-deps | sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p')
+target_dir=${target_dir:-${CARGO_TARGET_DIR:-target}}
 cargo build --locked --release -p sync2gether-web --target wasm32-unknown-unknown
 
 rm -rf -- "$out"

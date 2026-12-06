@@ -14,7 +14,10 @@ use std::{
     collections::{HashMap, VecDeque},
     ffi::{c_int, c_void},
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{
+        Mutex, MutexGuard,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 use sync2gether_core::datachannel::NO_AUDIO_TRACK;
 use transcode::{
@@ -22,7 +25,7 @@ use transcode::{
 };
 
 const AVIO_BUF_SIZE: c_int = 32 * 1024;
-const MAX_CACHED_SEGMENTS: usize = 8;
+const MAX_CACHED_SEGMENTS: usize = 24;
 
 struct OutputGuard<'a> {
     ff: &'a Ffmpeg,
@@ -147,6 +150,36 @@ struct SegmentCache {
     inits: HashMap<u8, Vec<u8>>,
     segments: HashMap<(u8, u32), Vec<u8>>,
     order: VecDeque<(u8, u32)>,
+}
+
+impl SegmentCache {
+    fn cached(&mut self, key: (u8, u32)) -> Option<Vec<u8>> {
+        let bytes = self.segments.get(&key).cloned()?;
+        self.touch(key);
+        Some(bytes)
+    }
+
+    fn store(&mut self, key: (u8, u32), bytes: Vec<u8>) {
+        self.segments.insert(key, bytes);
+        self.touch(key);
+        while self.segments.len() > MAX_CACHED_SEGMENTS {
+            let Some(evicted) = self.order.pop_front() else {
+                break;
+            };
+            self.segments.remove(&evicted);
+        }
+    }
+
+    fn touch(&mut self, key: (u8, u32)) {
+        if let Some(pos) = self.order.iter().position(|entry| *entry == key) {
+            self.order.remove(pos);
+        }
+        self.order.push_back(key);
+    }
+}
+
+fn cache_lock(cache: &Mutex<SegmentCache>) -> MutexGuard<'_, SegmentCache> {
+    cache.lock().unwrap_or_else(|err| err.into_inner())
 }
 
 impl RemuxSession {
@@ -321,7 +354,8 @@ impl RemuxSession {
             (ff.av_dict_set)(
                 &mut opts,
                 c"movflags".as_ptr(),
-                c"frag_custom+empty_moov+default_base_moof+omit_tfhd_offset".as_ptr(),
+                c"frag_custom+empty_moov+default_base_moof+omit_tfhd_offset+negative_cts_offsets"
+                    .as_ptr(),
                 0,
             );
             let r = (ff.avformat_write_header)(out.ctx, &mut opts);
@@ -337,7 +371,11 @@ impl RemuxSession {
     }
 
     pub fn init_segment(&self, track: u8) -> Result<Vec<u8>, String> {
-        if let Some(cached) = self.cache.lock().unwrap().inits.get(&track).cloned() {
+        let cached = {
+            let cache = cache_lock(&self.cache);
+            cache.inits.get(&track).cloned()
+        };
+        if let Some(cached) = cached {
             return Ok(cached);
         }
         let audio = self.resolve_audio(track)?;
@@ -345,26 +383,32 @@ impl RemuxSession {
         let input = InputGuard::open(ff, &self.path)?;
         let (mut out, _, _) = self.setup_muxer(ff, &input, audio, None)?;
         let bytes = out.take_bytes();
-        self.cache
-            .lock()
-            .unwrap()
-            .inits
-            .insert(track, bytes.clone());
+        let mut cache = cache_lock(&self.cache);
+        cache.inits.insert(track, bytes.clone());
         Ok(bytes)
     }
 
     pub fn media_segment(&self, track: u8, index: u32) -> Result<Vec<u8>, String> {
+        self.media_segment_cancellable(track, index, &AtomicBool::new(false))
+    }
+
+    pub fn media_segment_cancellable(
+        &self,
+        track: u8,
+        index: u32,
+        cancel: &AtomicBool,
+    ) -> Result<Vec<u8>, String> {
+        if cancel.load(Ordering::Relaxed) {
+            return Err("Segmento cancelado.".into());
+        }
         let Some(seg) = self.probe.segments.get(index as usize).cloned() else {
             return Err("Segmento fora do filme.".into());
         };
-        if let Some(cached) = self
-            .cache
-            .lock()
-            .unwrap()
-            .segments
-            .get(&(track, index))
-            .cloned()
-        {
+        let cached = {
+            let mut cache = cache_lock(&self.cache);
+            cache.cached((track, index))
+        };
+        if let Some(cached) = cached {
             return Ok(cached);
         }
         let audio = self.resolve_audio(track)?;
@@ -401,7 +445,7 @@ impl RemuxSession {
 
         if index > 0 {
             // SAFETY: Seeking input file to the segment's keyframe PTS.
-            let _ = unsafe {
+            let seeked = unsafe {
                 (ff.av_seek_frame)(
                     input.ctx,
                     self.probe.video_stream,
@@ -409,6 +453,9 @@ impl RemuxSession {
                     AVSEEK_FLAG_BACKWARD,
                 )
             };
+            if seeked < 0 {
+                return Err("Falha ao buscar trecho no arquivo.".into());
+            }
         }
 
         let end_ms = seg.start_ms.saturating_add(u64::from(seg.duration_ms));
@@ -437,6 +484,10 @@ impl RemuxSession {
 
         let mut remux_res: Result<(), String> = Ok(());
         while remux_res.is_ok() && !(video_done && audio_done) {
+            if cancel.load(Ordering::Relaxed) {
+                remux_res = Err("Segmento cancelado.".into());
+                break;
+            }
             // SAFETY: Reading next packet from input.
             if unsafe { (ff.av_read_frame)(input.ctx, pkt) } < 0 {
                 break;
@@ -537,6 +588,9 @@ impl RemuxSession {
         // SAFETY: Freeing input packet.
         unsafe { (ff.av_packet_free)(&mut pkt) };
         remux_res?;
+        if !video_started {
+            return Err("Trecho de vídeo não encontrado.".into());
+        }
 
         if let Some(tc) = &mut transcoder
             && let Some(a_tb) = out_a_tb
@@ -556,8 +610,12 @@ impl RemuxSession {
         }
         let mut bytes = out.take_bytes();
         let rel_pts = seg.start_pts.saturating_sub(self.probe.origin_pts).max(0);
-        // SAFETY: Rescaling segment start PTS to output video and audio timescales.
-        let video_base = unsafe { (ff.av_rescale_q)(rel_pts, self.probe.video_time_base, out_v_tb) }
+        let video_base = written_v
+            .first
+            .unwrap_or_else(|| {
+                // SAFETY: Rescaling segment start PTS to the output video timescale.
+                unsafe { (ff.av_rescale_q)(rel_pts, self.probe.video_time_base, out_v_tb) }
+            })
             .max(0) as u64;
         let audio_base = out_a_tb.map(|a_tb| {
             written_a
@@ -568,17 +626,11 @@ impl RemuxSession {
                 })
                 .max(0) as u64
         });
-        if video_base > 0 || audio_base.is_some_and(|v| v > 0) {
-            patch_moof_tfdt(&mut bytes, video_base, audio_base);
+        if video_base > 0 || audio_base.is_some_and(|base| base > 0) {
+            patch_moof_tfdt(&mut bytes, video_base, audio_base)?;
         }
-        let mut cache = self.cache.lock().unwrap();
-        cache.segments.insert((track, index), bytes.clone());
-        cache.order.push_back((track, index));
-        while cache.segments.len() > MAX_CACHED_SEGMENTS {
-            if let Some(evicted) = cache.order.pop_front() {
-                cache.segments.remove(&evicted);
-            }
-        }
+        let mut cache = cache_lock(&self.cache);
+        cache.store((track, index), bytes.clone());
         Ok(bytes)
     }
 }
@@ -611,37 +663,46 @@ fn write_shifted_packet(
 ) -> Result<(), String> {
     // SAFETY: Shifting and rescaling packet timestamps for the output stream.
     unsafe {
-        let mut pts: i64 = read_at(pkt, 8);
-        let mut dts: i64 = read_at(pkt, 16);
-        if pts != AV_NOPTS_VALUE {
-            pts = pts.saturating_sub(origin_pts);
+        let raw_pts: i64 = read_at(pkt, 8);
+        let raw_dts: i64 = read_at(pkt, 16);
+        if raw_pts == AV_NOPTS_VALUE && raw_dts == AV_NOPTS_VALUE {
+            return Ok(());
         }
-        if dts != AV_NOPTS_VALUE {
-            dts = dts.saturating_sub(origin_pts);
+        let pts = if raw_pts == AV_NOPTS_VALUE {
+            AV_NOPTS_VALUE
         } else {
-            dts = pts;
-        }
-        if pts == AV_NOPTS_VALUE {
-            pts = dts;
-        }
-        if pts < dts {
-            pts = dts;
-        }
+            raw_pts.saturating_sub(origin_pts)
+        };
+        let dts = if raw_dts == AV_NOPTS_VALUE {
+            AV_NOPTS_VALUE
+        } else {
+            raw_dts.saturating_sub(origin_pts)
+        };
         write_at(pkt, 8, pts);
         write_at(pkt, 16, dts);
         (ff.av_packet_rescale_ts)(pkt, in_tb, out_tb);
-        let mut out_dts: i64 = read_at(pkt, 16);
         let mut out_pts: i64 = read_at(pkt, 8);
-        if let Some(prev) = written.last
-            && out_dts <= prev
-        {
-            out_dts = prev + 1;
-            if out_pts < out_dts {
-                out_pts = out_dts;
-            }
-            write_at(pkt, 8, out_pts);
-            write_at(pkt, 16, out_dts);
+        let mut out_dts: i64 = read_at(pkt, 16);
+        let floor = match written.last {
+            Some(prev) => prev.saturating_add(1),
+            None => i64::MIN,
+        };
+        if out_dts == AV_NOPTS_VALUE {
+            out_dts = if written.last.is_some() {
+                floor
+            } else {
+                out_pts
+            };
         }
+        if out_pts == AV_NOPTS_VALUE {
+            out_pts = out_dts;
+        }
+        out_dts = out_dts.max(floor).min(out_pts.max(floor));
+        if out_dts > out_pts {
+            return Ok(());
+        }
+        write_at(pkt, 8, out_pts);
+        write_at(pkt, 16, out_dts);
         written.last = Some(out_dts);
         written.first.get_or_insert(out_dts);
         write_at::<c_int>(pkt, 36, out_stream_index);
@@ -673,7 +734,12 @@ fn write_encoded_audio(
     write_shifted_packet(ff, out_ctx, pkt, 1, 0, enc_tb, out_tb, written)
 }
 
-fn patch_moof_tfdt(bytes: &mut [u8], video_base: u64, audio_base: Option<u64>) {
+fn patch_moof_tfdt(
+    bytes: &mut [u8],
+    video_base: u64,
+    audio_base: Option<u64>,
+) -> Result<(), String> {
+    let mut patched = 0usize;
     let mut pos = 0;
     while pos + 8 <= bytes.len() {
         let size = u32::from_be_bytes(bytes[pos..pos + 4].try_into().unwrap()) as usize;
@@ -689,17 +755,23 @@ fn patch_moof_tfdt(bytes: &mut [u8], video_base: u64, audio_base: Option<u64>) {
                 if csize < 8 || inner + csize > moof_end {
                     break;
                 }
-                if &bytes[inner + 4..inner + 8] == b"traf" {
-                    patch_traf_tfdt(&mut bytes[inner + 8..inner + csize], video_base, audio_base);
+                if &bytes[inner + 4..inner + 8] == b"traf"
+                    && patch_traf_tfdt(&mut bytes[inner + 8..inner + csize], video_base, audio_base)
+                {
+                    patched += 1;
                 }
                 inner += csize;
             }
         }
         pos += size;
     }
+    if patched == 0 && (video_base > 0 || audio_base.is_some_and(|base| base > 0)) {
+        return Err("Fragmento MP4 sem tempo-base para ajustar.".into());
+    }
+    Ok(())
 }
 
-fn patch_traf_tfdt(traf: &mut [u8], video_base: u64, audio_base: Option<u64>) {
+fn patch_traf_tfdt(traf: &mut [u8], video_base: u64, audio_base: Option<u64>) -> bool {
     let mut track_id: u32 = 0;
     let mut tfdt_pos: Option<(usize, usize)> = None;
     let mut pos = 0;
@@ -722,7 +794,7 @@ fn patch_traf_tfdt(traf: &mut [u8], video_base: u64, audio_base: Option<u64>) {
     let delta = match track_id {
         1 => video_base,
         2 => audio_base.unwrap_or(0),
-        _ => return,
+        _ => return false,
     };
     if let Some((start, size)) = tfdt_pos {
         let version = traf[start + 8];
@@ -730,10 +802,14 @@ fn patch_traf_tfdt(traf: &mut [u8], video_base: u64, audio_base: Option<u64>) {
             let cur = u64::from_be_bytes(traf[start + 12..start + 20].try_into().unwrap());
             let next = cur.saturating_add(delta);
             traf[start + 12..start + 20].copy_from_slice(&next.to_be_bytes());
-        } else if version == 0 {
+            return true;
+        }
+        if version == 0 {
             let cur = u32::from_be_bytes(traf[start + 12..start + 16].try_into().unwrap());
             let next = cur.saturating_add(delta.min(u64::from(u32::MAX)) as u32);
             traf[start + 12..start + 16].copy_from_slice(&next.to_be_bytes());
+            return true;
         }
     }
+    false
 }

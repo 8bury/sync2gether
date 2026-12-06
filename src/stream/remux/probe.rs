@@ -20,6 +20,7 @@ use sync2gether_core::{
 
 const TARGET_SEGMENT_MS: u64 = 4_000;
 const AVINDEX_KEYFRAME: u32 = 1;
+const AAC_LC_OBJECT_TYPE: u8 = 2;
 
 #[derive(Clone, Debug)]
 pub struct AudioStreamMeta {
@@ -229,12 +230,27 @@ fn codecpar_channels(ff: &Ffmpeg, par: *const c_void) -> u8 {
     }
 }
 
-fn h264_codec_string(extradata: &[u8]) -> String {
+fn codecpar_extradata<'a>(par: *const c_void) -> &'a [u8] {
+    // SAFETY: AVCodecParameters.extradata (16) and extradata_size (24) in lavc 60..=63.
+    let (ptr, size): (*const u8, c_int) = unsafe { (read_at(par, 16), read_at(par, 24)) };
+    if ptr.is_null() || size <= 0 {
+        return &[];
+    }
+    // SAFETY: extradata is valid for extradata_size bytes.
+    unsafe { std::slice::from_raw_parts(ptr, size as usize) }
+}
+
+fn copy_aac_safe(codec_id: c_int, channels: u8, extradata: &[u8]) -> bool {
+    codec_id == AV_CODEC_ID_AAC
+        && (1..=2).contains(&channels)
+        && extradata
+            .first()
+            .is_some_and(|config| (config >> 3) == AAC_LC_OBJECT_TYPE)
+}
+
+fn h264_codec_string(extradata: &[u8]) -> Option<String> {
     if extradata.len() >= 4 && extradata[0] == 1 {
-        return format!(
-            "avc1.{:02x}{:02x}{:02x}",
-            extradata[1], extradata[2], extradata[3]
-        );
+        return mse_h264_codec(extradata[1], extradata[2], extradata[3]);
     }
     let mut i = 0;
     while i + 6 < extradata.len() {
@@ -253,32 +269,21 @@ fn h264_codec_string(extradata: &[u8]) -> String {
             && pos + 3 < extradata.len()
             && (extradata[pos] & 0x1f) == 7
         {
-            return format!(
-                "avc1.{:02x}{:02x}{:02x}",
-                extradata[pos + 1],
-                extradata[pos + 2],
-                extradata[pos + 3]
-            );
+            return mse_h264_codec(extradata[pos + 1], extradata[pos + 2], extradata[pos + 3]);
         }
         i += 1;
     }
-    "avc1.64001f".into()
+    Some("avc1.64001f".into())
+}
+
+fn mse_h264_codec(profile_idc: u8, compatibility: u8, level_idc: u8) -> Option<String> {
+    let unsupported = matches!(profile_idc, 110 | 122 | 244);
+    (!unsupported).then(|| format!("avc1.{profile_idc:02x}{compatibility:02x}{level_idc:02x}"))
 }
 
 fn video_codec_string(codec_id: c_int, codecpar: *const c_void) -> Option<String> {
     match codec_id {
-        AV_CODEC_ID_H264 => {
-            // SAFETY: AVCodecParameters.extradata (16) and extradata_size (24) in lavc 60..=63.
-            let (ptr, size): (*const u8, c_int) =
-                unsafe { (read_at(codecpar, 16), read_at(codecpar, 24)) };
-            let extra = if !ptr.is_null() && size > 0 {
-                // SAFETY: extradata is valid for extradata_size bytes.
-                unsafe { std::slice::from_raw_parts(ptr, size as usize) }
-            } else {
-                &[]
-            };
-            Some(h264_codec_string(extra))
-        }
+        AV_CODEC_ID_H264 => h264_codec_string(codecpar_extradata(codecpar)),
         AV_CODEC_ID_HEVC => Some("hvc1.1.6.L93.B0".into()),
         AV_CODEC_ID_VP9 => Some("vp09.00.10.08".into()),
         AV_CODEC_ID_AV1 => Some("av01.0.04M.08".into()),
@@ -503,7 +508,7 @@ pub fn probe_file_with(ff: &Ffmpeg, path: &Path) -> Result<MediaProbe, String> {
                     stream_index: i as c_int,
                     codec_id,
                     time_base: stream_time_base(stream),
-                    copy_aac: codec_id == AV_CODEC_ID_AAC && channels <= 2,
+                    copy_aac: copy_aac_safe(codec_id, channels, codecpar_extradata(par)),
                 });
             }
             AVMEDIA_TYPE_SUBTITLE if subtitle_streams.len() < MAX_SUBTITLE_TRACKS => {
@@ -554,13 +559,20 @@ pub fn probe_file_with(ff: &Ffmpeg, path: &Path) -> Result<MediaProbe, String> {
         .map(|a| a.info.index);
 
     let needs_remux = should_remux(path, &format_name, video_codec_id, &audio_streams);
-    let duration_secs = input.duration_secs();
+    let mut duration_secs = input.duration_secs();
     let keys = if needs_remux {
         collect_keyframes(ff, &input, video_stream, v_ptr)
     } else {
         Vec::new()
     };
     let origin_pts = keys.first().copied().unwrap_or(0);
+    if duration_secs <= 0.0
+        && let Some(&last_key) = keys.last()
+    {
+        duration_secs = (pts_to_ms(ff, last_key, origin_pts, video_time_base) + TARGET_SEGMENT_MS)
+            as f64
+            / 1000.0;
+    }
     let segments = if needs_remux {
         build_segments(ff, &keys, origin_pts, video_time_base, duration_secs)
     } else {
@@ -581,4 +593,56 @@ pub fn probe_file_with(ff: &Ffmpeg, path: &Path) -> Result<MediaProbe, String> {
         segments,
         needs_remux,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::super::ffmpeg::AV_CODEC_ID_AC3;
+    use super::*;
+
+    fn avcc(profile_idc: u8) -> [u8; 6] {
+        [1, profile_idc, 0x00, 0x28, 0xff, 0xe1]
+    }
+
+    #[test]
+    fn rejects_h264_profiles_that_browsers_cannot_decode() {
+        assert_eq!(
+            h264_codec_string(&avcc(100)).as_deref(),
+            Some("avc1.640028")
+        );
+        assert_eq!(h264_codec_string(&avcc(77)).as_deref(), Some("avc1.4d0028"));
+        for profile_idc in [110u8, 122, 244] {
+            assert_eq!(
+                h264_codec_string(&avcc(profile_idc)),
+                None,
+                "profile {profile_idc} não pode chegar ao MSE"
+            );
+        }
+    }
+
+    #[test]
+    fn reads_h264_profile_from_annex_b_sps() {
+        let high10 = [0u8, 0, 0, 1, 0x67, 110, 0x00, 0x28];
+        assert_eq!(h264_codec_string(&high10), None);
+        let main = [0u8, 0, 0, 1, 0x67, 77, 0x40, 0x28];
+        assert_eq!(h264_codec_string(&main).as_deref(), Some("avc1.4d4028"));
+        let without_sps = [0u8, 0, 0, 1, 0x68, 0xee, 0x3c, 0x80];
+        assert_eq!(
+            h264_codec_string(&without_sps).as_deref(),
+            Some("avc1.64001f")
+        );
+    }
+
+    #[test]
+    fn only_stereo_aac_lc_may_be_copied() {
+        let lc_stereo = [0x11, 0x90];
+        let he_aac = [0x2b, 0x92, 0x08, 0x00];
+        assert!(copy_aac_safe(AV_CODEC_ID_AAC, 1, &lc_stereo));
+        assert!(copy_aac_safe(AV_CODEC_ID_AAC, 2, &lc_stereo));
+        assert!(!copy_aac_safe(AV_CODEC_ID_AAC, 0, &lc_stereo));
+        assert!(!copy_aac_safe(AV_CODEC_ID_AAC, 6, &lc_stereo));
+        assert!(!copy_aac_safe(AV_CODEC_ID_AAC, 2, &[]));
+        assert!(!copy_aac_safe(AV_CODEC_ID_AAC, 2, &he_aac));
+        assert!(!copy_aac_safe(AV_CODEC_ID_AC3, 2, &lc_stereo));
+    }
 }

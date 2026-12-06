@@ -3,7 +3,10 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 use str0m::{
@@ -729,4 +732,207 @@ fn remuxed_audio_covers_every_segment_boundary_in_sync_with_the_source() {
             }
         }
     }
+}
+
+fn generate_b_frame_mkv(path: &Path) {
+    let status = Command::new("ffmpeg")
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=320x180:rate=24",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:sample_rate=48000",
+            "-map",
+            "0:v:0",
+            "-map",
+            "1:a:0",
+            "-t",
+            "12",
+            "-c:v",
+            "libx264",
+            "-profile:v",
+            "high",
+            "-bf",
+            "2",
+            "-g",
+            "48",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "ac3",
+            "-b:a",
+            "192k",
+        ])
+        .arg(path)
+        .status()
+        .expect("falha ao executar ffmpeg");
+    assert!(
+        status.success(),
+        "ffmpeg falhou ao gerar fixture com B-frames"
+    );
+}
+
+fn ffprobe_frame_pts_ms(path: &Path) -> Vec<f64> {
+    let probe = Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            "v",
+            "-show_entries",
+            "frame=pts_time",
+            "-of",
+            "csv=p=0",
+        ])
+        .arg(path)
+        .output()
+        .expect("falha ao executar ffprobe");
+    String::from_utf8_lossy(&probe.stdout)
+        .lines()
+        .filter_map(|line| {
+            let value = line.split(',').next()?.trim();
+            value.parse::<f64>().ok()
+        })
+        .map(|secs| secs * 1000.0)
+        .collect()
+}
+
+#[test]
+fn b_frame_video_keeps_presentation_timestamps_monotonic_across_segments() {
+    if !has_ffmpeg_cli() || !ffmpeg::is_available() {
+        return;
+    }
+    let dir = cache_dir();
+    let mkv = dir.join("bframes.mkv");
+    generate_b_frame_mkv(&mkv);
+
+    let session = RemuxSession::open(&mkv)
+        .expect("RemuxSession::open falhou")
+        .expect("MKV com B-frames deve exigir remux");
+    let init = session.init_segment(0).unwrap();
+    let specs = session.probe().segments.clone();
+    assert!(specs.len() >= 3, "poucos segmentos para conferir B-frames");
+
+    let frame_step_ms = 1000.0 / 24.0;
+    let mut source = ffprobe_frame_pts_ms(&mkv);
+    assert!(source.len() > 200, "fixture com poucos quadros");
+    source.sort_by(|a, b| a.partial_cmp(b).unwrap());
+
+    for index in 0..3u32 {
+        let spec = &specs[index as usize];
+        let path = dir.join(format!("bframes-{index}.mp4"));
+        let mut bytes = init.clone();
+        bytes.extend(session.media_segment(0, index).unwrap());
+        fs::write(&path, bytes).unwrap();
+
+        let mut frames = ffprobe_frame_pts_ms(&path);
+        assert!(frames.len() >= 40, "segmento {index} tem poucos quadros");
+        frames.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let first = frames[0];
+        assert!(
+            (first - spec.start_ms as f64).abs() <= 50.0,
+            "segmento {index}: primeiro quadro em {first} ms, esperado {} ms",
+            spec.start_ms
+        );
+        for pair in frames.windows(2) {
+            let step = pair[1] - pair[0];
+            assert!(
+                (step - frame_step_ms).abs() <= 8.0,
+                "segmento {index}: intervalo de {step} ms entre quadros (esperado {frame_step_ms} ms)"
+            );
+        }
+        for ts in &frames {
+            let closest = source
+                .iter()
+                .fold(f64::MAX, |best, other| best.min((other - ts).abs()));
+            assert!(
+                closest <= 12.0,
+                "segmento {index}: quadro em {ts} ms ficou {closest} ms fora do original"
+            );
+        }
+    }
+}
+
+#[test]
+fn cancelled_segment_fails_immediately_without_filling_the_cache() {
+    if !has_ffmpeg_cli() || !ffmpeg::is_available() {
+        return;
+    }
+    let mkv = cache_dir().join("cancel-ac3.mkv");
+    generate_mkv(&mkv);
+    let session = RemuxSession::open(&mkv)
+        .expect("RemuxSession::open falhou")
+        .expect("MKV com AC-3 deve ativar remux MSE");
+
+    let cancel = AtomicBool::new(true);
+    let err = session
+        .media_segment_cancellable(0, 0, &cancel)
+        .expect_err("segmento cancelado deve falhar");
+    assert!(err.contains("cancelado"), "erro inesperado: {err}");
+    assert!(session.media_segment(0, 0).is_ok());
+
+    cancel.store(false, Ordering::Relaxed);
+    let first = session.media_segment_cancellable(0, 1, &cancel).unwrap();
+    let again = session.media_segment_cancellable(0, 1, &cancel).unwrap();
+    assert_eq!(first, again, "cache LRU deve devolver o mesmo segmento");
+}
+
+#[test]
+fn ten_bit_h264_is_never_announced_to_the_browser() {
+    if !has_ffmpeg_cli() || !ffmpeg::is_available() {
+        return;
+    }
+    let mkv = cache_dir().join("high10.mkv");
+    let status = Command::new("ffmpeg")
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=320x180:rate=24",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:sample_rate=48000",
+            "-map",
+            "0:v:0",
+            "-map",
+            "1:a:0",
+            "-t",
+            "4",
+            "-c:v",
+            "libx264",
+            "-profile:v",
+            "high10",
+            "-pix_fmt",
+            "yuv420p10le",
+            "-g",
+            "24",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "96k",
+        ])
+        .arg(&mkv)
+        .status()
+        .expect("falha ao executar ffmpeg");
+    if !status.success() {
+        return;
+    }
+    let (remux, subtitles) = RemuxSession::open_for_web(&mkv);
+    assert!(
+        remux.is_none(),
+        "H.264 High 10 não pode ser anunciado ao MSE"
+    );
+    assert!(subtitles.tracks().is_empty());
 }

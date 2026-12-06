@@ -8,11 +8,46 @@ const OP_MSE_INDEX = 4;
 const OP_MSE_INIT = 5;
 const OP_MSE_SEGMENT = 6;
 const NO_AUDIO_TRACK = 255;
-const FEED_AHEAD = 6;
 const MAX_MSE_SEGMENT_BYTES = 32 * 1024 * 1024;
 const EVICT_BEHIND_SECS = 20;
 const LOCAL_BUDGET = 64 * 1024 * 1024;
 const RATE_SMOOTHING = 0.2;
+const MOBILE_FEED_AHEAD = 4;
+const DESKTOP_FEED_AHEAD = 6;
+const MOBILE_AHEAD_SECS = 24;
+const DESKTOP_AHEAD_SECS = 36;
+const MAX_SEGMENT_RETRIES = 3;
+const MAX_CONTROL_RETRIES = 3;
+const CONTROL_TIMEOUT_MS = 10000;
+const SEGMENT_TIMEOUT_MS = 12000;
+const MAX_TIMEOUT_BURST = 3;
+const MAX_QUOTA_RETRIES = 4;
+const MAX_STORE_MISSES = 3;
+const SEEK_KEEP_SEGMENTS = 2;
+const GAP_JUMP_SECS = 0.4;
+
+export function mediaSourceCtor() {
+  if (typeof window === "undefined") return null;
+  return window.MediaSource || window.ManagedMediaSource || null;
+}
+
+export function isMseSupported(mime) {
+  const Ctor = mediaSourceCtor();
+  return Boolean(Ctor && typeof Ctor.isTypeSupported === "function" && Ctor.isTypeSupported(mime));
+}
+
+function isMobileLike() {
+  if (typeof navigator === "undefined") return false;
+  const agent = String(navigator.userAgent || "");
+  if (/Mobi|Android|iPhone|iPad|iPod/.test(agent)) return true;
+  const memory = navigator.deviceMemory;
+  return typeof memory === "number" && memory > 0 && memory <= 4;
+}
+
+function clock() {
+  if (typeof performance !== "undefined" && typeof performance.now === "function") return performance.now();
+  return Date.now();
+}
 
 function encodeCancel() {
   return new Uint8Array([OP_CANCEL]);
@@ -69,7 +104,7 @@ function controlKey(kind, index) {
 }
 
 export class MseController {
-  constructor({ answer, video, player, guest, send, fail, onTracksChange, ask, store }) {
+  constructor({ answer, video, player, guest, send, fail, onTracksChange, ask, store, onStall }) {
     this.answer = answer;
     this.mse = answer.mse;
     this.video = video;
@@ -79,8 +114,13 @@ export class MseController {
     this.fail = fail;
     this.onTracksChange = onTracksChange;
     this.ask = ask;
+    this.onStall = onStall;
     this.store = store || SegmentStore.memoryOnly(LOCAL_BUDGET);
     this.ownsStore = !store;
+
+    const mobile = isMobileLike();
+    this.feedAhead = mobile ? MOBILE_FEED_AHEAD : DESKTOP_FEED_AHEAD;
+    this.aheadSecs = mobile ? MOBILE_AHEAD_SECS : DESKTOP_AHEAD_SECS;
 
     this.tracks = Array.isArray(this.mse.audio_tracks) ? this.mse.audio_tracks : [];
     this.activeTrack = this.mse.default_audio !== null && this.mse.default_audio !== undefined
@@ -92,6 +132,12 @@ export class MseController {
     this.budget = 0;
     this.initCache = new Map();
     this.awaiting = new Map();
+    this.awaitingSentAt = new Map();
+    this.controlRetries = new Map();
+    this.inFlightSince = new Map();
+    this.failures = new Map();
+    this.storeMisses = new Map();
+    this.writeFailures = new Set();
     this.assembly = null;
     this.reading = new Set();
     this.appended = new Set();
@@ -104,12 +150,20 @@ export class MseController {
     this.needInitAppend = true;
     this.clearAfterSwitch = false;
     this.endedSignaled = false;
+    this.timeoutBurst = 0;
+    this.stallReported = false;
+    this.generation = null;
+    this.restore = null;
+    this.lastGapJump = -1;
 
     this.mediaSource = null;
     this.objectUrl = null;
     this.sourceBuffer = null;
     this.appendQueue = [];
     this.appendingSeg = null;
+    this.isManaged = false;
+    this.streamingAllowed = true;
+    this._msHandlers = [];
 
     this._onSeeking = () => this.onSeek();
     this._onTimeUpdate = () => this.pump();
@@ -117,19 +171,117 @@ export class MseController {
     this.video.addEventListener("timeupdate", this._onTimeUpdate);
   }
 
-  onOpen() {
+  async onOpen() {
+    if (this.closed) return;
+    this.assembly = null;
+    this.awaiting.clear();
+    this.awaitingSentAt.clear();
+    this.controlRetries.clear();
+    this.inFlightSince.clear();
+    this.failures.clear();
+    this.timeoutBurst = 0;
+    this.stallReported = false;
+    await this.hydrateFromStore();
     if (this.closed) return;
     if (!this.segments) this.requestControl(OP_MSE_INDEX, 0, encodeMseIndex());
     if (!this.initCache.has(this.activeTrack)) {
       this.requestControl(OP_MSE_INIT, this.activeTrack, encodeMseInit(this.activeTrack));
     }
     this.schedule();
+    this.maybeStart();
+    this.pump();
+  }
+
+  onTransportLost() {
+    if (this.closed) return;
+    this.assembly = null;
+    this.awaiting.clear();
+    this.awaitingSentAt.clear();
+    this.controlRetries.clear();
+    this.inFlightSince.clear();
+    this.failures.clear();
+    this.timeoutBurst = 0;
+    this.stallReported = false;
+    try { this.plan?.cancel(); } catch {}
+  }
+
+  sourceToken() {
+    const media = this.answer.media || {};
+    return `${media.hash || ""}:${Number(media.bytes) || 0}`;
+  }
+
+  async cacheTrusted() {
+    const token = this.sourceToken();
+    let cached = null;
+    try {
+      cached = await this.store.getMeta("source");
+    } catch {
+      cached = null;
+    }
+    if (cached && cached.byteLength > 0) {
+      let text = "";
+      try {
+        text = new TextDecoder().decode(cached);
+      } catch {
+        text = "";
+      }
+      if (text === token) return true;
+    }
+    try {
+      await this.store.putMeta("source", new TextEncoder().encode(token));
+    } catch {}
+    return false;
+  }
+
+  async hydrateFromStore() {
+    if (!await this.cacheTrusted()) return;
+    if (this.closed) return;
+    if (!this.segments) {
+      const cached = await this.store.getMeta("index");
+      if (cached && !this.closed) {
+        const parsed = decodeIndex(cached);
+        if (parsed && this.buildPlan(cached, parsed)) this.hydrateTrack(this.activeTrack);
+      }
+    }
+    if (!this.initCache.has(this.activeTrack)) {
+      const init = await this.store.getMeta(`init-${this.activeTrack}`);
+      if (init && !this.closed) this.initCache.set(this.activeTrack, init);
+    }
+    if (this.closed) return;
+    this.maybeStart();
+    this.pump();
+  }
+
+  hydrateTrack(track) {
+    if (!this.plan || typeof this.plan.hydrate !== "function") return;
+    for (const item of this.store.listTrackSegments(track)) {
+      try {
+        this.plan.hydrate(item.segment, item.size);
+      } catch {
+        break;
+      }
+    }
+  }
+
+  buildPlan(payload, parsed) {
+    try {
+      this.budget = this.store.budget();
+      this.plan = new MseDownloadPlan(payload, this.budget);
+    } catch {
+      this.fail("O índice de busca do filme é inválido.", true);
+      return false;
+    }
+    this.segments = parsed;
+    if (this.ownsStore) this.plan.set_prefetch(false);
+    if (this.video.currentTime > 0) this.plan.set_playhead(this.video.currentTime);
+    return true;
   }
 
   requestControl(kind, index, bytes) {
     const key = controlKey(kind, index);
     if (this.awaiting.has(key)) return;
     this.awaiting.set(key, bytes);
+    this.awaitingSentAt.set(key, clock());
     this.send(bytes);
   }
 
@@ -148,10 +300,16 @@ export class MseController {
       this.fail("O anfitrião enviou dados de streaming inválidos.", true);
       return;
     }
-    this.receivedBytes += frag.data.byteLength;
     if (!this.expects(frag.kind, frag.index)) return;
+    this.noteFragment();
+    this.receivedBytes += frag.data.byteLength;
+    if (frag.kind === OP_MSE_SEGMENT) {
+      this.inFlightSince.set(frag.index & 0x00ffffff, clock());
+    } else {
+      this.awaitingSentAt.set(controlKey(frag.kind, frag.index), clock());
+    }
     if (!frag.ok) {
-      this.fail("O anfitrião não conseguiu preparar este trecho do filme.", true);
+      this.fragmentFailed(frag);
       return;
     }
     if (frag.total > MAX_MSE_SEGMENT_BYTES) {
@@ -159,7 +317,10 @@ export class MseController {
       return;
     }
     if (frag.offset === 0 || !this.assembly || this.assembly.kind !== frag.kind || this.assembly.index !== frag.index) {
-      if (frag.offset !== 0) return;
+      if (frag.offset !== 0) {
+        this.fragmentFailed(frag);
+        return;
+      }
       this.assembly = {
         kind: frag.kind,
         index: frag.index,
@@ -169,6 +330,7 @@ export class MseController {
     }
     if (frag.offset !== this.assembly.received || frag.offset + frag.data.byteLength > this.assembly.buf.byteLength) {
       this.assembly = null;
+      this.fragmentFailed(frag);
       return;
     }
     this.assembly.buf.set(frag.data, frag.offset);
@@ -181,14 +343,44 @@ export class MseController {
       this.segmentArrived(index & 0x00ffffff, payload);
     } else {
       this.awaiting.delete(controlKey(kind, index));
+      this.awaitingSentAt.delete(controlKey(kind, index));
+      this.controlRetries.delete(controlKey(kind, index));
       if (kind === OP_MSE_INDEX) {
         this.indexArrived(payload);
       } else if (kind === OP_MSE_INIT) {
-        this.initCache.set(index, payload);
+        this.initCache.set(index & 0xff, payload);
+        this.store.putMeta(`init-${index & 0xff}`, payload).catch(() => {});
       }
     }
     if (this.closed) return;
     this.maybeStart();
+    this.pump();
+  }
+
+  noteFragment() {
+    this.timeoutBurst = 0;
+    this.stallReported = false;
+  }
+
+  fragmentFailed(frag) {
+    if (frag.kind !== OP_MSE_SEGMENT) {
+      const key = controlKey(frag.kind, frag.index);
+      this.awaiting.delete(key);
+      this.awaitingSentAt.delete(key);
+      this.controlRetries.delete(key);
+      this.fail("O anfitrião não conseguiu preparar este trecho do filme.", true);
+      return;
+    }
+    const segment = frag.index & 0x00ffffff;
+    this.assembly = null;
+    this.inFlightSince.delete(segment);
+    const failures = (this.failures.get(segment) || 0) + 1;
+    this.failures.set(segment, failures);
+    try { this.plan?.failed(segment); } catch {}
+    if (failures > MAX_SEGMENT_RETRIES) {
+      this.fail("O anfitrião não conseguiu preparar este trecho do filme.", true);
+      return;
+    }
     this.pump();
   }
 
@@ -198,16 +390,9 @@ export class MseController {
       this.fail("O índice de busca do filme é inválido.", true);
       return;
     }
-    try {
-      this.budget = this.store.budget();
-      this.plan = new MseDownloadPlan(payload, this.budget);
-    } catch {
-      this.fail("O índice de busca do filme é inválido.", true);
-      return;
-    }
-    this.segments = parsed;
-    if (this.ownsStore) this.plan.set_prefetch(false);
-    if (this.video.currentTime > 0) this.plan.set_playhead(this.video.currentTime);
+    if (!this.buildPlan(payload, parsed)) return;
+    this.store.putMeta("index", payload).catch(() => {});
+    this.hydrateTrack(this.activeTrack);
   }
 
   segmentArrived(segment, payload) {
@@ -215,8 +400,33 @@ export class MseController {
     for (const evicted of this.plan.received(segment, payload.byteLength)) {
       this.store.delete(track, evicted);
     }
+    this.failures.delete(segment);
+    this.storeMisses.delete(segment);
+    this.inFlightSince.delete(segment);
     if (!this.plan.is_stored(segment)) return;
-    this.store.put(track, segment, payload).then(() => this.checkBudget());
+    this.store.put(track, segment, payload)
+      .then((stored) => {
+        if (this.closed) return;
+        if (stored) {
+          this.checkBudget();
+          return;
+        }
+        this.forgetStoreMiss(segment);
+        this.pump();
+      })
+      .catch(() => {
+        if (!this.closed) this.forgetStoreMiss(segment);
+      });
+  }
+
+  forgetStoreMiss(segment) {
+    if (this.writeFailures.has(segment)) {
+      this.reading.delete(segment);
+      this.queuedAppend.delete(segment);
+      return;
+    }
+    this.writeFailures.add(segment);
+    try { this.plan?.forget(segment); } catch {}
   }
 
   checkBudget() {
@@ -238,56 +448,137 @@ export class MseController {
         this.plan.failed(segment);
         break;
       }
+      this.inFlightSince.set(segment, clock());
     }
   }
 
   maybeStart() {
     if (this.started || !this.plan || !this.initCache.has(this.activeTrack)) return;
     if (!this.plan.is_stored(this.plan.playhead())) return;
+    const Ctor = mediaSourceCtor();
+    if (!Ctor) {
+      this.fail("Este navegador não suporta o formato de vídeo deste arquivo. Use o app.", true);
+      return;
+    }
+    let ms = null;
+    try {
+      ms = new Ctor();
+    } catch {
+      this.fail("Este navegador não suporta o formato de vídeo deste arquivo. Use o app.", true);
+      return;
+    }
+    const managed = Boolean(typeof window !== "undefined" && window.ManagedMediaSource && ms instanceof window.ManagedMediaSource);
+    this.isManaged = managed;
+    this.streamingAllowed = true;
+    this._msHandlers = [];
+    if (managed) {
+      try { this.video.disableRemotePlayback = true; } catch {}
+      const allow = () => {
+        this.streamingAllowed = true;
+        this.pump();
+      };
+      const block = () => {
+        this.streamingAllowed = false;
+      };
+      ms.addEventListener("startstreaming", allow);
+      ms.addEventListener("endstreaming", block);
+      this._msHandlers.push(["startstreaming", allow], ["endstreaming", block]);
+    }
+    const onOpen = () => this.onSourceOpen(ms);
+    ms.addEventListener("sourceopen", onOpen);
+    this._msHandlers.push(["sourceopen", onOpen]);
     this.started = true;
-    const ms = new MediaSource();
     this.mediaSource = ms;
     this.objectUrl = URL.createObjectURL(ms);
-    ms.addEventListener("sourceopen", () => {
-      if (this.closed || this.mediaSource !== ms || this.sourceBuffer) return;
-      try {
-        if (Number.isFinite(this.mse.duration) && this.mse.duration > 0) {
-          ms.duration = this.mse.duration;
-        }
-        const sb = ms.addSourceBuffer(this.mse.mime);
-        sb.mode = "segments";
-        this.sourceBuffer = sb;
-        sb.addEventListener("updateend", () => {
-          if (this.appendingSeg !== null) {
-            this.queuedAppend.delete(this.appendingSeg);
-            this.appendingSeg = null;
-          }
-          this.drainAppend();
-          this.pump();
-        });
-        sb.addEventListener("error", () => {
-          if (!this.closed) {
-            this.fail("O navegador não conseguiu decodificar o fluxo deste arquivo.", true);
-          }
-        });
-        this.pump();
-      } catch {
-        this.fail("Este navegador não suporta o formato de vídeo deste arquivo. Use o app.", true);
-      }
-    });
 
-    const generation = this.guest.stream_started(
-      this.answer.media.hash,
-      this.answer.media.bytes,
-      this.answer.file_name,
-    );
+    const generation = this.generation !== null
+      ? this.generation
+      : this.guest.stream_started(this.answer.media.hash, this.answer.media.bytes, this.answer.file_name);
+    this.generation = generation;
     this.player.load(this.objectUrl, generation);
     this.onTracksChange?.(this.tracks, this.activeTrack);
     this.ask();
   }
 
+  onSourceOpen(ms) {
+    if (this.closed || this.mediaSource !== ms || this.sourceBuffer) return;
+    try {
+      const duration = this.targetDuration();
+      if (duration > 0) ms.duration = duration;
+      const sb = ms.addSourceBuffer(this.mse.mime);
+      sb.mode = "segments";
+      this.sourceBuffer = sb;
+      sb.addEventListener("updateend", () => {
+        if (this.appendingSeg !== null) {
+          this.queuedAppend.delete(this.appendingSeg);
+          this.appendingSeg = null;
+        }
+        this.drainAppend();
+        this.pump();
+      });
+      sb.addEventListener("error", () => {
+        if (!this.closed) this.fail("O navegador não conseguiu decodificar o fluxo deste arquivo.", true);
+      });
+      this.restorePlayback();
+      this.pump();
+    } catch {
+      this.fail("Este navegador não suporta o formato de vídeo deste arquivo. Use o app.", true);
+    }
+  }
+
+  targetDuration() {
+    const declared = Number(this.mse.duration);
+    const end = this.lastSegmentEnd();
+    const duration = Math.max(Number.isFinite(declared) ? declared : 0, end);
+    return Number.isFinite(duration) && duration > 0 ? duration : 0;
+  }
+
+  lastSegmentEnd() {
+    if (!this.segments || this.segments.length === 0) return 0;
+    const last = this.segments[this.segments.length - 1];
+    return (last.startMs + Math.max(0, last.durationMs)) / 1000;
+  }
+
+  restorePlayback() {
+    const restore = this.restore;
+    this.restore = null;
+    if (!restore) return;
+    if (restore.position > 0) {
+      try { this.video.currentTime = restore.position; } catch {}
+    }
+    if (restore.wasPlaying) {
+      try {
+        const played = this.video.play();
+        if (played && typeof played.catch === "function") played.catch(() => {});
+      } catch {}
+    }
+  }
+
+  reopenMediaSource() {
+    if (this.closed) return false;
+    if (!mediaSourceCtor()) return false;
+    this.restore = {
+      position: Number(this.video.currentTime) || 0,
+      wasPlaying: !this.video.paused,
+    };
+    this.detachMediaSource();
+    this.started = false;
+    this.endedSignaled = false;
+    this.needInitAppend = true;
+    this.clearAfterSwitch = true;
+    this.appendingSeg = null;
+    this.reading.clear();
+    this.appended.clear();
+    this.queuedAppend.clear();
+    this.appendQueue = [];
+    this.maybeStart();
+    return true;
+  }
+
   feed() {
     if (this.closed || !this.sourceBuffer || !this.plan) return;
+    if (!this.streamingAllowed) return;
+    const cur = this.video.currentTime || 0;
     if (this.needInitAppend) {
       const init = this.initCache.get(this.activeTrack);
       if (!init) return;
@@ -295,27 +586,54 @@ export class MseController {
       this.queueAppend({ type: "init", data: init, clearAhead: this.clearAfterSwitch });
       this.clearAfterSwitch = false;
     }
-    const base = this.plan.segment_at(this.video.currentTime || 0);
-    const limit = Math.min(this.plan.len(), base + FEED_AHEAD);
+    if (this.bufferedAhead(cur) >= this.aheadSecs) return;
+    const base = this.plan.segment_at(cur);
+    const limit = Math.min(this.plan.len(), base + this.feedAhead);
     for (let segment = base; segment < limit; segment++) {
       if (!this.plan.is_stored(segment) || this.reading.has(segment) || this.queuedAppend.has(segment)) continue;
       if (this.isFed(segment)) continue;
       this.reading.add(segment);
-      const epoch = this.epoch;
-      this.store.get(this.activeTrack, segment).then((data) => {
-        if (this.closed || epoch !== this.epoch) return;
-        this.reading.delete(segment);
-        if (!data) {
-          this.plan.forget(segment);
-          this.pump();
+      this.readTrack(segment);
+    }
+  }
+
+  readTrack(segment) {
+    const epoch = this.epoch;
+    this.store.get(this.activeTrack, segment).then((data) => {
+      if (this.closed || epoch !== this.epoch) return;
+      this.reading.delete(segment);
+      if (!data) {
+        const misses = (this.storeMisses.get(segment) || 0) + 1;
+        this.storeMisses.set(segment, misses);
+        if (misses > MAX_STORE_MISSES) {
+          this.fail("Não foi possível carregar este trecho do filme no navegador.", true);
           return;
         }
-        if (this.queuedAppend.has(segment) || this.isFed(segment)) return;
-        this.appended.add(segment);
-        this.queuedAppend.add(segment);
-        this.queueAppend({ type: "segment", segIdx: segment, data });
-      });
+        try { this.plan?.forget(segment); } catch {}
+        this.pump();
+        return;
+      }
+      this.storeMisses.delete(segment);
+      if (this.queuedAppend.has(segment) || this.isFed(segment)) return;
+      this.appended.add(segment);
+      this.queuedAppend.add(segment);
+      this.queueAppend({ type: "segment", segIdx: segment, data });
+    }).catch(() => {
+      if (this.closed || epoch !== this.epoch) return;
+      this.reading.delete(segment);
+      this.pump();
+    });
+  }
+
+  bufferedAhead(cur) {
+    const buffered = this.sourceBuffer?.buffered;
+    if (!buffered || buffered.length === 0) return 0;
+    for (let i = 0; i < buffered.length; i++) {
+      if (buffered.start(i) <= cur + 0.25 && buffered.end(i) >= cur - 0.25) {
+        return Math.max(0, buffered.end(i) - cur);
+      }
     }
+    return 0;
   }
 
   queueAppend(op) {
@@ -327,17 +645,15 @@ export class MseController {
     const ms = this.mediaSource;
     if (this.closed || !this.sourceBuffer || this.sourceBuffer.updating) return;
     if (!ms || ms.readyState === "closed") return;
+    if (!this.streamingAllowed) return;
 
     const cur = this.video.currentTime || 0;
     const buffered = this.sourceBuffer.buffered;
     if (cur > EVICT_BEHIND_SECS + 10 && buffered.length > 0 && buffered.start(0) < cur - EVICT_BEHIND_SECS) {
-      try {
-        this.sourceBuffer.remove(0, cur - EVICT_BEHIND_SECS + 5);
-        return;
-      } catch {}
+      if (this.removeRange(0, cur - EVICT_BEHIND_SECS + 5)) return;
     }
 
-    const op = this.appendQueue.shift();
+    const op = this.appendQueue[0];
     if (!op) {
       this.maybeEnd();
       return;
@@ -345,42 +661,97 @@ export class MseController {
 
     if (op.clearAhead && buffered.length > 0) {
       const end = buffered.end(buffered.length - 1);
-      if (end > cur + 0.5) {
-        this.appendQueue.unshift({ ...op, clearAhead: false });
-        try {
-          this.sourceBuffer.remove(cur + 0.5, end + 1);
-          return;
-        } catch {}
-      }
+      op.clearAhead = false;
+      if (end > cur + 0.5 && this.removeRange(cur + 0.5, end + 1)) return;
     }
 
     try {
       this.endedSignaled = false;
       this.appendingSeg = op.type === "segment" ? op.segIdx : null;
       this.sourceBuffer.appendBuffer(op.data);
-    } catch (err) {
+      this.appendQueue.shift();
+    } catch (error) {
       this.appendingSeg = null;
       if (op.type === "segment") this.queuedAppend.delete(op.segIdx);
-      if (err && err.name === "QuotaExceededError" && buffered.length > 0) {
-        this.appendQueue.unshift(op);
-        if (op.type === "segment") this.queuedAppend.add(op.segIdx);
-        const start = buffered.start(0);
-        const trimTo = Math.min(cur - 2, start + 30);
-        if (trimTo > start) {
-          try {
-            this.sourceBuffer.remove(start, trimTo);
-            return;
-          } catch {}
-        }
-      }
+      if (this.recoverAppend(error, op, cur)) return;
       this.fail("Não foi possível carregar o próximo trecho do vídeo no navegador.", true);
+    }
+  }
+
+  recoverAppend(error, op, cur) {
+    const name = error && error.name;
+    if (name === "QuotaExceededError") return this.recoverQuota(op, cur);
+    if (name === "InvalidStateError") {
+      const ms = this.mediaSource;
+      if (!ms || ms.readyState !== "open") return this.reopenMediaSource();
+    }
+    return false;
+  }
+
+  recoverQuota(op, cur) {
+    op.quota = (op.quota || 0) + 1;
+    if (op.quota > MAX_QUOTA_RETRIES) return false;
+    const buffered = this.sourceBuffer?.buffered;
+    if (op.type === "segment") this.queuedAppend.add(op.segIdx);
+    if (!buffered || buffered.length === 0) return false;
+    const start = buffered.start(0);
+    const last = buffered.end(buffered.length - 1);
+    if (cur - 3 > start) {
+      if (this.removeRange(start, Math.min(cur - 3, start + 45))) return true;
+    }
+    if (last > cur + 10) {
+      if (this.removeRange(cur + 10, last + 1)) {
+        this.forgetAppended(cur + 10, last + 1);
+        return true;
+      }
+    }
+    if (cur - 0.5 > start) {
+      if (this.removeRange(start, cur - 0.5)) return true;
+    }
+    return false;
+  }
+
+  forgetAppended(fromSec, toSec) {
+    if (!this.segments) return;
+    for (const segIdx of [...this.appended]) {
+      const seg = this.segments[segIdx];
+      if (!seg) {
+        this.appended.delete(segIdx);
+        continue;
+      }
+      const startSec = seg.startMs / 1000;
+      if (startSec >= fromSec && startSec <= toSec) this.appended.delete(segIdx);
+    }
+  }
+
+  removeRange(from, to) {
+    const source = this.sourceBuffer;
+    if (!source || source.updating || !(to > from)) return false;
+    try {
+      source.remove(from, to);
+      return true;
+    } catch (error) {
+      if (error && error.name === "InvalidStateError") {
+        const ms = this.mediaSource;
+        if (!ms || ms.readyState !== "open") return this.reopenMediaSource();
+      }
+      return false;
     }
   }
 
   maybeEnd() {
     const ms = this.mediaSource;
     if (!this.plan || this.endedSignaled || this.video.seeking || !ms || ms.readyState !== "open") return;
-    if (this.reading.size > 0 || !this.isFed(this.plan.len() - 1)) return;
+    if (this.appendQueue.length > 0 || this.reading.size > 0) return;
+    const len = this.plan.len();
+    if (len <= 0) return;
+    if (!this.isFed(len - 1)) return;
+    const cur = this.video.currentTime || 0;
+    if (this.plan.segment_at(cur) < len - 2) return;
+    try {
+      const duration = this.targetDuration();
+      if (duration > 0) ms.duration = Math.max(Number(ms.duration) || 0, duration);
+    } catch {}
     try {
       ms.endOfStream();
       this.endedSignaled = true;
@@ -392,43 +763,86 @@ export class MseController {
   }
 
   isSegmentBuffered(segIdx) {
-    if (!this.sourceBuffer || !this.segments || segIdx >= this.segments.length) return false;
+    if (!this.sourceBuffer || !this.segments || segIdx < 0 || segIdx >= this.segments.length) return false;
     const seg = this.segments[segIdx];
     const startSec = seg.startMs / 1000;
-    const probe = startSec + Math.min(0.25, (seg.durationMs / 1000) * 0.5);
+    const endSec = startSec + Math.max(0, seg.durationMs) / 1000;
+    const pad = Math.min(0.15, Math.max(0.01, (endSec - startSec) / 4));
+    const from = startSec + pad;
+    const to = Math.max(from, endSec - pad);
     const buffered = this.sourceBuffer.buffered;
     for (let i = 0; i < buffered.length; i++) {
-      if (buffered.start(i) <= probe + 0.05 && buffered.end(i) >= probe) {
-        return true;
-      }
+      if (buffered.start(i) <= to && buffered.end(i) >= from) return true;
     }
     return false;
   }
 
+  nudgeGap() {
+    if (this.closed || !this.sourceBuffer) return;
+    const video = this.video;
+    if (video.paused || video.seeking || video.readyState >= 3) return;
+    const buffered = this.sourceBuffer.buffered;
+    if (!buffered || buffered.length === 0) return;
+    const cur = video.currentTime || 0;
+    for (let i = 0; i < buffered.length; i++) {
+      const start = buffered.start(i);
+      if (start > cur && start <= cur + GAP_JUMP_SECS && start !== this.lastGapJump) {
+        this.lastGapJump = start;
+        try { video.currentTime = start + 0.01; } catch {}
+        return;
+      }
+    }
+  }
+
   onSeek() {
     if (this.closed || !this.plan) return;
-    if (this.plan.seek(this.video.currentTime || 0)) this.cancelNetwork();
+    if (this.plan.seek(this.video.currentTime || 0)) {
+      this.assembly = null;
+      this.inFlightSince.clear();
+      this.cancelNetwork();
+    }
+    this.endedSignaled = false;
+    this.lastGapJump = -1;
+    this.pruneAppendQueue();
     this.pump();
+  }
+
+  pruneAppendQueue() {
+    if (!this.plan) return;
+    const base = this.plan.segment_at(this.video.currentTime || 0);
+    const kept = [];
+    for (const op of this.appendQueue) {
+      if (op.type !== "segment") {
+        kept.push(op);
+        continue;
+      }
+      if (Math.abs(op.segIdx - base) > SEEK_KEEP_SEGMENTS) {
+        this.queuedAppend.delete(op.segIdx);
+        this.appended.delete(op.segIdx);
+        continue;
+      }
+      kept.push(op);
+    }
+    this.appendQueue = kept;
   }
 
   cancelNetwork() {
     this.send(encodeCancel());
     this.assembly = null;
     this.plan?.cancel();
+    this.inFlightSince.clear();
     const awaiting = [...this.awaiting.values()];
     for (const bytes of awaiting) this.send(bytes);
   }
 
   selectAudioTrack(trackIndex) {
     if (this.closed || !this.plan) return false;
-    if (!this.tracks.some((t) => t.index === trackIndex)) return false;
+    if (!this.tracks.some((track) => track.index === trackIndex)) return false;
     if (trackIndex === this.activeTrack) return true;
-    const previous = this.activeTrack;
     this.activeTrack = trackIndex;
     this.epoch++;
     this.cancelNetwork();
     this.plan.switch_track();
-    this.store.dropTrack(previous);
     this.reading.clear();
     this.appended.clear();
     this.queuedAppend.clear();
@@ -437,22 +851,93 @@ export class MseController {
     this.needInitAppend = true;
     this.clearAfterSwitch = true;
     this.endedSignaled = false;
-    if (this.sourceBuffer && !this.sourceBuffer.updating) {
-      try { this.sourceBuffer.abort(); } catch {}
+    this.failures.clear();
+    this.storeMisses.clear();
+    this.writeFailures.clear();
+    if (this.sourceBuffer) {
+      if (typeof this.sourceBuffer.changeType === "function") {
+        try {
+          if (!this.sourceBuffer.updating) this.sourceBuffer.changeType(this.mse.mime);
+        } catch {}
+      } else if (!this.sourceBuffer.updating) {
+        try { this.sourceBuffer.abort(); } catch {}
+      }
     }
-    if (!this.initCache.has(trackIndex)) {
-      this.requestControl(OP_MSE_INIT, trackIndex, encodeMseInit(trackIndex));
-    }
+    this.rehydrateTrack(trackIndex).catch(() => {});
     this.pump();
     this.onTracksChange?.(this.tracks, this.activeTrack);
     return true;
   }
 
+  async rehydrateTrack(track) {
+    this.hydrateTrack(track);
+    if (this.initCache.has(track)) {
+      this.pump();
+      return;
+    }
+    const cached = await this.store.getMeta(`init-${track}`);
+    if (this.closed || this.activeTrack !== track) return;
+    if (cached) {
+      this.initCache.set(track, cached);
+      this.pump();
+      return;
+    }
+    this.requestControl(OP_MSE_INIT, track, encodeMseInit(track));
+    this.pump();
+  }
+
+  watchdog() {
+    if (this.closed) return;
+    const now = clock();
+    let timedOut = false;
+    for (const [key, sentAt] of [...this.awaitingSentAt]) {
+      if (now - sentAt < CONTROL_TIMEOUT_MS) continue;
+      const bytes = this.awaiting.get(key);
+      if (!bytes) {
+        this.awaitingSentAt.delete(key);
+        continue;
+      }
+      const tries = (this.controlRetries.get(key) || 0) + 1;
+      this.controlRetries.set(key, tries);
+      if (tries > MAX_CONTROL_RETRIES) {
+        this.awaiting.delete(key);
+        this.awaitingSentAt.delete(key);
+        timedOut = true;
+        continue;
+      }
+      this.awaitingSentAt.set(key, now);
+      if (!this.send(bytes)) {
+        this.awaiting.delete(key);
+        this.awaitingSentAt.delete(key);
+      }
+      timedOut = true;
+    }
+    for (const [segment, sentAt] of [...this.inFlightSince]) {
+      if (now - sentAt < SEGMENT_TIMEOUT_MS) continue;
+      this.inFlightSince.delete(segment);
+      if (!this.plan || !this.plan.is_in_flight(segment)) continue;
+      const failures = (this.failures.get(segment) || 0) + 1;
+      this.failures.set(segment, failures);
+      try { this.plan.failed(segment); } catch {}
+      timedOut = true;
+    }
+    if (!timedOut) return;
+    this.timeoutBurst++;
+    if (this.timeoutBurst > MAX_TIMEOUT_BURST && !this.stallReported) {
+      this.stallReported = true;
+      if (this.onStall) this.onStall();
+      else this.fail("O anfitrião não está enviando os trechos do filme.", true);
+    }
+  }
+
   pump() {
     if (this.closed || !this.plan) return;
+    this.watchdog();
+    if (this.closed) return;
     this.plan.set_playhead(this.video.currentTime || 0);
     this.schedule();
     this.feed();
+    this.nudgeGap();
   }
 
   noteRate(bps) {
@@ -487,25 +972,57 @@ export class MseController {
     });
   }
 
+  detachMediaSource() {
+    const ms = this.mediaSource;
+    if (ms) {
+      for (const [name, handler] of this._msHandlers) {
+        try { ms.removeEventListener(name, handler); } catch {}
+      }
+    }
+    this._msHandlers = [];
+    this.mediaSource = null;
+    if (this.sourceBuffer) {
+      try { this.sourceBuffer.abort(); } catch {}
+      this.sourceBuffer = null;
+    }
+    this.appendQueue = [];
+    this.appendingSeg = null;
+    if (this.objectUrl) {
+      try {
+        if (this.video.getAttribute("src") === this.objectUrl) {
+          this.video.pause();
+          this.video.removeAttribute("src");
+          this.video.load();
+        }
+      } catch {}
+      try { URL.revokeObjectURL(this.objectUrl); } catch {}
+      this.objectUrl = null;
+    }
+  }
+
   close() {
+    if (this.closed) return;
     this.closed = true;
     this.video.removeEventListener("seeking", this._onSeeking);
     this.video.removeEventListener("timeupdate", this._onTimeUpdate);
+    this.detachMediaSource();
     this.awaiting.clear();
-    this.appendQueue = [];
+    this.awaitingSentAt.clear();
+    this.controlRetries.clear();
+    this.inFlightSince.clear();
+    this.failures.clear();
+    this.storeMisses.clear();
+    this.writeFailures.clear();
     this.reading.clear();
+    this.appended.clear();
+    this.queuedAppend.clear();
     this.assembly = null;
     if (this.plan) {
       try { this.plan.free(); } catch {}
       this.plan = null;
     }
-    if (this.ownsStore) this.store.close();
-    if (this.objectUrl) {
-      URL.revokeObjectURL(this.objectUrl);
-      this.objectUrl = null;
-    }
-    this.mediaSource = null;
-    this.sourceBuffer = null;
+    this.started = false;
+    if (this.ownsStore) this.store.close().catch(() => {});
     this.onTracksChange?.([], null);
   }
 }

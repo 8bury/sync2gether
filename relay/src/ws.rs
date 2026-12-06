@@ -4,15 +4,18 @@ use std::{
     io,
     net::{IpAddr, SocketAddr},
     pin::Pin,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
     task::{Context, Poll, ready},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio::{
     io::{AsyncRead, AsyncWrite, ReadBuf},
     net::{TcpListener, TcpStream},
     sync::Semaphore,
-    time::{sleep, timeout},
+    time::{Interval, MissedTickBehavior, interval, sleep, timeout},
 };
 use tokio_tungstenite::{
     WebSocketStream,
@@ -26,7 +29,9 @@ use tokio_tungstenite::{
 
 pub const PATH: &str = "/relay";
 const UPGRADE: Duration = Duration::from_secs(5);
-const MAX_WS_MESSAGE: usize = 24 * 1024;
+const MAX_WS_MESSAGE: usize = 64 * 1024;
+const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(15);
+const KEEPALIVE_TIMEOUT: Duration = Duration::from_secs(45);
 const PENDING_UPGRADES: usize = 256;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -78,13 +83,16 @@ async fn upgrade(
         peer,
         address: &mut address,
     };
-    let ws_config = WebSocketConfig::default()
-        .max_message_size(Some(MAX_WS_MESSAGE))
-        .max_frame_size(Some(MAX_WS_MESSAGE));
-    let socket = tokio_tungstenite::accept_hdr_async_with_config(tcp, gate, Some(ws_config))
+    let socket = tokio_tungstenite::accept_hdr_async_with_config(tcp, gate, Some(ws_config()))
         .await
         .ok()?;
     Some((socket, address))
+}
+
+fn ws_config() -> WebSocketConfig {
+    WebSocketConfig::default()
+        .max_message_size(Some(MAX_WS_MESSAGE))
+        .max_frame_size(Some(MAX_WS_MESSAGE))
 }
 
 struct Gate<'a> {
@@ -163,17 +171,80 @@ pub fn forwarded_client(value: &str) -> Option<IpAddr> {
         .map(|ip| ip.to_canonical())
 }
 
+pub(crate) struct Liveness {
+    base: Instant,
+    last: AtomicU64,
+}
+
+impl Liveness {
+    fn new() -> Self {
+        Self {
+            base: Instant::now(),
+            last: AtomicU64::new(0),
+        }
+    }
+
+    fn touch(&self) {
+        self.last
+            .store(self.base.elapsed().as_millis() as u64, Ordering::Relaxed);
+    }
+
+    pub(crate) fn quiet_for(&self, limit: Duration) -> bool {
+        let now = self.base.elapsed().as_millis() as u64;
+        now.saturating_sub(self.last.load(Ordering::Relaxed)) >= limit.as_millis() as u64
+    }
+}
+
 pub(crate) struct WsStream {
     socket: WebSocketStream<TcpStream>,
     pending: Bytes,
+    keepalive: Interval,
+    liveness: Arc<Liveness>,
+    flushing: bool,
 }
 
 impl WsStream {
     fn new(socket: WebSocketStream<TcpStream>) -> Self {
+        Self::with_interval(socket, KEEPALIVE_INTERVAL)
+    }
+
+    fn with_interval(socket: WebSocketStream<TcpStream>, every: Duration) -> Self {
+        let mut keepalive = interval(every);
+        keepalive.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        keepalive.reset();
         Self {
             socket,
             pending: Bytes::new(),
+            keepalive,
+            liveness: Arc::new(Liveness::new()),
+            flushing: false,
         }
+    }
+
+    pub(crate) fn liveness(&self) -> Arc<Liveness> {
+        self.liveness.clone()
+    }
+
+    fn flush_pending(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        match ready!(Pin::new(&mut self.socket).poll_flush(cx)) {
+            Ok(()) => {
+                self.flushing = false;
+                Poll::Ready(Ok(()))
+            }
+            Err(error) => Poll::Ready(Err(io::Error::other(error))),
+        }
+    }
+
+    fn send_keepalive(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        match ready!(Pin::new(&mut self.socket).poll_ready(cx)) {
+            Ok(()) => {}
+            Err(error) => return Poll::Ready(Err(io::Error::other(error))),
+        }
+        if let Err(error) = Pin::new(&mut self.socket).start_send(Message::Ping(Bytes::new())) {
+            return Poll::Ready(Err(io::Error::other(error)));
+        }
+        self.flushing = true;
+        self.flush_pending(cx)
     }
 }
 
@@ -190,17 +261,38 @@ impl AsyncRead for WsStream {
                 buf.put_slice(&chunk);
                 return Poll::Ready(Ok(()));
             }
-            match ready!(Pin::new(&mut self.socket).poll_next(cx)) {
-                Some(Ok(Message::Binary(bytes))) => self.pending = bytes,
-                Some(Ok(Message::Ping(_) | Message::Pong(_) | Message::Frame(_))) => {}
-                Some(Ok(Message::Close(_))) | None => return Poll::Ready(Ok(())),
-                Some(Ok(Message::Text(_))) => {
+            if self.flushing {
+                ready!(self.flush_pending(cx))?;
+            }
+            match Pin::new(&mut self.socket).poll_next(cx) {
+                Poll::Pending => match self.keepalive.poll_tick(cx) {
+                    Poll::Ready(_) if self.liveness.quiet_for(KEEPALIVE_TIMEOUT) => {
+                        return Poll::Ready(Ok(()));
+                    }
+                    Poll::Ready(_) => ready!(self.send_keepalive(cx))?,
+                    Poll::Pending => return Poll::Pending,
+                },
+                Poll::Ready(Some(Ok(Message::Binary(bytes)))) => {
+                    self.liveness.touch();
+                    self.pending = bytes;
+                }
+                Poll::Ready(Some(Ok(Message::Ping(_)))) => {
+                    self.liveness.touch();
+                    self.flushing = true;
+                }
+                Poll::Ready(Some(Ok(Message::Pong(_) | Message::Frame(_)))) => {
+                    self.liveness.touch();
+                }
+                Poll::Ready(Some(Ok(Message::Close(_))) | None) => return Poll::Ready(Ok(())),
+                Poll::Ready(Some(Ok(Message::Text(_)))) => {
                     return Poll::Ready(Err(io::Error::new(
                         io::ErrorKind::InvalidData,
                         "Mensagem de texto no relay",
                     )));
                 }
-                Some(Err(error)) => return Poll::Ready(Err(io::Error::other(error))),
+                Poll::Ready(Some(Err(error))) => {
+                    return Poll::Ready(Err(io::Error::other(error)));
+                }
             }
         }
     }
@@ -236,6 +328,89 @@ impl AsyncWrite for WsStream {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use futures_util::{SinkExt, StreamExt};
+    use tokio::io::AsyncReadExt;
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+
+    async fn websocket_pair(every: Duration) -> (WsStream, WebSocketStream<TcpStream>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let service = tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let socket = tokio_tungstenite::accept_async_with_config(tcp, Some(ws_config()))
+                .await
+                .unwrap();
+            WsStream::with_interval(socket, every)
+        });
+        let request = format!("ws://{addr}{PATH}").into_client_request().unwrap();
+        let tcp = TcpStream::connect(addr).await.unwrap();
+        let (client, _) =
+            tokio_tungstenite::client_async_with_config(request, tcp, Some(ws_config()))
+                .await
+                .unwrap();
+        (service.await.unwrap(), client)
+    }
+
+    #[test]
+    fn batched_frames_fit_in_a_single_websocket_message() {
+        let limit = MAX_WS_MESSAGE;
+        assert_eq!(limit, 64 * 1024);
+        assert!(limit > 24 * 1024, "{limit}");
+        assert!(KEEPALIVE_INTERVAL < KEEPALIVE_TIMEOUT);
+    }
+
+    #[tokio::test]
+    async fn quiet_websockets_get_server_pings_and_survive_pongs() {
+        let (mut stream, mut client) = websocket_pair(Duration::from_millis(20)).await;
+        let mut buf = [0u8; 16];
+        let mut pings = 0;
+        let _ = timeout(Duration::from_secs(5), async {
+            loop {
+                tokio::select! {
+                    read = stream.read(&mut buf) => {
+                        assert!(read.is_ok(), "o fluxo silencioso devolveu erro");
+                    }
+                    frame = client.next() => match frame {
+                        Some(Ok(Message::Ping(payload))) => {
+                            pings += 1;
+                            client.send(Message::Pong(payload)).await.unwrap();
+                        }
+                        Some(Ok(Message::Pong(_))) => {}
+                        other => panic!("quadro inesperado: {other:?}"),
+                    },
+                }
+            }
+        })
+        .await;
+        assert!(pings >= 2, "pings recebidos: {pings}");
+    }
+
+    #[tokio::test]
+    async fn large_batches_are_read_whole_and_text_is_refused() {
+        let (mut stream, mut client) = websocket_pair(KEEPALIVE_INTERVAL).await;
+        let payload = vec![9u8; 40 * 1024];
+        client
+            .send(Message::Binary(payload.clone().into()))
+            .await
+            .unwrap();
+        let mut buf = vec![0u8; 16 * 1024];
+        let mut got = Vec::new();
+        while got.len() < payload.len() {
+            let read = timeout(Duration::from_secs(5), stream.read(&mut buf))
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(read > 0, "o fluxo terminou antes do lote inteiro");
+            got.extend_from_slice(&buf[..read]);
+        }
+        assert_eq!(got, payload);
+        client.send(Message::Text("olá".into())).await.unwrap();
+        let error = timeout(Duration::from_secs(5), stream.read(&mut buf))
+            .await
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    }
 
     #[test]
     fn origins_and_forwarded_addresses_are_checked() {

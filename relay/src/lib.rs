@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::{
-    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf},
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf, ReadHalf, WriteHalf},
     net::{TcpListener, TcpStream},
     sync::{mpsc, oneshot},
     time::{sleep, timeout},
@@ -149,6 +149,15 @@ impl AsyncWrite for RelayStream {
     }
 }
 
+impl RelayStream {
+    fn liveness(&self) -> Option<Arc<ws::Liveness>> {
+        match self {
+            Self::Ws(stream) => Some(stream.liveness()),
+            _ => None,
+        }
+    }
+}
+
 struct Room {
     secret: String,
     owner: IpAddr,
@@ -230,7 +239,7 @@ pub(crate) struct Admission {
 }
 impl Drop for Admission {
     fn drop(&mut self) {
-        let mut state = self.server.state.lock().unwrap();
+        let mut state = self.server.state.lock().unwrap_or_else(|e| e.into_inner());
         state.connections -= 1;
         if let Some(count) = state.addresses.get_mut(&self.address) {
             *count -= 1;
@@ -332,7 +341,7 @@ async fn serve_inner(listener: TcpListener, relay: Relay, report: impl Fn(Stats)
 
 impl Server {
     fn stats(&self) -> Stats {
-        let state = self.state.lock().unwrap();
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         Stats {
             connections: state.connections,
             rooms: state.rooms.len(),
@@ -340,7 +349,7 @@ impl Server {
         }
     }
     pub(crate) fn admit(self: &Arc<Self>, address: IpAddr) -> Option<Admission> {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let from_address = state.addresses.get(&address).copied().unwrap_or(0);
         if state.connections >= self.limits.connections || from_address >= self.limits.per_address {
             return None;
@@ -446,7 +455,7 @@ impl Server {
         let (tx, mut rx) = mpsc::channel(8);
         let weak = tx.downgrade();
         let attached = {
-            let mut state = self.state.lock().unwrap();
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             state.next += 1;
             let id = state.next;
             let owned = state
@@ -547,7 +556,7 @@ impl Server {
     }
 
     fn detach(self: &Arc<Self>, room: &str, id: u64, end: End) {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let Some(existing) = state.rooms.get_mut(room) else {
             return;
         };
@@ -570,7 +579,7 @@ impl Server {
                 let grace = self.limits.grace;
                 tokio::spawn(async move {
                     sleep(grace).await;
-                    let mut state = server.state.lock().unwrap();
+                    let mut state = server.state.lock().unwrap_or_else(|e| e.into_inner());
                     if state
                         .rooms
                         .get(&room)
@@ -590,7 +599,7 @@ impl Server {
         let ticket = rand::random::<u64>();
         let (deliver, delivered) = oneshot::channel();
         let announced = {
-            let mut state = self.state.lock().unwrap();
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             let limits = &self.limits;
             match state.rooms.get_mut(&room) {
                 None => Err(Reply::Unknown),
@@ -627,7 +636,7 @@ impl Server {
         };
         let host = timeout(self.limits.accept, delivered).await;
         {
-            let mut state = self.state.lock().unwrap();
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             state.tickets.remove(&ticket);
             state.leave_pending(&room, generation);
         }
@@ -635,7 +644,7 @@ impl Server {
             return reply(&mut stream, &Reply::Away).await;
         };
         let reserved = {
-            let mut state = self.state.lock().unwrap();
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             state.take_pipe(&room, generation, self.limits.pipes_per_room)
         };
         match reserved {
@@ -648,17 +657,25 @@ impl Server {
             Err(error) => Err(error),
         };
         if let Err(error) = paired {
-            self.state.lock().unwrap().release_pipe(&room, generation);
+            self.state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .release_pipe(&room, generation);
             return Err(error);
         }
+        let guest_liveness = stream.liveness();
+        let host_liveness = host.liveness();
         let (guest_read, guest_write) = tokio::io::split(stream);
         let (host_read, host_write) = tokio::io::split(host);
         let limits = self.limits.clone();
         tokio::select! {
-            _ = pump(guest_read, host_write, &limits) => {}
-            _ = pump(host_read, guest_write, &limits) => {}
+            _ = pump(guest_read, host_write, guest_liveness, &limits) => {}
+            _ = pump(host_read, guest_write, host_liveness, &limits) => {}
         }
-        self.state.lock().unwrap().release_pipe(&room, generation);
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .release_pipe(&room, generation);
         drop(host_admission);
         Ok(())
     }
@@ -672,7 +689,7 @@ impl Server {
         ticket: u64,
     ) -> io::Result<()> {
         let ticket = {
-            let mut state = self.state.lock().unwrap();
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             let authorized = state.tickets.get(&ticket).is_some_and(|pending| {
                 pending.room == room
                     && state
@@ -702,17 +719,33 @@ async fn reply(stream: &mut RelayStream, message: &Reply) -> io::Result<()> {
     timeout(WRITE, write_frame(stream, message)).await?
 }
 
-async fn pump<R, W>(mut from: R, mut to: W, limits: &Limits) -> io::Result<()>
-where
-    R: AsyncRead + Unpin,
-    W: AsyncWrite + Unpin,
-{
+async fn pump(
+    mut from: ReadHalf<RelayStream>,
+    mut to: WriteHalf<RelayStream>,
+    liveness: Option<Arc<ws::Liveness>>,
+    limits: &Limits,
+) -> io::Result<()> {
     let mut buffer = vec![0; 16 * 1024];
     let rate = limits.bytes_per_second.max(1) as f64;
     let mut allowance = rate;
     let mut last = Instant::now();
     loop {
-        let read = timeout(limits.idle, from.read(&mut buffer)).await??;
+        let read = match timeout(limits.idle, from.read(&mut buffer)).await {
+            Ok(read) => read?,
+            Err(_)
+                if liveness
+                    .as_ref()
+                    .is_some_and(|liveness| !liveness.quiet_for(limits.idle)) =>
+            {
+                continue;
+            }
+            Err(_) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "A outra ponta parou de responder",
+                ));
+            }
+        };
         if read == 0 {
             return Ok(());
         }

@@ -13,9 +13,13 @@ pub const MAX_CANDIDATES: usize = 16;
 const STUN_MAGIC: u32 = 0x2112_A442;
 const STUN_BINDING_REQUEST: u16 = 0x0001;
 const STUN_BINDING_RESPONSE: u16 = 0x0101;
+const STUN_BINDING_ERROR: u16 = 0x0111;
 const ATTR_MAPPED_ADDRESS: u16 = 0x0001;
 const ATTR_XOR_MAPPED_ADDRESS: u16 = 0x0020;
 const PUNCH_PACKET: &[u8] = b"S2GPUNCH";
+const STUN_LOOKUP_MS: u64 = 1_000;
+const STUN_RETRY_MS: [u64; 4] = [0, 300, 700, 1_300];
+const STUN_BUDGET_MS: u64 = 2_200;
 
 pub fn bind_udp() -> io::Result<UdpSocket> {
     if let Ok(socket) = bind_dual_stack() {
@@ -76,6 +80,9 @@ pub async fn gather_candidates(socket: &UdpSocket, stun_enabled: bool) -> Vec<So
             if ip.is_loopback() || ip.is_unspecified() || ip.is_multicast() {
                 continue;
             }
+            if !fits_socket_family(local, ip) {
+                continue;
+            }
             if let IpAddr::V6(v6) = ip
                 && (v6.segments()[0] & 0xffc0) == 0xfe80
             {
@@ -94,6 +101,13 @@ pub async fn gather_candidates(socket: &UdpSocket, stun_enabled: bool) -> Vec<So
         out.push(loopback);
     }
     out
+}
+
+fn fits_socket_family(local: SocketAddr, ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => !v4.is_link_local(),
+        IpAddr::V6(_) => local.is_ipv6(),
+    }
 }
 
 pub fn filter_remote_candidates(raw: &[String], allow_loopback: bool) -> Vec<SocketAddr> {
@@ -132,8 +146,10 @@ pub fn parse_stun_response(packet: &[u8], expected_tx: &[u8; 12]) -> Option<Sock
     let msg_type = u16::from_be_bytes([packet[0], packet[1]]);
     let msg_len = u16::from_be_bytes([packet[2], packet[3]]) as usize;
     let magic = u32::from_be_bytes([packet[4], packet[5], packet[6], packet[7]]);
-    if msg_type != STUN_BINDING_RESPONSE
+    if msg_type == STUN_BINDING_ERROR
+        || msg_type != STUN_BINDING_RESPONSE
         || magic != STUN_MAGIC
+        || !msg_len.is_multiple_of(4)
         || &packet[8..20] != expected_tx
         || packet.len() < 20 + msg_len
     {
@@ -226,34 +242,85 @@ fn parse_mapped(val: &[u8]) -> Option<SocketAddr> {
     }
 }
 
+async fn resolve_stun_targets(local: SocketAddr, servers: &[&str]) -> Vec<SocketAddr> {
+    let mut pending = tokio::task::JoinSet::new();
+    for server in servers.iter().map(|server| server.to_string()) {
+        pending.spawn(async move {
+            tokio::time::timeout(
+                Duration::from_millis(STUN_LOOKUP_MS),
+                lookup_host(server.as_str()),
+            )
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .map(|addrs| addrs.collect::<Vec<_>>())
+            .unwrap_or_default()
+        });
+    }
+    let mut targets = Vec::new();
+    while let Some(joined) = pending.join_next().await {
+        let Ok(addrs) = joined else {
+            continue;
+        };
+        for addr in addrs {
+            if let Some(target) = normalize_for_socket(local, addr)
+                && stun_target_fits(local, target)
+                && !targets.contains(&target)
+            {
+                targets.push(target);
+            }
+        }
+    }
+    targets
+}
+
+fn stun_target_fits(local: SocketAddr, target: SocketAddr) -> bool {
+    target.is_ipv4() || local.is_ipv6()
+}
+
 pub(crate) async fn stun_discover(socket: &UdpSocket, servers: &[&str]) -> Option<SocketAddr> {
     let cloned = socket.try_clone().ok()?;
     let local = cloned.local_addr().ok()?;
     let async_sock = tokio::net::UdpSocket::from_std(cloned).ok()?;
+    let targets = resolve_stun_targets(local, servers).await;
+    if targets.is_empty() {
+        return None;
+    }
     let mut tx_id = [0u8; 12];
     rand::rng().fill_bytes(&mut tx_id);
     let request = build_stun_request(tx_id);
+    let start = tokio::time::Instant::now();
+    let deadline = start + Duration::from_millis(STUN_BUDGET_MS);
+    let mut buf = [0u8; 512];
 
-    for &server in servers {
-        let Ok(Ok(addrs)) =
-            tokio::time::timeout(Duration::from_millis(350), lookup_host(server)).await
-        else {
-            continue;
-        };
-        for addr in addrs.take(2) {
-            if let Some(target) = normalize_for_socket(local, addr) {
-                let _ = async_sock.send_to(&request, target).await;
+    for (attempt, &offset) in STUN_RETRY_MS.iter().enumerate() {
+        tokio::time::sleep_until(start + Duration::from_millis(offset)).await;
+        for &target in &targets {
+            let _ = async_sock.send_to(&request, target).await;
+        }
+        let window_end = STUN_RETRY_MS
+            .get(attempt + 1)
+            .map(|&next| start + Duration::from_millis(next))
+            .unwrap_or(deadline)
+            .min(deadline);
+        while tokio::time::Instant::now() < window_end {
+            let Ok(received) =
+                tokio::time::timeout_at(window_end, async_sock.recv_from(&mut buf)).await
+            else {
+                break;
+            };
+            let Ok((size, source)) = received else {
+                return None;
+            };
+            if !targets.contains(&source) {
+                continue;
+            }
+            if let Some(mapped) = parse_stun_response(&buf[..size], &tx_id) {
+                return Some(mapped);
             }
         }
-    }
-
-    let mut buf = [0u8; 512];
-    let deadline = tokio::time::Instant::now() + Duration::from_millis(700);
-    while let Ok(Ok((n, _))) =
-        tokio::time::timeout_at(deadline, async_sock.recv_from(&mut buf)).await
-    {
-        if let Some(mapped) = parse_stun_response(&buf[..n], &tx_id) {
-            return Some(mapped);
+        if tokio::time::Instant::now() >= deadline {
+            break;
         }
     }
     None
@@ -303,5 +370,78 @@ mod tests {
                 .iter()
                 .all(|c| c.port() == sock.local_addr().unwrap().port())
         );
+    }
+
+    fn stun_response(msg_type: u16, msg_len: u16, tx_id: &[u8; 12]) -> Vec<u8> {
+        let magic = STUN_MAGIC.to_be_bytes();
+        let ip = Ipv4Addr::new(198, 51, 100, 7);
+        let port: u16 = 5_000;
+        let mut packet = Vec::new();
+        packet.extend_from_slice(&msg_type.to_be_bytes());
+        packet.extend_from_slice(&msg_len.to_be_bytes());
+        packet.extend_from_slice(&magic);
+        packet.extend_from_slice(tx_id);
+        packet.extend_from_slice(&ATTR_XOR_MAPPED_ADDRESS.to_be_bytes());
+        packet.extend_from_slice(&8u16.to_be_bytes());
+        packet.push(0);
+        packet.push(0x01);
+        packet.extend_from_slice(&(port ^ ((STUN_MAGIC >> 16) as u16)).to_be_bytes());
+        let octets = ip.octets();
+        for i in 0..4 {
+            packet.push(octets[i] ^ magic[i]);
+        }
+        packet
+    }
+
+    #[test]
+    fn rejects_stun_error_responses_and_unaligned_message_lengths() {
+        let tx_id = [7u8; 12];
+        let expected = Some(SocketAddr::V4(SocketAddrV4::new(
+            Ipv4Addr::new(198, 51, 100, 7),
+            5_000,
+        )));
+        assert_eq!(
+            parse_stun_response(&stun_response(STUN_BINDING_RESPONSE, 12, &tx_id), &tx_id),
+            expected
+        );
+        assert_eq!(
+            parse_stun_response(&stun_response(STUN_BINDING_ERROR, 12, &tx_id), &tx_id),
+            None
+        );
+        assert_eq!(
+            parse_stun_response(&stun_response(STUN_BINDING_RESPONSE, 6, &tx_id), &tx_id),
+            None
+        );
+        assert_eq!(
+            parse_stun_response(
+                &stun_response(STUN_BINDING_RESPONSE, 12, &tx_id),
+                &[0u8; 12]
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn link_local_and_mismatched_families_never_become_candidates() {
+        let v4 = SocketAddr::from((Ipv4Addr::UNSPECIFIED, 1));
+        let v6 = SocketAddr::from((Ipv6Addr::UNSPECIFIED, 1));
+        assert!(!fits_socket_family(
+            v4,
+            IpAddr::V4(Ipv4Addr::new(169, 254, 3, 9))
+        ));
+        assert!(fits_socket_family(
+            v4,
+            IpAddr::V4(Ipv4Addr::new(192, 168, 0, 9))
+        ));
+        assert!(!fits_socket_family(v4, "fe80::1".parse().unwrap()));
+        assert!(!fits_socket_family(v4, "2001:db8::1".parse().unwrap()));
+        assert!(fits_socket_family(v6, "2001:db8::1".parse().unwrap()));
+        assert!(fits_socket_family(
+            v6,
+            IpAddr::V4(Ipv4Addr::new(192, 168, 0, 9))
+        ));
+        assert!(!stun_target_fits(v4, "[2001:db8::1]:3478".parse().unwrap()));
+        assert!(stun_target_fits(v4, "203.0.113.9:3478".parse().unwrap()));
+        assert!(stun_target_fits(v6, "[2001:db8::1]:3478".parse().unwrap()));
     }
 }

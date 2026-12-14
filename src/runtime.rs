@@ -99,6 +99,8 @@ pub struct View {
     pub peer_stream: Option<StreamProgress>,
     pub can_stream: bool,
     pub peer_streaming: bool,
+    pub peer_web: bool,
+    pub stream_invite: bool,
     pub shared_subtitle: Option<String>,
 }
 
@@ -253,6 +255,8 @@ struct Worker {
     stream_reconnect_at: Option<Instant>,
     stream_reconnect_attempts: u32,
     pending_stream_request: bool,
+    stream_invited: bool,
+    leftover_movie: bool,
     last_stream_request: Option<Instant>,
     last_web_offer: Option<Instant>,
     web_remux_cache: Option<(PathBuf, webrtc::CachedWebMedia)>,
@@ -328,6 +332,8 @@ impl Worker {
             stream_reconnect_at: None,
             stream_reconnect_attempts: 0,
             pending_stream_request: false,
+            stream_invited: false,
+            leftover_movie: false,
             last_stream_request: None,
             last_web_offer: None,
             web_remux_cache: None,
@@ -430,7 +436,7 @@ impl Worker {
             Command::ShareSubtitle => self.share_subtitle(None),
             Command::ShareSubtitlePath(path) => self.share_subtitle(Some(path)),
             Command::ClearSharedSubtitle => self.clear_shared_subtitle(true),
-            Command::StartStream => self.start_stream(),
+            Command::StartStream => self.ask_for_stream(),
             Command::StopStream => self.stop_stream(true),
             Command::HostAuto(port) => {
                 self.leave();
@@ -445,7 +451,7 @@ impl Worker {
             Command::Join(address, key) => self.join_direct(address, key),
             Command::HostInternet(relay) => self.host_internet(relay),
             Command::JoinCode { relay, code } => self.join_code(relay, code),
-            Command::Leave => self.leave(),
+            Command::Leave => self.return_home(),
             Command::Control(control) => self.control(control),
             Command::Volume(v) => self.player(player::Command::Volume(v.clamp(0.0, 100.0))),
             Command::Audio => self.player(player::Command::Audio),

@@ -80,29 +80,48 @@ impl Worker {
         let (active_id, was_active) = self.stop_stream_transport();
         let had_guest_stream = self.guest_stream.take().is_some();
         self.stream_reconnect_attempts = 0;
+        self.stream_invited = false;
         self.view.stream = StreamTelemetry::default();
         self.presence.streaming = false;
         self.presence.stream_progress = None;
         if had_guest_stream {
-            self.next_generation += 1;
-            self.set_generation(self.next_generation);
-            self.reset_operation();
-            self.player(player::Command::Stop);
-            *self.player.frames.lock().unwrap() = None;
-            self.view.player = player::Status::default();
-            self.view.file = None;
-            self.view.watching = false;
-            self.watching_media = None;
-            self.buffer_latch = super::sync::BufferLatch::Idle;
-            self.presence.file_name = None;
-            self.presence.media = None;
-            self.presence.ready = false;
-            self.presence.blocked = false;
-            self.presence.buffering = false;
+            self.unload_movie();
         }
         if notify_peer && (was_active || had_guest_stream) && self.view.connected {
-            self.send(Message::StreamStop { id: active_id });
+            self.send(Message::StreamStop {
+                id: active_id,
+                ended: true,
+            });
         }
+    }
+
+    pub(super) fn unload_movie(&mut self) {
+        self.next_generation += 1;
+        self.set_generation(self.next_generation);
+        self.reset_operation();
+        self.player(player::Command::Stop);
+        *self.player.frames.lock().unwrap() = None;
+        self.view.player = player::Status::default();
+        self.view.file = None;
+        self.view.watching = false;
+        self.watching_media = None;
+        self.buffer_latch = super::sync::BufferLatch::Idle;
+        self.presence.file_name = None;
+        self.presence.media = None;
+        self.presence.ready = false;
+        self.presence.blocked = false;
+        self.presence.buffering = false;
+    }
+
+    fn fail_stream(&mut self, error: String) {
+        let id = self.stream_id;
+        let guest = self.view.role == Role::Guest;
+        self.stop_stream(false);
+        if self.view.connected && (guest || self.host.guest_is_web()) {
+            self.send(Message::StreamStop { id, ended: guest });
+        }
+        self.view.stream.phase = StreamPhase::Error(error.clone());
+        self.view.notice = Some(error);
     }
 
     pub(super) fn on_control_disconnected(&mut self) {
@@ -221,7 +240,18 @@ impl Worker {
         }
     }
 
-    pub(super) fn start_stream(&mut self) {
+    pub(super) fn ask_for_stream(&mut self) {
+        if self.view.role == Role::Host {
+            if self.view.can_stream {
+                self.view.stream = StreamTelemetry::default();
+                self.stream_invited = true;
+            }
+        } else {
+            self.start_stream();
+        }
+    }
+
+    fn start_stream(&mut self) {
         if !self.view.connected {
             return;
         }
@@ -235,6 +265,7 @@ impl Worker {
                     return;
                 };
                 let _ = self.stop_stream_transport();
+                self.stream_invited = false;
                 let id = self.stream_id;
                 let duration = self.presence.duration;
                 let stun = self.view.internet;
@@ -316,6 +347,13 @@ impl Worker {
         if self.view.role != Role::Guest || !offer.valid() {
             return;
         }
+        if !self.view.stream.active {
+            self.send(Message::StreamStop {
+                id: offer.id,
+                ended: true,
+            });
+            return;
+        }
         let existing_cache = self
             .guest_stream
             .as_ref()
@@ -389,8 +427,8 @@ impl Worker {
         }
     }
 
-    pub(super) fn handle_stream_stop(&mut self, id: u64) {
-        if id == self.stream_id {
+    pub(super) fn handle_stream_stop(&mut self, id: u64, ended: bool) {
+        if ended || id == self.stream_id {
             if self.view.role == Role::Guest
                 && self
                     .guest_stream
@@ -466,10 +504,7 @@ impl Worker {
                 if self.view.role == Role::Guest && self.guest_stream.is_some() {
                     self.schedule_stream_reconnect(error);
                 } else {
-                    let notify = self.view.role == Role::Guest || self.host.guest_is_web();
-                    self.stop_stream(notify);
-                    self.view.stream.phase = StreamPhase::Error(error.clone());
-                    self.view.notice = Some(error);
+                    self.fail_stream(error);
                 }
             }
             _ => {}
@@ -554,10 +589,7 @@ impl Worker {
                 {
                     self.schedule_stream_reconnect(error);
                 } else {
-                    let notify = self.view.role == Role::Guest || self.host.guest_is_web();
-                    self.stop_stream(notify);
-                    self.view.stream.phase = StreamPhase::Error(error.clone());
-                    self.view.notice = Some(error);
+                    self.fail_stream(error);
                 }
             }
             _ => {}
@@ -609,5 +641,61 @@ mod tests {
         assert_eq!(worker.view.notice.as_deref(), Some("offline"));
         assert!(matches!(worker.view.stream.phase, StreamPhase::Error(_)));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn connected_worker(role: Role) -> (Worker, tokio::sync::mpsc::Receiver<Message>) {
+        let (player, _commands) = player::Player::test_channel();
+        let (tx, rx) = tokio::sync::mpsc::channel(16);
+        let mut worker = Worker::new(player, Instant::now());
+        worker.view.role = role;
+        worker.view.connected = true;
+        worker.outgoing = Some(tx);
+        (worker, rx)
+    }
+
+    #[test]
+    fn an_offer_that_arrives_after_the_guest_stopped_is_refused() {
+        let (mut worker, mut rx) = connected_worker(Role::Guest);
+        worker.handle_stream_offer(StreamOffer {
+            id: 9,
+            media: Media {
+                hash: "a".repeat(64),
+                bytes: 4096,
+            },
+            file_name: "filme.mkv".into(),
+            duration: 60.0,
+            chunk_size: 4096,
+            hash_table_digest: "b".repeat(64),
+            cert_fingerprint: "c".repeat(64),
+            candidates: vec!["127.0.0.1:4000".into()],
+        });
+        assert!(!worker.view.stream.active);
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(Message::StreamStop { id: 9, ended: true })
+        ));
+    }
+
+    #[test]
+    fn a_final_stop_ends_the_stream_even_with_another_id() {
+        let (mut worker, _rx) = connected_worker(Role::Host);
+        worker.stream_id = 4;
+        worker.view.stream.active = true;
+        worker.handle_stream_stop(3, false);
+        assert!(worker.view.stream.active);
+        worker.handle_stream_stop(3, true);
+        assert!(!worker.view.stream.active);
+    }
+
+    #[test]
+    fn the_host_shortcut_only_invites_and_can_be_cancelled() {
+        let (mut worker, mut rx) = connected_worker(Role::Host);
+        worker.view.can_stream = true;
+        worker.ask_for_stream();
+        assert!(worker.stream_invited);
+        assert!(!worker.view.stream.active);
+        worker.stop_stream(true);
+        assert!(!worker.stream_invited);
+        assert!(rx.try_recv().is_err());
     }
 }

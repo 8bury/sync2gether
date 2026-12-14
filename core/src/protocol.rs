@@ -353,6 +353,10 @@ pub struct Presence {
     pub web_stream: bool,
     #[serde(default)]
     pub web_remux: bool,
+    #[serde(default)]
+    pub web_host: bool,
+    #[serde(default)]
+    pub stream_invite: bool,
 }
 impl Presence {
     pub fn valid(&self) -> bool {
@@ -512,6 +516,8 @@ pub enum Message {
     StreamAnswer(Box<StreamAnswer>),
     StreamStop {
         id: u64,
+        #[serde(default)]
+        ended: bool,
     },
     Bye,
     WebStreamOffer(Box<WebStreamOffer>),
@@ -642,6 +648,17 @@ mod tests {
         assert!(matches!(
             serde_json::from_str::<Message>(&json).unwrap(),
             Message::WebStreamOffer(offer) if offer.id == 9
+        ));
+    }
+
+    #[test]
+    fn a_stream_stop_from_an_older_version_is_not_a_final_one() {
+        assert!(matches!(
+            serde_json::from_str::<Message>(r#"{"StreamStop":{"id":7}}"#).unwrap(),
+            Message::StreamStop {
+                id: 7,
+                ended: false
+            }
         ));
     }
 

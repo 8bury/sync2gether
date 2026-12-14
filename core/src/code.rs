@@ -48,7 +48,8 @@ impl Code {
         )
     }
     pub fn parse(input: &str) -> Option<Self> {
-        let folded: String = input.trim().chars().map(fold).collect();
+        let code = input.rsplit_once('#').map_or(input, |(_, code)| code);
+        let folded: String = code.trim().chars().map(fold).collect();
         let parts: Vec<&str> = folded
             .split(|c: char| c == '-' || c == '.' || c.is_whitespace())
             .filter(|part| !part.is_empty())
@@ -123,6 +124,8 @@ mod tests {
             "4821-agua-lua",
             "4821.agua.lua",
             "4821 - agua - lua",
+            "https://sync2gether.pedrosales.dev/#4821-agua-lua",
+            " http://localhost:8080/#4821-agua-lua ",
         ] {
             assert_eq!(Code::parse(typed).as_ref(), Some(&code), "{typed}");
         }

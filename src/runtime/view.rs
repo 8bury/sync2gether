@@ -22,6 +22,8 @@ impl Worker {
         self.view.paused_by = None;
         self.view.peer_streaming = false;
         self.view.peer_stream = None;
+        self.view.peer_web = false;
+        self.view.stream_invite = false;
         self.view.can_stream = false;
         self.view.preparing = false;
         self.view.scheduled = false;
@@ -43,6 +45,8 @@ impl Worker {
                 self.view.peer_buffering = peer.buffering;
                 self.view.peer_streaming = peer.streaming;
                 self.view.peer_stream = peer.stream_progress.clone();
+                self.view.peer_web = peer.web_guest || peer.web_host;
+                self.view.stream_invite = peer.stream_invite;
             }
             self.view.waiting_buffer = state.waiting_buffer;
             self.view.paused_by = state.paused_by.filter(|_| state.paused);
@@ -53,9 +57,10 @@ impl Worker {
                         self.local_media.is_some()
                             && self.presence.media.is_some()
                             && !self.view.loading
-                            && !state.guest.web_guest
                     }
-                    Role::Guest => state.host.media.is_some() && !state.host.loading,
+                    Role::Guest => {
+                        state.host.media.is_some() && !state.host.loading && !state.host.web_host
+                    }
                     Role::Local => false,
                 };
             self.view.peer_ready = if self.view.role == Role::Host {
@@ -66,6 +71,10 @@ impl Worker {
             self.view.matched = self.view.connected
                 && state.host.media.is_some()
                 && state.host.media == state.guest.media;
+            if self.view.role == Role::Host {
+                self.stream_invited &= !self.view.matched;
+                self.view.stream_invite = self.stream_invited;
+            }
             self.view.ready = self.view.matched
                 && state.host.ready
                 && state.guest.ready

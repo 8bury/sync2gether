@@ -56,6 +56,8 @@ pub struct View {
     pub streaming: bool,
     pub guest_streaming: bool,
     pub guest_stream_progress: Option<StreamProgress>,
+    pub guest_web: bool,
+    pub stream_invite: bool,
     pub matched: bool,
     pub mismatch: bool,
     pub paused: bool,
@@ -107,6 +109,7 @@ pub struct BrowserHost {
     web_stream: bool,
     web_remux: bool,
     streaming_active: bool,
+    stream_invited: bool,
     active_stream_id: Option<u64>,
     last_heartbeat: f64,
     last_correct: f64,
@@ -144,6 +147,7 @@ impl BrowserHost {
             web_stream: false,
             web_remux: false,
             streaming_active: false,
+            stream_invited: false,
             active_stream_id: None,
             last_heartbeat: f64::NEG_INFINITY,
             last_correct: f64::NEG_INFINITY,
@@ -387,7 +391,27 @@ impl BrowserHost {
         self.drain_link_commands();
     }
 
+    pub fn invite_stream(&mut self, invited: bool, now: f64) {
+        self.now = now;
+        self.stream_invited = invited && self.web_stream && self.host.guest_is_web();
+        self.sync_inputs();
+        if self.host.is_connected() {
+            self.host.publish(now);
+        }
+        self.flush_host();
+        self.drain_link_commands();
+    }
+
+    pub fn end_stream(&mut self, now: f64) {
+        let id = self.active_stream_id.unwrap_or(0);
+        self.close_stream(id, true, now);
+    }
+
     pub fn stop_stream(&mut self, id: u64, now: f64) {
+        self.close_stream(id, false, now);
+    }
+
+    fn close_stream(&mut self, id: u64, ended: bool, now: f64) {
         self.now = now;
         let stop_id = if id != 0 {
             Some(id)
@@ -399,7 +423,7 @@ impl BrowserHost {
         }
         self.streaming_active = false;
         if let Some(id) = stop_id {
-            let reply = Message::StreamStop { id };
+            let reply = Message::StreamStop { id, ended };
             if self.host.can_send(&reply) {
                 let _ = self.link.send(&reply);
             }
@@ -519,6 +543,8 @@ impl BrowserHost {
             streaming: self.streaming_active,
             guest_streaming: connected && guest.streaming,
             guest_stream_progress: connected.then(|| guest.stream_progress.clone()).flatten(),
+            guest_web: connected && guest.web_guest,
+            stream_invite: self.stream_invited,
             matched,
             mismatch,
             paused: state.paused,
@@ -559,6 +585,7 @@ impl BrowserHost {
             self.commands.push(Command::StreamStop { id });
         }
         self.streaming_active = false;
+        self.stream_invited = false;
     }
 
     fn sync_inputs(&mut self) {
@@ -567,6 +594,8 @@ impl BrowserHost {
         presence.streaming = self.streaming_active;
         presence.web_stream = self.web_stream && presence.media.is_some();
         presence.web_remux = presence.web_stream && self.web_remux;
+        presence.web_host = true;
+        presence.stream_invite = self.stream_invited;
     }
 
     fn link_event(&mut self, event: LinkEvent) {
@@ -659,19 +688,26 @@ impl BrowserHost {
                             self.commands.push(Command::StreamStop { id: old_id });
                         }
                         self.streaming_active = true;
+                        self.stream_invited = false;
                         self.commands.push(Command::WebStreamOffer {
                             id: offer.id,
                             sdp: offer.sdp,
                         });
                     } else {
-                        let reply = Message::StreamStop { id: offer.id };
+                        let reply = Message::StreamStop {
+                            id: offer.id,
+                            ended: false,
+                        };
                         if self.host.can_send(&reply) {
                             let _ = self.link.send(&reply);
                         }
                     }
                 }
-                HostOutput::StreamStop { id } => {
-                    if self.active_stream_id == Some(id) {
+                HostOutput::StreamStop { id, ended } => {
+                    if let Some(id) = self
+                        .active_stream_id
+                        .filter(|current| ended || *current == id)
+                    {
                         self.active_stream_id = None;
                         self.streaming_active = false;
                         self.commands.push(Command::StreamStop { id });

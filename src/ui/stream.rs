@@ -148,7 +148,8 @@ pub(super) fn preparation_strip(
     if view.role == Role::Local || !view.connected {
         return;
     }
-    let t = &tr(ui).stream;
+    let strings = tr(ui);
+    let t = &strings.stream;
     if view.stream.active {
         active_card(ui, colors, view, actions);
         return;
@@ -168,7 +169,7 @@ pub(super) fn preparation_strip(
                                 .wrap(),
                         );
                     });
-                    if view.can_stream {
+                    if view.can_stream && view.role == Role::Guest {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if kit::Button::new(kit::Kind::Secondary, t.retry)
                                 .size(kit::Size::Small)
@@ -183,20 +184,50 @@ pub(super) fn preparation_strip(
             });
         return;
     }
+    if view.role == Role::Guest
+        && view.peer_web
+        && view.peer_verified
+        && view.file.is_none()
+        && !view.loading
+    {
+        ui.add(
+            egui::Label::new(
+                RichText::new(t.web_host_hint)
+                    .size(13.0)
+                    .color(colors.muted),
+            )
+            .wrap(),
+        );
+        return;
+    }
     if !view.can_stream || view.matched {
         return;
     }
-    let (title, button_label, kind) = if view.role == Role::Guest {
+    let peer = view.peer_name.as_deref();
+    let (title, button_label, kind, command) = if view.role == Role::Guest {
         (
-            t.guest_offer_title,
+            if view.stream_invite {
+                (t.guest_invited)(peer.unwrap_or(strings.common.other_person))
+            } else {
+                t.guest_offer_title.to_owned()
+            },
             t.guest_offer_button,
             kit::Kind::Primary,
+            Command::StartStream,
+        )
+    } else if view.stream_invite {
+        (
+            (t.invite_sent)(peer.unwrap_or(strings.common.other_person_object)),
+            t.cancel_invite,
+            kit::Kind::Ghost,
+            Command::StopStream,
         )
     } else {
         (
-            t.host_offer_title,
+            t.host_offer_title.to_owned(),
             t.host_offer_button,
             kit::Kind::Secondary,
+            Command::StartStream,
         )
     };
     egui::Frame::new()
@@ -213,25 +244,25 @@ pub(super) fn preparation_strip(
                     let bw = button.natural_width(ui);
                     let text_w = (ui.available_width() - bw - 16.0).max(120.0);
                     ui.allocate_ui(egui::vec2(text_w, 40.0), |ui| {
-                        ui.label(strong(ui, title).size(13.5));
+                        ui.add(egui::Label::new(strong(ui, &title).size(13.5)).wrap());
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if button.show(ui, colors).clicked() {
-                            actions.push(Command::StartStream);
+                            actions.push(command);
                         }
                     });
                 });
             } else {
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 8.0;
-                    ui.label(strong(ui, title).size(13.5));
+                    ui.add(egui::Label::new(strong(ui, &title).size(13.5)).wrap());
                     if kit::Button::new(kind, button_label)
                         .size(kit::Size::Medium)
                         .fill_width(ui)
                         .show(ui, colors)
                         .clicked()
                     {
-                        actions.push(Command::StartStream);
+                        actions.push(command);
                     }
                 });
             }
@@ -242,13 +273,21 @@ fn active_card(ui: &mut egui::Ui, colors: Palette, view: &View, actions: &mut Ve
     let strings = tr(ui);
     let t = &strings.stream;
     let m = PanelMetrics::from_view(view);
+    let peer = view.peer_name.as_deref();
+    let sending = (t.sending)(peer.unwrap_or(strings.common.other_person_object));
+    let asked = (t.peer_asked)(peer.unwrap_or(strings.common.other_person));
     let (phase_label, busy, warn) = match &m.phase {
+        StreamPhase::Offering if m.is_sender => (asked.as_str(), true, false),
         StreamPhase::Offering => (strings.common.preparing_stream, true, false),
         StreamPhase::Connecting => (t.opening, true, false),
         StreamPhase::Probing => (t.probing, true, false),
         StreamPhase::Reconnecting => (strings.common.reconnecting_stream, true, true),
         StreamPhase::Streaming => (
-            if m.is_sender { t.sending } else { t.receiving },
+            if m.is_sender {
+                sending.as_str()
+            } else {
+                t.receiving
+            },
             false,
             false,
         ),
@@ -392,6 +431,7 @@ pub(super) fn room_section(
         );
     }
     if has_error
+        && view.role == Role::Guest
         && view.can_stream
         && kit::Button::new(kit::Kind::Secondary, strings.common.reconnect_p2p)
             .size(kit::Size::Small)

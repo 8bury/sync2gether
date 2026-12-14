@@ -103,7 +103,7 @@ pub enum HostOutput {
     StreamRequest,
     StreamAnswer(Box<StreamAnswer>),
     WebStreamOffer(Box<WebStreamOffer>),
-    StreamStop { id: u64 },
+    StreamStop { id: u64, ended: bool },
     SubtitleRequest { track: u8 },
 }
 
@@ -427,8 +427,8 @@ impl Host {
             Message::StreamAnswer(answer) if answer.valid() => {
                 self.outputs.push(HostOutput::StreamAnswer(answer));
             }
-            Message::StreamStop { id } => {
-                self.outputs.push(HostOutput::StreamStop { id });
+            Message::StreamStop { id, ended } => {
+                self.outputs.push(HostOutput::StreamStop { id, ended });
             }
             _ => {
                 self.on_disconnected(now);

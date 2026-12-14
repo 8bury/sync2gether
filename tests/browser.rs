@@ -568,11 +568,26 @@ async fn play_in_sync(firefox: &mut Browser, host: &Runtime, view: &mut View) {
     firefox
         .until(
             "pronto para reproduzir",
-            "!document.getElementById('toggle').disabled && document.getElementById('status').textContent.startsWith('Pronto')",
+            "!document.getElementById('start-watching').disabled && document.getElementById('status').textContent.startsWith('Pronto')",
         )
         .await;
+    assert_eq!(
+        firefox
+            .eval("!document.getElementById('prepare').hidden && document.getElementById('stage').hidden")
+            .await,
+        json!(true),
+        "o navegador deve esperar na preparação até alguém começar"
+    );
+    latest(host, view);
+    assert!(!view.watching, "o anfitrião também espera na preparação");
     firefox
-        .eval("document.getElementById('video').muted = true; document.getElementById('toggle').click(); true")
+        .eval("document.getElementById('video').muted = true; document.getElementById('start-watching').click(); true")
+        .await;
+    firefox
+        .until(
+            "entrar no player ao começar",
+            "!document.getElementById('stage').hidden",
+        )
         .await;
     host_until(host, view, "reproduzir", |v| {
         !v.player.paused && v.player.position > 1.0
@@ -614,6 +629,12 @@ async fn play_in_sync(firefox: &mut Browser, host: &Runtime, view: &mut View) {
             "pausar no navegador",
             "document.getElementById('video').paused",
         )
+        .await;
+}
+
+async fn leave_room(browser: &mut Browser) {
+    browser
+        .eval("document.getElementById('leave').click(); document.getElementById('confirm-leave-btn').click(); true")
         .await;
 }
 
@@ -682,7 +703,39 @@ async fn own_copy(mut firefox: Browser) {
     firefox
         .eval("document.getElementById('leave').click(); true")
         .await;
+    assert_eq!(
+        firefox
+            .eval("document.getElementById('confirm-leave').open")
+            .await,
+        json!(true),
+        "sair da sala pede confirmação"
+    );
+    firefox
+        .eval("document.getElementById('confirm-stay').click(); true")
+        .await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    latest(&host, &mut view);
+    assert!(view.connected, "continuar na sala mantém a conexão");
+    firefox
+        .eval("document.getElementById('change-file').click(); true")
+        .await;
+    firefox
+        .until(
+            "voltar ao filme sem trocar o arquivo",
+            "!document.getElementById('prepare').hidden && document.getElementById('start-watching').textContent === 'Voltar ao filme'",
+        )
+        .await;
+    firefox
+        .eval("document.getElementById('start-watching').click(); true")
+        .await;
+    firefox
+        .until("player de novo", "!document.getElementById('stage').hidden")
+        .await;
+    leave_room(&mut firefox).await;
     host_until(&host, &mut view, "saída do navegador", |v| !v.connected).await;
+    firefox
+        .until("tela inicial", "!document.getElementById('entry').hidden")
+        .await;
 }
 
 async fn streaming(mut firefox: Browser) {
@@ -706,9 +759,18 @@ async fn streaming(mut firefox: Browser) {
     tokio::time::sleep(Duration::from_secs(1)).await;
     latest(&host, &mut view);
     assert!(
-        !view.can_stream,
-        "o botão de streaming QUIC deve sumir para convidados no navegador"
+        view.can_stream && view.peer_web,
+        "o anfitrião pode convidar quem está no navegador"
     );
+    host.commands.send(Command::StartStream).await.unwrap();
+    firefox
+        .until(
+            "convite do anfitrião",
+            "document.getElementById('copy-status').textContent.includes('convidou você')",
+        )
+        .await;
+    latest(&host, &mut view);
+    assert!(view.stream_invite && !view.stream.active);
     firefox
         .eval("document.getElementById('stream').click(); true")
         .await;
@@ -726,6 +788,40 @@ async fn streaming(mut firefox: Browser) {
     firefox
         .eval("(() => { const v = document.getElementById('video'); return v.duration > 15; })()")
         .await;
+
+    firefox
+        .eval("document.getElementById('stop-stream').click(); true")
+        .await;
+    host_until(&host, &mut view, "navegador parar o streaming", |v| {
+        v.connected && !v.stream.active && !v.matched && !v.watching
+    })
+    .await;
+    firefox
+        .until(
+            "preparação depois de parar",
+            "!document.getElementById('prepare').hidden && document.getElementById('stream').textContent === 'Assistir por streaming'",
+        )
+        .await;
+    firefox
+        .eval("document.getElementById('stream').click(); true")
+        .await;
+    host_until(&host, &mut view, "streaming de novo", |v| {
+        v.matched && v.peer_ready && v.stream.phase == StreamPhase::Streaming
+    })
+    .await;
+    host.commands.send(Command::StopStream).await.unwrap();
+    firefox
+        .until(
+            "anfitrião parar o streaming",
+            "document.getElementById('copy-status').textContent.includes('encerrou o streaming')",
+        )
+        .await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    latest(&host, &mut view);
+    assert!(
+        !view.stream.active && !view.matched,
+        "o navegador não reconecta depois que o anfitrião para"
+    );
 }
 
 async fn streaming_mkv(mut browser: Browser) {
@@ -832,9 +928,7 @@ async fn streaming_mkv(mut browser: Browser) {
             &format!("(async () => {{ const [dirs, files] = await {STREAM_CACHE}; return dirs === 1 && files >= 4; }})()"),
         )
         .await;
-    browser
-        .eval("document.getElementById('leave').click(); true")
-        .await;
+    leave_room(&mut browser).await;
     browser
         .until(
             "cache do streaming apagado ao sair da sala",

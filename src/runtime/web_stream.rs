@@ -17,7 +17,10 @@ impl Worker {
             self.presence.media.clone(),
             self.presence.file_name.clone(),
         ) else {
-            self.send(Message::StreamStop { id: offer.id });
+            self.send(Message::StreamStop {
+                id: offer.id,
+                ended: false,
+            });
             return;
         };
         let busy = self.stream_task.is_some()
@@ -29,9 +32,13 @@ impl Worker {
             .last_web_offer
             .is_some_and(|at| at.elapsed() < WEB_OFFER_COOLDOWN);
         if busy && cooling {
-            self.send(Message::StreamStop { id: offer.id });
+            self.send(Message::StreamStop {
+                id: offer.id,
+                ended: false,
+            });
             return;
         }
+        self.stream_invited = false;
         self.last_web_offer = Some(Instant::now());
         let _ = self.stop_stream_transport();
         let id = offer.id;

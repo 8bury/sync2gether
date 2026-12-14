@@ -536,6 +536,42 @@ body.in-player .ghost:hover:not(:disabled) {
   display: flex;
   justify-content: center;
 }
+.stream-invite {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  text-align: center;
+}
+.stream-invite p {
+  margin: 0;
+}
+.confirm {
+  width: min(400px, calc(100vw - 32px));
+  padding: 24px;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-window);
+}
+.confirm::backdrop {
+  background: rgb(0 0 0 / 0.6);
+}
+.confirm-title {
+  margin: 0 0 8px;
+  font-size: var(--text-heading);
+  font-weight: 500;
+}
+.confirm-detail {
+  margin: 0 0 20px;
+  font-size: var(--text-body);
+}
+.confirm-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
 .host-stream-strip {
   width: 100%;
   background: var(--surface);

@@ -18,7 +18,7 @@ As salas na rede local ficam nas opções avançadas, descritas em
    servidor, avisa e tenta de novo. O filme é escolhido na etapa seguinte, quando a outra
    pessoa entrar.
 2. O anfitrião envia o código por qualquer mensageiro. O convidado abre
-   **Entrar com código**, digita o código e clica em **Entrar** (ou Enter). Maiúsculas,
+   **Entrar com código**, digita o código ou cola o link da sala e clica em **Entrar** (ou Enter). Maiúsculas,
    acentos e espaços no lugar dos hífens são aceitos. O botão só fica disponível
    com o número e duas palavras da lista. Enquanto a sala responde, o botão
    mostra **Entrando** e **Cancelar**, no cabeçalho, desiste da tentativa.
@@ -29,7 +29,16 @@ As salas na rede local ficam nas opções avançadas, descritas em
    fecha por segurança. Há uma vaga de convidado por vez.
 4. Cada pessoa escolhe sua cópia do filme e aguarda a verificação. O botão
    **Começar a assistir** só fica disponível quando a sessão estiver pronta;
-   qualquer participante pode iniciar. O app não dá play automaticamente.
+   qualquer participante pode iniciar, e os dois entram no player juntos. O app
+   não dá play automaticamente.
+
+Quem não tem o arquivo clica em **Assistir por streaming P2P**: o pedido parte
+sempre de quem vai receber. O anfitrião vê **Ana pediu para assistir por
+streaming** e depois **Enviando o filme para Ana**, com **Parar** ao lado; não
+é preciso aceitar. Se preferir, o anfitrião clica em **Convidar para assistir
+por streaming**: a outra pessoa vê o convite e o envio só começa quando ela
+aceitar. **Cancelar convite** desfaz. Quando a sala foi criada no navegador, o
+streaming só funciona para quem também abre o link no navegador, e o app avisa.
 
 Depois da entrada, o código da sala fica discreto no cabeçalho; um clique copia.
 
@@ -88,7 +97,9 @@ voltar é sair: a ação se chama **Encerrar sala** no anfitrião e **Sair da sa
 no convidado. Com a outra pessoa conectada, o app pergunta antes (**Encerrar a
 sala?** ou **Sair da sala?**) e oferece **Continuar na sala**; sozinho na sala,
 sai na hora. A tela inicial permite continuar um filme que ficou carregado após
-sair.
+sair. Esse filme não segue para outra sala: ao criar ou entrar em uma nova, a
+escolha recomeça do zero. Um filme aberto na tela inicial depois disso é
+mantido ao criar a sala.
 Durante a reprodução, o vídeo ocupa a janela sem rolagem. No canto superior
 direito, dois círculos, o nome e o estado mostram a presença: **Ana em
 sincronia** com a conexão ativa, ou **reconectando** (no anfitrião,
@@ -190,7 +201,8 @@ janelas menores, o ícone abre o menu de volume. O ícone de legendas abre o men
 de faixas; quando você é o anfitrião, esse menu e o painel da sala também
 permitem compartilhar um arquivo de legenda `.srt` ou `.vtt` (até 1 MiB) pelo
 canal cifrado da sala, carregando-o no seu player e enviando-o ao convidado no
-navegador. O título omite a extensão de vídeo. Avisos sobre
+navegador. Com o convidado no app, a legenda não é enviada: o menu mostra
+**Abrir legenda neste PC** e cada pessoa abre o próprio arquivo. O título omite a extensão de vídeo. Avisos sobre
 reconexão, preparação e falhas aparecem sobre o vídeo quando necessários;
 o estado normal da sessão fica nos detalhes da sala.
 

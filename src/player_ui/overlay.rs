@@ -643,7 +643,7 @@ pub(super) fn draw_center_loading(
     let bounds = safe_rect.shrink(8.0);
     let card_width = bounds.width().clamp(200.0, 380.0);
     let card_id = ui.id().with("player_loading_card");
-    let default_h = if stream_error.is_some() && view.can_stream {
+    let default_h = if stream_error.is_some() && view.can_stream && view.role == Role::Guest {
         118.0
     } else if detail.is_some() {
         80.0
@@ -700,7 +700,7 @@ pub(super) fn draw_center_loading(
                                 .wrap(),
                         );
                     }
-                    if stream_error.is_some() && view.can_stream {
+                    if stream_error.is_some() && view.can_stream && view.role == Role::Guest {
                         ui.add_space(2.0);
                         if kit::Button::new(kit::Kind::Primary, strings.common.reconnect_p2p)
                             .glyph(Glyph::Refresh)

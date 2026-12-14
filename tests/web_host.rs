@@ -293,7 +293,7 @@ struct GuestHarness {
     connect_at: Option<f64>,
     prepared: Vec<(u64, f64)>,
     scheduled: Vec<(u64, f64)>,
-    stream_stopped: Vec<u64>,
+    stream_stopped: Vec<(u64, bool)>,
 }
 
 impl GuestHarness {
@@ -341,8 +341,8 @@ impl GuestHarness {
                 GuestCommand::Schedule { token, at } => {
                     self.scheduled.push((token, at));
                 }
-                GuestCommand::StreamStopped { id } => {
-                    self.stream_stopped.push(id);
+                GuestCommand::StreamStopped { id, ended } => {
+                    self.stream_stopped.push((id, ended));
                 }
                 _ => {}
             }
@@ -643,6 +643,75 @@ async fn browser_host_and_browser_guest_sync_resume_and_reclaim_room() {
         id: 77,
         sdp: "v=0\r\n".into(),
     };
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn browser_host_invites_to_stream_and_either_side_can_end_it() {
+    let (_tcp, web) = start_relay().await;
+    let mut host = HostHarness::new(web);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while host.host.code().is_none() {
+        assert!(Instant::now() < deadline, "host não recebeu código");
+        host.step().await;
+    }
+    let mut guest = GuestHarness::new(&host.host.code().unwrap(), web);
+    while !(host.host.is_connected() && guest.guest.is_connected()) {
+        assert!(Instant::now() < deadline, "não conectaram");
+        host.step().await;
+        guest.step().await;
+    }
+    host.host
+        .set_media(Some(sample_media()), Some("Filme.mp4".into()), host.now());
+    while !(host.host.view().guest_web && guest.guest.view().host_web_stream) {
+        assert!(Instant::now() < deadline, "streaming não ficou disponível");
+        host.step().await;
+        guest.step().await;
+    }
+
+    host.host.invite_stream(true, host.now());
+    while !guest.guest.view().stream_invite {
+        assert!(Instant::now() < deadline, "convite não chegou");
+        host.step().await;
+        guest.step().await;
+    }
+    host.host.invite_stream(false, host.now());
+    while guest.guest.view().stream_invite {
+        assert!(Instant::now() < deadline, "convite não foi cancelado");
+        host.step().await;
+        guest.step().await;
+    }
+
+    let sdp = "v=0\r\na=fingerprint:sha-256 AA:BB\r\n";
+    host.host.invite_stream(true, host.now());
+    assert!(guest.guest.stream_offer(11, sdp.into(), guest.now()));
+    while !host.host.view().streaming {
+        assert!(Instant::now() < deadline, "pedido não chegou");
+        host.step().await;
+        guest.step().await;
+    }
+    assert!(!host.host.view().stream_invite);
+
+    host.host.end_stream(host.now());
+    while guest.stream_stopped.is_empty() {
+        assert!(Instant::now() < deadline, "fim do streaming não chegou");
+        host.step().await;
+        guest.step().await;
+    }
+    assert!(guest.stream_stopped[0].1, "o fim pedido é definitivo");
+
+    assert!(!host.host.view().streaming);
+    assert!(guest.guest.stream_offer(13, sdp.into(), guest.now()));
+    while !host.host.view().streaming {
+        assert!(Instant::now() < deadline, "segundo pedido não chegou");
+        host.step().await;
+        guest.step().await;
+    }
+    guest.guest.stop_stream(guest.now());
+    while host.host.view().streaming {
+        assert!(Instant::now() < deadline, "convidado não parou o streaming");
+        host.step().await;
+        guest.step().await;
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

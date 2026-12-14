@@ -1922,6 +1922,99 @@ fn p2p_streaming_strip_renders_and_emits_commands_without_overflow() {
 }
 
 #[test]
+fn streaming_is_an_invite_from_the_host_and_a_request_from_the_guest() {
+    use sync2gether::{
+        runtime::{Command, Role, View},
+        stream::{StreamPhase, StreamTelemetry},
+    };
+    let ctx = pt_br();
+    ui::configure_theme(&ctx, false);
+    let mut inputs = ui::Inputs::default();
+    let size = [960.0, 720.0];
+    let mut host = View {
+        role: Role::Host,
+        connected: true,
+        peer_name: Some("Ana".into()),
+        file: Some("Filme.mkv".into()),
+        verified: true,
+        can_stream: true,
+        ..Default::default()
+    };
+    let invite = "Convidar para assistir por streaming";
+    let actions = click_label_at_size(&ctx, &host, &mut inputs, invite, size);
+    assert!(matches!(actions.as_slice(), [Command::StartStream]));
+
+    host.stream_invite = true;
+    let text = preparation_frame(&host, size, false);
+    assert!(text.contains("Convite enviado. O envio começa quando Ana aceitar."));
+    let actions = click_label_at_size(&ctx, &host, &mut inputs, "Cancelar convite", size);
+    assert!(matches!(actions.as_slice(), [Command::StopStream]));
+
+    host.stream_invite = false;
+    host.stream = StreamTelemetry {
+        active: true,
+        is_sender: true,
+        phase: StreamPhase::Offering,
+        ..Default::default()
+    };
+    let text = preparation_frame(&host, size, false);
+    assert!(text.contains("Ana pediu para assistir por streaming. Preparando"));
+    host.stream.phase = StreamPhase::Streaming;
+    let text = preparation_frame(&host, size, false);
+    assert!(text.contains("Enviando o filme para Ana"));
+    let actions = click_label_at_size(&ctx, &host, &mut inputs, "Parar", size);
+    assert!(matches!(actions.as_slice(), [Command::StopStream]));
+
+    let mut guest = View {
+        role: Role::Guest,
+        connected: true,
+        peer_name: Some("Ana".into()),
+        peer_file: Some("Filme.mkv".into()),
+        peer_verified: true,
+        can_stream: true,
+        stream_invite: true,
+        ..Default::default()
+    };
+    let text = preparation_frame(&guest, size, false);
+    assert!(text.contains("Ana convidou você para assistir por streaming."));
+
+    guest.can_stream = false;
+    guest.stream_invite = false;
+    guest.peer_web = true;
+    let text = preparation_frame(&guest, size, false);
+    assert!(text.contains("Esta sala foi criada no navegador."));
+    assert!(!text.contains("Assistir por streaming P2P"));
+}
+
+#[test]
+fn pasting_the_room_link_fills_the_code_field() {
+    use sync2gether::runtime::View;
+    let ctx = pt_br();
+    let view = View::default();
+    let mut inputs = ui::Inputs::default();
+    inputs.screen = ui::Screen::Join;
+    preparation_text_of(&ctx, &view, &mut inputs);
+    ctx.memory_mut(|memory| memory.request_focus(egui::Id::new("room_code")));
+    let mut output = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(960.0, 800.0),
+            )),
+            events: vec![egui::Event::Paste(
+                "https://assistir.example/#4821-gato-lua".into(),
+            )],
+            ..Default::default()
+        },
+        |root| {
+            let _ = ui::draw_live(root, &view, &mut inputs, None);
+        },
+    );
+    output.textures_delta.clear();
+    assert_eq!(inputs.code, "4821-gato-lua");
+}
+
+#[test]
 fn p2p_preparation_card_and_player_buffering_overlay_render_cleanly() {
     use sync2gether::{
         player::Status,

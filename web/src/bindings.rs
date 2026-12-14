@@ -291,6 +291,12 @@ impl WebHost {
     pub fn stop_stream(&mut self, id: u32, now: f64) {
         self.0.stop_stream(id.into(), now);
     }
+    pub fn end_stream(&mut self, now: f64) {
+        self.0.end_stream(now);
+    }
+    pub fn invite_stream(&mut self, invited: bool, now: f64) {
+        self.0.invite_stream(invited, now);
+    }
 }
 
 #[wasm_bindgen]

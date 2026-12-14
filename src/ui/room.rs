@@ -178,8 +178,17 @@ pub(super) fn room_contents(
             actions.push(Command::Open);
         }
         if view.role == Role::Host && view.file.is_some() {
+            let shares = !view.connected || view.peer_web;
             ui.add_space(12.0);
-            section_label(ui, colors, strings.player.shared_subtitle);
+            section_label(
+                ui,
+                colors,
+                if shares {
+                    strings.player.shared_subtitle
+                } else {
+                    strings.player.local_subtitle
+                },
+            );
             if let Some(name) = &view.shared_subtitle {
                 ui.add(egui::Label::new(name).truncate())
                     .on_hover_text(name);
@@ -193,16 +202,34 @@ pub(super) fn room_contents(
                     actions.push(Command::ShareSubtitle);
                 }
                 ui.add_space(4.0);
-                if quiet(ui, colors, strings.player.stop_sharing_subtitle).clicked() {
+                if shares && quiet(ui, colors, strings.player.stop_sharing_subtitle).clicked() {
                     actions.push(Command::ClearSharedSubtitle);
                 }
-            } else if kit::Button::new(kit::Kind::Secondary, strings.player.share_subtitle)
-                .size(kit::Size::Medium)
-                .fill_width(ui)
-                .show(ui, colors)
-                .clicked()
+            } else if kit::Button::new(
+                kit::Kind::Secondary,
+                if shares {
+                    strings.player.share_subtitle
+                } else {
+                    strings.player.open_local_subtitle
+                },
+            )
+            .size(kit::Size::Medium)
+            .fill_width(ui)
+            .show(ui, colors)
+            .clicked()
             {
                 actions.push(Command::ShareSubtitle);
+            }
+            if !shares {
+                ui.add_space(4.0);
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(strings.player.local_subtitle_hint)
+                            .size(12.5)
+                            .color(colors.muted),
+                    )
+                    .wrap(),
+                );
             }
         }
         ui.add_space(12.0);

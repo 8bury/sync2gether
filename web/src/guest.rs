@@ -80,6 +80,7 @@ pub enum Command {
     },
     StreamStopped {
         id: u64,
+        ended: bool,
     },
     SubtitleReceived {
         name: String,
@@ -121,6 +122,7 @@ pub struct View {
     pub host_blocked: bool,
     pub host_web_stream: bool,
     pub host_web_remux: bool,
+    pub stream_invite: bool,
     pub host_position: Option<f64>,
     pub guest_media: Option<Media>,
     pub guest_file_name: Option<String>,
@@ -139,6 +141,7 @@ pub struct View {
     pub waiting_buffer: bool,
     pub preparing: bool,
     pub scheduled: bool,
+    pub starting: bool,
     pub peer_left: bool,
     pub scheduled_start_ms: Option<f64>,
     pub drift_ms: Option<f64>,
@@ -439,7 +442,7 @@ impl Guest {
     pub fn stop_stream(&mut self, now: f64) {
         self.now = now;
         if let Some((id, _)) = self.stream.take() {
-            self.send(Message::StreamStop { id });
+            self.send(Message::StreamStop { id, ended: true });
             self.end_stream();
         }
     }
@@ -494,6 +497,7 @@ impl Guest {
             host_blocked: host.is_some_and(|h| h.blocked),
             host_web_stream: host.is_some_and(|h| h.web_stream),
             host_web_remux: host.is_some_and(|h| h.web_remux),
+            stream_invite: host.is_some_and(|h| h.stream_invite),
             host_position: host
                 .and_then(|h| h.playback.as_ref())
                 .zip(host_now)
@@ -525,6 +529,9 @@ impl Guest {
             scheduled: state
                 .and_then(|s| s.transition.as_ref())
                 .is_some_and(|t| t.start_at_ms.is_some()),
+            starting: state
+                .and_then(|s| s.transition.as_ref())
+                .is_some_and(|t| t.resume),
             peer_left: self.peer_left,
             scheduled_start_ms: state
                 .and_then(|s| s.transition.as_ref())
@@ -613,17 +620,22 @@ impl Guest {
             Message::WebStreamAnswer(answer) if answer.valid() => {
                 if self.stream.as_ref().is_some_and(|(id, _)| *id == answer.id) {
                     self.commands.push(Command::StreamAnswer { answer });
+                } else if self.stream.is_none() {
+                    self.send(Message::StreamStop {
+                        id: answer.id,
+                        ended: true,
+                    });
                 }
             }
-            Message::StreamStop { id } => {
+            Message::StreamStop { id, ended } => {
                 if self
                     .stream
                     .as_ref()
-                    .is_some_and(|(current, _)| *current == id)
+                    .is_some_and(|(current, _)| ended || *current == id)
                 {
                     self.stream = None;
                     self.end_stream();
-                    self.commands.push(Command::StreamStopped { id });
+                    self.commands.push(Command::StreamStopped { id, ended });
                 }
             }
             Message::SubtitleChunk(chunk) if chunk.valid() => {
@@ -791,7 +803,8 @@ impl Guest {
         {
             let id = *id;
             self.stop_stream(self.now);
-            self.commands.push(Command::StreamStopped { id });
+            self.commands
+                .push(Command::StreamStopped { id, ended: false });
         }
         let media_changed = self.snapshot.as_ref().is_some_and(|old| {
             let host_changed = old.host.media != state.host.media

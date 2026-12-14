@@ -67,6 +67,8 @@ const app = {
   audioTracks: [],
   activeAudioTrack: null,
   forcePrepare: false,
+  prepareSettled: false,
+  changingFile: false,
   unmutedVolume: 1,
   prevPeer: null,
   prevConnected: false,
@@ -481,6 +483,7 @@ function createRoom(saved) {
   app.code = null;
   app.everConnected = true;
   app.forcePrepare = false;
+  app.changingFile = false;
   app.popoverOpen = false;
   setNotice(null);
   app.toast = null;
@@ -513,6 +516,7 @@ function join(code) {
   app.guest = guest;
   app.code = code;
   app.forcePrepare = false;
+  app.changingFile = false;
   app.popoverOpen = false;
   app.prevPeer = null;
   app.prevConnected = false;
@@ -562,14 +566,13 @@ function leave() {
     setAudioTracks([], null);
     subtitles.clearAll();
     player.unload(0);
-    setPlayerMode(false);
-    showEnded("Sala encerrada", "Você encerrou a sala.");
+    goHome();
     return;
   }
-  call((g) => g.leave(now()));
-  forget();
   app.stream?.stop(true);
   app.stream = null;
+  call((g) => g.leave(now()));
+  forget();
   setAudioTracks([], null);
   subtitles.clearAll();
   player.unload(0);
@@ -577,8 +580,20 @@ function leave() {
     URL.revokeObjectURL(app.objectUrl);
     app.objectUrl = null;
   }
-  setPlayerMode(false);
-  showEnded("Você saiu da sala.", "");
+  goHome();
+}
+
+function goHome() {
+  app.hashJob++;
+  $("hashing").hidden = true;
+  app.guest = null;
+  app.role = "guest";
+  app.view = null;
+  app.everConnected = false;
+  setNotice(null);
+  app.toast = null;
+  $("entry-code").value = "";
+  showEntry("");
 }
 
 function chooseFile(file) {
@@ -588,7 +603,6 @@ function chooseFile(file) {
   if (app.role === "host") closeHostMedia();
   setAudioTracks([], null);
   subtitles.clearEmbedded();
-  app.forcePrepare = false;
   const id = ++app.hashJob;
   if (app.role === "host") {
     hostCtrl.call((h) => h.set_loading(file.name, 0, file.size, now()));
@@ -739,7 +753,6 @@ function chooseFile(file) {
 export function startStreaming(createStream) {
   if (!app.guest) return;
   app.hashJob++;
-  app.forcePrepare = false;
   $("hashing").hidden = true;
   app.stream?.stop();
   setAudioTracks([], null);
@@ -752,6 +765,106 @@ export function startStreaming(createStream) {
     onTracksChange: (tracks, active) => setAudioTracks(tracks, active),
     onSubtitleTracks: (tracks) => subtitles.setEmbeddedTracks(tracks),
   });
+}
+
+function guestStreamLive() {
+  return Boolean(app.stream) && app.stream.phase !== "failed";
+}
+
+function stopStreaming() {
+  if (app.role === "host") {
+    hostCtrl.call((h) => h.end_stream(now()));
+    hostStream.stopSession(false);
+    hostStream.onStateChange();
+    return;
+  }
+  if (!app.stream) return;
+  app.stream.stop();
+  app.stream = null;
+  setAudioTracks([], null);
+  subtitles.clearEmbedded();
+  pump();
+  render(true);
+}
+
+function canStart(view) {
+  if (!view.connected || !view.matched || !view.ready) return false;
+  if (view.role === "host") return true;
+  return view.host_ready
+    && view.clock_ready
+    && !view.blocked
+    && !view.host_blocked
+    && !view.buffering
+    && !view.host_buffering;
+}
+
+function canReturnToFilm(view) {
+  return app.forcePrepare && view.watching && !(guestStreamLive() && !app.stream.started);
+}
+
+function returnToFilm() {
+  app.forcePrepare = false;
+  app.changingFile = false;
+  render(true);
+}
+
+function trackForcedPrepare(view) {
+  if (!app.forcePrepare) return;
+  if (!view.watching) {
+    app.forcePrepare = false;
+    app.changingFile = false;
+  } else if (!view.playing && !view.starting) {
+    app.prepareSettled = true;
+  } else if (app.prepareSettled) {
+    app.forcePrepare = false;
+    app.changingFile = false;
+  }
+}
+
+function renderStart(view) {
+  const returning = canReturnToFilm(view);
+  const moving = view.preparing || view.scheduled;
+  const visible = returning || (view.connected && (view.matched || moving));
+  $("host-start-wrap").hidden = !visible;
+  if (!visible) return;
+  const button = $("start-watching");
+  if (returning) {
+    button.disabled = false;
+    button.textContent = "Voltar ao filme";
+  } else if (moving && view.starting) {
+    button.disabled = false;
+    button.textContent = "Cancelar início";
+  } else if (moving) {
+    button.disabled = true;
+    button.textContent = "Preparando…";
+  } else if (canStart(view)) {
+    button.disabled = false;
+    button.textContent = "Começar a assistir";
+  } else {
+    button.disabled = true;
+    button.textContent = view.clock_ready ? "Preparando…" : "Acertando os relógios…";
+  }
+}
+
+function closeConfirmLeave() {
+  const dialog = $("confirm-leave");
+  if (dialog.open) dialog.close();
+}
+
+function askToLeave() {
+  const view = app.view;
+  if (!view || !view.connected) {
+    leave();
+    return;
+  }
+  const isHost = app.role === "host";
+  const peer = view.peer || "a outra pessoa";
+  $("confirm-leave-title").textContent = isHost ? "Encerrar a sala?" : "Sair da sala?";
+  $("confirm-leave-detail").textContent = isHost
+    ? `A sala fecha e a conexão com ${peer} termina.`
+    : `Você deixa a sala de ${peer} e volta ao início.`;
+  $("confirm-leave-btn").textContent = isHost ? "Encerrar" : "Sair";
+  $("confirm-leave").showModal();
 }
 
 function setPlayerMode(active) {
@@ -773,6 +886,7 @@ export function show(id) {
   $("brand").hidden = inRoom;
   $("leave").hidden = !inRoom;
   if (!inRoom) {
+    closeConfirmLeave();
     $("room-code").hidden = true;
     $("stage-title").hidden = true;
     $("presence-btn").hidden = true;
@@ -916,9 +1030,9 @@ function renderRoom(view) {
   const leaveLabel = $("leave").querySelector(".back-label");
   if (leaveLabel) leaveLabel.textContent = isHost ? "Encerrar sala" : "Sair da sala";
 
-  const inPlayer = (isHost
-    ? (view.watching && Boolean(view.host_media))
-    : (view.matched || Boolean(app.stream?.started)))
+  trackForcedPrepare(view);
+  const inPlayer = view.watching
+    && Boolean(isHost ? view.host_media : view.guest_media)
     && !app.forcePrepare;
   setPlayerMode(inPlayer);
 
@@ -943,6 +1057,9 @@ function renderRoom(view) {
   } else {
     popStream.hidden = true;
   }
+  const streamLive = isHost ? Boolean(hostStreamInfo?.active) : guestStreamLive();
+  $("stop-stream").hidden = !streamLive;
+  renderStart(view);
 
   if (isHost) {
     renderHostPrepare(view, app.notice, hostStreamInfo, app.hostRemuxNotice);
@@ -950,9 +1067,10 @@ function renderRoom(view) {
     $("host-invite").hidden = true;
     $("host-stream-strip").hidden = true;
     $("self-format-warning").hidden = true;
-    $("host-start-wrap").hidden = true;
-    $("pick-label").classList.add("primary");
-    $("pick-label").classList.remove("secondary");
+    $("stream-invite").hidden = true;
+    const invited = view.stream_invite && !streamLive && !view.matched;
+    $("pick-label").classList.toggle("primary", !invited && !view.matched);
+    $("pick-label").classList.toggle("secondary", invited || view.matched);
     const hostFile = view.host_file_name;
     $("host-card-name").textContent = view.peer || "Anfitrião";
     $("host-file").textContent = hostFile || (view.host_loading ? "O anfitrião está abrindo o filme…" : "Esperando o anfitrião escolher o filme…");
@@ -965,9 +1083,13 @@ function renderRoom(view) {
         ? "Este formato pode não tocar pela sua cópia local, mas funciona por streaming (o anfitrião adapta vídeo e áudio para o navegador)."
         : "Este formato costuma não tocar no navegador (MKV e áudio AC-3/DTS, por exemplo). Se não funcionar, use o app.")
       : "";
-    $("stream").hidden = !(view.host_web_stream && view.host_media);
+    const streamButton = $("stream");
+    streamButton.hidden = !streamLive && !(view.host_web_stream && view.host_media);
+    streamButton.textContent = streamLive ? "Parar streaming" : "Assistir por streaming";
+    streamButton.classList.toggle("primary", invited);
+    streamButton.classList.toggle("secondary", !invited);
 
-    const guestFile = view.guest_file_name || (app.stream ? hostFile : null);
+    const guestFile = view.guest_file_name || (streamLive ? hostFile : null);
     $("guest-file").textContent = guestFile || "Nenhum arquivo ainda";
     $("pick-text").textContent = guestFile ? "Trocar arquivo" : "Usar minha cópia";
 
@@ -975,9 +1097,9 @@ function renderRoom(view) {
     const hostBadge = $("host-copy-badge");
     guestBadge.className = "copy-badge muted";
     hostBadge.className = "copy-badge muted";
-    if (app.stream) {
-      guestBadge.textContent = "Via streaming P2P";
-      guestBadge.classList.add("is-ok");
+    if (streamLive) {
+      guestBadge.textContent = view.matched ? "Via streaming P2P" : "Conectando P2P…";
+      if (view.matched) guestBadge.classList.add("is-ok");
     } else if (view.guest_media && view.matched) {
       guestBadge.textContent = "Conferido";
       guestBadge.classList.add("is-ok");
@@ -1001,13 +1123,18 @@ function renderRoom(view) {
 
     const prepareEmblem = $("prepare-emblem");
     if (view.matched) {
-      $("prepare-heading").textContent = "Vocês têm o mesmo filme";
+      $("prepare-heading").textContent = streamLive
+        ? "Streaming pronto para começar"
+        : "Vocês têm o mesmo filme";
       setEmblem(prepareEmblem, "together", 18);
     } else if (view.mismatch) {
       $("prepare-heading").textContent = "As cópias são diferentes";
       setEmblem(prepareEmblem, "apart", 18);
     } else if (!view.host_media) {
       $("prepare-heading").textContent = "Esperando o filme do anfitrião";
+      setEmblem(prepareEmblem, "waiting", 18);
+    } else if (streamLive) {
+      $("prepare-heading").textContent = "Preparando o streaming";
       setEmblem(prepareEmblem, "waiting", 18);
     } else {
       $("prepare-heading").textContent = "Escolha o filme";
@@ -1016,7 +1143,9 @@ function renderRoom(view) {
 
     const copyStatus = $("copy-status");
     let copyText = "";
-    if (app.stream) {
+    if (invited) {
+      copyText = `${view.peer || "O anfitrião"} convidou você para assistir por streaming.`;
+    } else if (app.stream) {
       copyText = app.stream.describe();
     } else if (view.guest_media && view.matched) {
       copyText = "Sua cópia confere com a do anfitrião.";
@@ -1026,7 +1155,7 @@ function renderRoom(view) {
     copyStatus.hidden = !copyText;
     copyStatus.textContent = copyText;
 
-    const prepNotice = app.notice || view.notice;
+    const prepNotice = app.notice || view.error || view.notice;
     $("prepare-notice").hidden = !prepNotice;
     $("prepare-notice").textContent = prepNotice || "";
   }
@@ -1134,17 +1263,7 @@ function renderRoom(view) {
   const toggle = $("toggle");
   const toggleIcon = $("toggle-icon");
   const canControl = view.connected && view.matched;
-  const canPlay = isHost
-    ? (canControl && view.ready)
-    : (canControl
-      && view.ready
-      && view.host_ready
-      && view.clock_ready
-      && !view.blocked
-      && !view.host_blocked
-      && !view.buffering
-      && !view.host_buffering);
-  toggle.disabled = !(view.playing || cancelling || canPlay);
+  toggle.disabled = !(view.playing || cancelling || canStart(view));
   $("back").disabled = !canControl;
   $("forward").disabled = !canControl;
   $("seekbar").disabled = !canControl;
@@ -1266,12 +1385,16 @@ export function bindEvents() {
     if (app.view?.code) copyWithFeedback(roomLink(app.view.code), $("popover-copy-link"));
   });
   $("start-watching").addEventListener("click", () => {
-    if (!app.view || app.role !== "host") return;
+    if (!app.view) return;
     player.unlock();
-    app.forcePrepare = false;
-    if ((app.view.preparing || app.view.scheduled) && !app.view.starting) return;
+    if (canReturnToFilm(app.view)) {
+      returnToFilm();
+      return;
+    }
     const cancelling = app.view.preparing || app.view.scheduled;
-    hostCtrl.call((h) => (cancelling ? h.pause(now()) : h.play(now())));
+    if (cancelling && !app.view.starting) return;
+    if (!cancelling && !canStart(app.view)) return;
+    dispatch((s) => (cancelling ? s.pause(now()) : s.play(now())));
   });
   $("entry-form").addEventListener("submit", (event) => {
     event.preventDefault();
@@ -1281,23 +1404,35 @@ export function bindEvents() {
     show("connecting");
     join(safeDecode(code));
   });
-  $("again").addEventListener("click", () => {
-    app.guest = null;
-    app.role = "guest";
-    app.everConnected = false;
-    setNotice(null);
-    app.toast = null;
-    $("entry-code").value = "";
-    showEntry("");
+  $("again").addEventListener("click", goHome);
+  $("leave").addEventListener("click", askToLeave);
+  $("confirm-stay").addEventListener("click", closeConfirmLeave);
+  $("confirm-leave-btn").addEventListener("click", () => {
+    closeConfirmLeave();
+    leave();
   });
-  $("leave").addEventListener("click", leave);
+  $("stop-stream").addEventListener("click", stopStreaming);
+  $("host-stream-stop").addEventListener("click", stopStreaming);
+  $("stream-invite-btn").addEventListener("click", () => {
+    const invited = !app.view?.stream_invite;
+    hostCtrl.call((h) => h.invite_stream(invited, now()));
+    render(true);
+  });
   $("pick").addEventListener("click", () => player.unlock());
+  $("pick").addEventListener("cancel", () => {
+    if (app.changingFile && app.view && canReturnToFilm(app.view)) returnToFilm();
+  });
   $("pick").addEventListener("change", (event) => {
     const file = event.target.files[0];
     event.target.value = "";
+    app.changingFile = false;
     chooseFile(file);
   });
   $("stream").addEventListener("click", async () => {
+    if (guestStreamLive()) {
+      stopStreaming();
+      return;
+    }
     player.unlock();
     let module = null;
     try {
@@ -1454,8 +1589,16 @@ export function bindEvents() {
     app.popoverOpen = false;
     $("room-popover").hidden = true;
     $("presence-btn").setAttribute("aria-expanded", "false");
+    const view = app.view;
+    if (!view) return;
     app.forcePrepare = true;
-    if (app.view) renderRoom(app.view);
+    app.prepareSettled = false;
+    app.changingFile = true;
+    if (view.connected && view.matched && (view.playing || view.starting || view.waiting_buffer)) {
+      dispatch((s) => s.pause(now()));
+    }
+    render(true);
+    $("pick").click();
   });
 
   $("stage").addEventListener("pointermove", noteActivity);
@@ -1466,7 +1609,7 @@ export function bindEvents() {
   });
 
   window.addEventListener("keydown", (event) => {
-    if (!document.body.classList.contains("in-player")) return;
+    if (!document.body.classList.contains("in-player") || $("confirm-leave").open) return;
     if (event.target instanceof HTMLInputElement && event.target.type === "text") return;
     if (event.code === "Space") {
       event.preventDefault();

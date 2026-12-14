@@ -445,8 +445,8 @@ class Stream {
   command(command) {
     if (command.kind === "stream_answer" && command.answer.id === this.offer) {
       this.accept(command.answer);
-    } else if (command.kind === "stream_stopped" && command.id === this.offer) {
-      this.stopped();
+    } else if (command.kind === "stream_stopped" && (command.ended || command.id === this.offer)) {
+      this.stopped(Boolean(command.ended));
     }
   }
 
@@ -459,8 +459,12 @@ class Stream {
     }
   }
 
-  stopped() {
+  stopped(ended) {
     if (this.closed || this.phase === "failed") return;
+    if (ended) {
+      this.fail("O anfitrião encerrou o streaming.", false);
+      return;
+    }
     const recovering = this.phase === "reconnecting"
       || this.phase === "negotiating"
       || this.phase === "connecting"

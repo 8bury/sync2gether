@@ -154,9 +154,15 @@
           <div class="host-stream-head">
             <span class="host-stream-title" id="host-stream-title">Enviando por streaming P2P</span>
             <span class="host-stream-metrics mono muted" id="host-stream-metrics"></span>
+            <button class="secondary small" id="host-stream-stop" type="button">Parar streaming</button>
           </div>
           <div class="bar" id="host-stream-bar-wrap"><div id="host-stream-bar"></div></div>
           <p class="small-text muted" id="host-stream-tab-note">Mantenha esta aba aberta e visível enquanto o streaming estiver ativo.</p>
+        </div>
+
+        <div class="stream-invite" id="stream-invite" hidden>
+          <p class="small-text muted" id="stream-invite-text"></p>
+          <button class="secondary medium" id="stream-invite-btn" type="button">Convidar para assistir por streaming</button>
         </div>
 
         <p class="prepare-note muted" id="copy-status" hidden></p>
@@ -218,6 +224,7 @@
           </div>
           <div class="popover-actions">
             <button class="secondary small" id="change-file" type="button">Trocar arquivo</button>
+            <button class="secondary small" id="stop-stream" type="button" hidden>Parar streaming</button>
           </div>
         </aside>
 
@@ -329,6 +336,15 @@
       </div>
     </section>
   </main>
+
+  <dialog class="confirm" id="confirm-leave" aria-labelledby="confirm-leave-title">
+    <h2 class="confirm-title" id="confirm-leave-title">Sair da sala?</h2>
+    <p class="confirm-detail muted" id="confirm-leave-detail"></p>
+    <div class="confirm-actions">
+      <button class="secondary medium" id="confirm-stay" type="button" autofocus>Continuar na sala</button>
+      <button class="primary medium" id="confirm-leave-btn" type="button">Sair</button>
+    </div>
+  </dialog>
 
   <footer class="foot muted" id="footer">
     Cifrado de ponta a ponta. O código da sala fica só no seu navegador.

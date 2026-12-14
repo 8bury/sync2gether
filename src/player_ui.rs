@@ -560,7 +560,15 @@ fn track_menu(ui: &mut egui::Ui, view: &View, demo: bool, actions: &mut Vec<Comm
             ui.separator();
         }
         if view.role == Role::Host {
-            ui.label(RichText::new(t.shared_subtitle).strong());
+            let shares = !view.connected || view.peer_web;
+            ui.label(
+                RichText::new(if shares {
+                    t.shared_subtitle
+                } else {
+                    t.local_subtitle
+                })
+                .strong(),
+            );
             if let Some(name) = &view.shared_subtitle {
                 ui.add(egui::Label::new(name).truncate())
                     .on_hover_text(name);
@@ -568,11 +576,18 @@ fn track_menu(ui: &mut egui::Ui, view: &View, demo: bool, actions: &mut Vec<Comm
                     actions.push(Command::ShareSubtitle);
                     ui.close();
                 }
-                if ui.button(t.stop_sharing_subtitle).clicked() {
+                if shares && ui.button(t.stop_sharing_subtitle).clicked() {
                     actions.push(Command::ClearSharedSubtitle);
                     ui.close();
                 }
-            } else if ui.button(t.share_subtitle).clicked() {
+            } else if ui
+                .button(if shares {
+                    t.share_subtitle
+                } else {
+                    t.open_local_subtitle
+                })
+                .clicked()
+            {
                 actions.push(Command::ShareSubtitle);
                 ui.close();
             }

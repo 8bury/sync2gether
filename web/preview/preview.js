@@ -51,6 +51,9 @@ function previewFixture(scenario) {
     preparing: false,
     scheduled: false,
     peer_left: false,
+    starting: false,
+    guest_web: true,
+    stream_invite: false,
     scheduled_start_ms: null,
     drift_ms: 14,
     generation: 1,
@@ -344,6 +347,38 @@ function previewFixture(scenario) {
         watching: false,
         ready: false,
         drift_ms: null,
+      };
+    case "host-invite":
+      return {
+        ...base,
+        role: "host",
+        peer: "Lucas",
+        guest_media: null,
+        guest_file_name: null,
+        guest_ready: false,
+        guest_loading: false,
+        guest_clock_ready: true,
+        guest_position: null,
+        stream_invite: true,
+        matched: false,
+        playing: false,
+        paused: true,
+        position: 0,
+        watching: false,
+        drift_ms: null,
+      };
+    case "guest-matched":
+      return {
+        ...base,
+        playing: false,
+        paused: true,
+        position: 0,
+        watching: false,
+      };
+    case "guest-invited":
+      return {
+        ...previewFixture("prepare"),
+        stream_invite: true,
       };
     case "guest-browser-host-stream":
       return {

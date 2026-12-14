@@ -114,7 +114,14 @@ fn two_players_sync_mismatch_disconnect_and_resume() {
     wait(&host, |v| !v.player.paused);
     send(&guest, Command::Leave);
     wait(&host, |v| !v.connected && v.peer_left && v.player.paused);
+    let left = wait(&guest, |v| v.role == Role::Local && !v.watching);
+    assert_eq!(left.file.as_deref(), Some("mvp-renamed.mkv"));
     send(&guest, Command::Join(address, key));
+    wait(&guest, |v| v.connected && v.file.is_none());
+    send(
+        &guest,
+        Command::OpenPath(fixture.with_file_name("mvp-renamed.mkv")),
+    );
     let h = wait(&host, |v| v.ready && v.player.paused);
     assert!(!h.peer_left);
     let g = wait(&guest, |v| v.ready && v.player.paused);

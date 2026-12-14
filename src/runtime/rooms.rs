@@ -66,6 +66,19 @@ impl Worker {
         }));
     }
 
+    pub(super) fn return_home(&mut self) {
+        self.leave();
+        self.leftover_movie = self.view.file.is_some();
+    }
+
+    fn drop_leftover_movie(&mut self) {
+        if std::mem::take(&mut self.leftover_movie) {
+            self.unload_movie();
+            self.local_media = None;
+            self.web_remux_cache = None;
+        }
+    }
+
     pub(super) fn leave(&mut self) {
         self.cancel_background();
         self.cancel_open();
@@ -75,9 +88,6 @@ impl Worker {
         self.view.peer_name = None;
         self.view.room_address = None;
         self.view.room_addresses.clear();
-        self.view.watching = false;
-        self.watching_media = None;
-        self.buffer_latch = super::sync::BufferLatch::Idle;
         self.close_network();
         self.net_rx = None;
         self.stop_stream(false);
@@ -85,6 +95,9 @@ impl Worker {
         self.clear_embedded_subtitles();
         self.disconnected();
         self.host = Host::default();
+        self.view.watching = false;
+        self.watching_media = None;
+        self.buffer_latch = super::sync::BufferLatch::Idle;
         self.view.role = Role::Local;
         self.view.room_key.clear();
         self.view.internet = false;
@@ -114,12 +127,13 @@ impl Worker {
         let peer = self.view.peer_name.clone();
         if self.view.role == Role::Guest {
             self.player(crate::player::Command::Pause(true));
-            self.leave();
+            self.return_home();
             self.view.notice = Some(match peer {
                 Some(peer) => (crate::i18n::text().room.closed_by)(&peer),
                 None => crate::i18n::text().room.closed_by_host.into(),
             });
         } else {
+            self.stream_invited = false;
             self.disconnected();
             self.host.on_peer_left(self.now());
             self.flush_host();
@@ -143,6 +157,7 @@ impl Worker {
     }
 
     fn begin_host(&mut self) {
+        self.drop_leftover_movie();
         let now = self.now();
         self.view.role = Role::Host;
         self.clock = Clock::host();
@@ -329,7 +344,7 @@ impl Worker {
             }
             network::Event::PeerName(name) => self.view.peer_name = Some(name),
             network::Event::Rejected(error) => {
-                self.leave();
+                self.return_home();
                 self.view.error = Some(error);
             }
             network::Event::Connected(tx) => {
@@ -346,6 +361,7 @@ impl Worker {
                     self.flush_host();
                     return;
                 }
+                self.drop_leftover_movie();
                 if self.view.watching {
                     self.view.notice = Some(crate::i18n::text().errors.reconnected.into());
                 }
@@ -381,7 +397,7 @@ impl Worker {
                     (Role::Guest, Message::StreamOffer(offer)) if offer.valid() => {
                         self.handle_stream_offer(*offer);
                     }
-                    (_, Message::StreamStop { id }) => self.handle_stream_stop(id),
+                    (_, Message::StreamStop { id, ended }) => self.handle_stream_stop(id, ended),
                     (Role::Guest, Message::State(state)) if state.valid() => {
                         if self.snapshot.as_ref().is_none_or(|old| {
                             state.revision >= old.revision && state.host_ms >= old.host_ms
@@ -411,5 +427,66 @@ impl Worker {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        player,
+        protocol::{Control, Media},
+    };
+    use std::time::Instant;
+
+    fn worker_with_movie() -> (Worker, std::sync::mpsc::Receiver<player::Command>) {
+        let (player, commands) = player::Player::test_channel();
+        let mut worker = Worker::new(player, Instant::now());
+        worker.view.file = Some("filme.mkv".into());
+        worker.view.player.loaded = true;
+        worker.view.player.position = 900.0;
+        worker.presence.file_name = Some("filme.mkv".into());
+        worker.presence.media = Some(Media {
+            hash: "a".repeat(64),
+            bytes: 4096,
+        });
+        (worker, commands)
+    }
+
+    #[test]
+    fn ending_the_room_while_watching_returns_to_the_home_screen() {
+        let (mut worker, _commands) = worker_with_movie();
+        worker.begin_host();
+        worker.control(Control::Play);
+        worker.view.watching = true;
+        worker.return_home();
+        worker.update_view();
+        assert!(worker.view.role == Role::Local);
+        assert!(!worker.view.watching);
+        assert_eq!(worker.view.file.as_deref(), Some("filme.mkv"));
+    }
+
+    #[test]
+    fn a_movie_left_over_from_another_room_is_not_carried_into_the_next_one() {
+        let (mut worker, commands) = worker_with_movie();
+        worker.begin_host();
+        worker.return_home();
+        while commands.try_recv().is_ok() {}
+        worker.begin_host();
+        assert!(worker.view.file.is_none());
+        assert!(worker.presence.media.is_none());
+        assert_eq!(worker.view.player.position, 0.0);
+        assert!(
+            std::iter::from_fn(|| commands.try_recv().ok())
+                .any(|command| matches!(command, player::Command::Stop))
+        );
+    }
+
+    #[test]
+    fn a_movie_opened_before_creating_the_room_is_kept() {
+        let (mut worker, _commands) = worker_with_movie();
+        worker.begin_host();
+        assert_eq!(worker.view.file.as_deref(), Some("filme.mkv"));
+        assert!(worker.presence.media.is_some());
     }
 }

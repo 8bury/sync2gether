@@ -250,6 +250,11 @@ pub(super) fn join(
         );
         if field.changed() {
             inputs.code_edited = true;
+            if inputs.code.contains('#')
+                && let Some(code) = crate::network::relay::Code::parse(&inputs.code)
+            {
+                inputs.code = code.to_string();
+            }
         }
         ui.add_space(14.0);
         let (help, color) = if let Some(error) = error_text {

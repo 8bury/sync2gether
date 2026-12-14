@@ -158,6 +158,7 @@ impl Worker {
                     Ok(Some((path, media, index))) => {
                         self.previous = None;
                         self.previous_watching = None;
+                        self.leftover_movie = false;
                         self.stop_stream(true);
                         self.clear_shared_subtitle(self.view.role == super::Role::Host);
                         self.clear_embedded_subtitles();

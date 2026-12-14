@@ -69,6 +69,7 @@ impl Worker {
         presence.streaming = streaming;
         presence.web_stream = web_stream;
         presence.web_remux = web_remux;
+        presence.stream_invite = self.stream_invited;
     }
 
     pub(super) fn flush_host(&mut self) {
@@ -129,7 +130,7 @@ impl Worker {
                 HostOutput::StreamRequest => self.handle_stream_request(),
                 HostOutput::StreamAnswer(answer) => self.handle_stream_answer(*answer),
                 HostOutput::WebStreamOffer(offer) => self.handle_web_stream_offer(*offer),
-                HostOutput::StreamStop { id } => self.handle_stream_stop(id),
+                HostOutput::StreamStop { id, ended } => self.handle_stream_stop(id, ended),
                 HostOutput::SubtitleRequest { track } => self.request_embedded_subtitle(track),
             }
         }

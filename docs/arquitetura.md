@@ -264,5 +264,12 @@ O protocolo agora é versão 5, incluindo nomes, progresso de verificação, est
 de buffer (`buffering`, `waiting_buffer`), telemetria compacta de cache P2P
 (`stream_progress`, com intervalos em cache em permille de bytes) e negociação
 de streaming P2P direto (`StreamRequest`, `StreamOffer`, `StreamAnswer`,
-`StreamStop`) dentro da sala. Os dois aplicativos precisam usar a mesma versão;
+`StreamStop`) dentro da sala. O streaming só começa com um pedido do convidado:
+o anfitrião anuncia um convite em `stream_invite` na presença, e uma oferta sem
+pedido é recusada. `StreamStop` leva `ended` quando a pessoa parou de propósito;
+esse fim vale para qualquer identificador de sessão e não é seguido de
+reconexão, ao contrário das recusas e falhas de transporte. `web_host` na
+presença diz ao convidado no app que o anfitrião só transmite por WebRTC. Esses
+campos têm valor padrão, então versões anteriores do mesmo protocolo continuam
+compatíveis. Os dois aplicativos precisam usar a mesma versão;
 clientes da versão anterior são recusados no handshake.

@@ -308,10 +308,9 @@ export function buildHostStreamInfo(view, hostStream) {
     ? "Streaming P2P interrompido"
     : phase === "connecting"
     ? "Conectando streaming P2P…"
-    : remux
-    ? "Enviando streaming adaptado (MKV)"
-    : "Enviando por streaming P2P";
+    : `Enviando o filme para ${view.peer || "quem entrou"}`;
   const metricsParts = [];
+  if (phase === "streaming" && remux) metricsParts.push("adaptado do MKV");
   if (phase === "streaming") {
     metricsParts.push(gp && gp.total_bytes > 0 ? `${percent}% em cache` : `${percent}% enviado`);
     metricsParts.push(formatBps(bps));
@@ -332,6 +331,25 @@ export function buildHostStreamInfo(view, hostStream) {
     error: failed ? m.error : null,
     hiddenWarning: Boolean(m?.hiddenWarning),
   };
+}
+
+function renderStreamInvite(view, streamInfo) {
+  const visible = view.connected
+    && Boolean(view.host_media)
+    && view.host_web_stream
+    && !view.matched
+    && !streamInfo?.active;
+  $("stream-invite").hidden = !visible;
+  if (!visible) return;
+  const peer = view.peer || "a outra pessoa";
+  const button = $("stream-invite-btn");
+  button.hidden = !view.guest_web;
+  button.textContent = view.stream_invite ? "Cancelar convite" : "Convidar para assistir por streaming";
+  $("stream-invite-text").textContent = !view.guest_web
+    ? `O streaming desta sala só funciona para quem entra pelo navegador. Para assistir sem cópia, ${peer} pode abrir o link da sala no navegador.`
+    : view.stream_invite
+    ? `Convite enviado. O envio começa quando ${peer} aceitar.`
+    : `Se ${peer} não tiver o arquivo, assista enviando o seu.`;
 }
 
 export function renderHostPrepare(view, appNotice, streamInfo, remuxNotice) {
@@ -423,6 +441,7 @@ export function renderHostPrepare(view, appNotice, streamInfo, remuxNotice) {
   if (streamInfo) {
     strip.hidden = false;
     strip.classList.toggle("is-warning", streamInfo.phase === "failed" || streamInfo.hiddenWarning);
+    $("host-stream-stop").hidden = !streamInfo.active;
     $("host-stream-title").textContent = streamInfo.title;
     $("host-stream-metrics").textContent = streamInfo.metricsText;
     $("host-stream-bar-wrap").hidden = streamInfo.phase === "failed";
@@ -435,6 +454,8 @@ export function renderHostPrepare(view, appNotice, streamInfo, remuxNotice) {
   } else {
     strip.hidden = true;
   }
+
+  renderStreamInvite(view, streamInfo);
 
   const prepareEmblem = $("prepare-emblem");
   if (!view.connected) {
@@ -471,27 +492,7 @@ export function renderHostPrepare(view, appNotice, streamInfo, remuxNotice) {
   copyStatus.hidden = !copyText;
   copyStatus.textContent = copyText;
 
-  const startWrap = $("host-start-wrap");
-  const startBtn = $("start-watching");
-  const showStart = view.connected && (view.matched || view.preparing || view.scheduled);
-  startWrap.hidden = !showStart;
-  if (showStart) {
-    if ((view.preparing || view.scheduled) && view.starting) {
-      startBtn.disabled = false;
-      startBtn.textContent = "Cancelar início";
-    } else if (view.preparing || view.scheduled) {
-      startBtn.disabled = true;
-      startBtn.textContent = "Preparando…";
-    } else if (view.ready) {
-      startBtn.disabled = false;
-      startBtn.textContent = "Começar a assistir";
-    } else {
-      startBtn.disabled = true;
-      startBtn.textContent = !view.clock_ready ? "Acertando os relógios…" : "Preparando…";
-    }
-  }
-
-  const prepNotice = appNotice || view.notice || (view.relay_offline && view.connected ? "Sem conexão com o servidor. Tentando reconectar…" : "");
+  const prepNotice = appNotice || view.error || view.notice || (view.relay_offline && view.connected ? "Sem conexão com o servidor. Tentando reconectar…" : "");
   $("prepare-notice").hidden = !prepNotice;
   $("prepare-notice").textContent = prepNotice || "";
 }

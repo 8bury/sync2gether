@@ -22,9 +22,25 @@ sem passar vídeo pelo servidor relay.
      desktop ou no navegador com arquivo compatível; o navegador conecta direto
      por WebRTC e recebe o arquivo em blocos verificados (ou segmentos fMP4 via
      MSE no caso de MKV).
-4. Play, pause e mudanças de posição seguem o anfitrião, como no app.
+4. Com tudo conferido, os dois continuam na preparação até alguém clicar em
+   **Começar a assistir**; qualquer um pode começar, e os dois entram no player
+   juntos.
+5. Play, pause e mudanças de posição seguem o anfitrião, como no app.
 
 Também é possível abrir a página sem link e colar o código.
+
+O streaming sempre parte de quem vai receber. O anfitrião, no app ou no
+navegador, vê **Enviando o filme para** com o nome da pessoa e pode usar
+**Convidar para assistir por streaming**: o convite aparece na página do
+convidado e o envio só começa quando ele aceitar. Os dois lados têm **Parar
+streaming**, na preparação e no painel da sala; depois de parar, a página não
+reconecta sozinha e os dois voltam à preparação.
+
+**Trocar arquivo**, no painel da sala, pausa a sessão e abre a escolha do
+arquivo. Cancelar a escolha, ou clicar em **Voltar ao filme**, retorna ao
+player. Uma queda da conexão mantém o player aberto enquanto a página
+reconecta. **Sair da sala** e **Encerrar sala** pedem confirmação quando a outra
+pessoa está conectada e voltam à tela inicial.
 
 ### Criar sala pelo navegador (anfitrião)
 
@@ -55,8 +71,9 @@ Também é possível abrir a página sem link e colar o código.
      arquivo compatível).
    - **Convidado no app de desktop**: o streaming P2P do app de desktop usa
      QUIC, não WebRTC, então um convidado no app de desktop assiste com a
-     própria cópia quando o anfitrião está no navegador (se tentar streaming P2P
-     QUIC, a negociação expira após o limite de 15 s).
+     própria cópia quando o anfitrião está no navegador. O app não oferece o
+     botão de streaming nessa sala e as duas telas explicam que é preciso abrir
+     o link no navegador.
    - O servidor relay publicado precisa estar atualizado com suporte a `Host`,
      `Accept` e `Alive` por WebSocket.
 
@@ -247,7 +264,8 @@ Os cenários disponíveis em `web/preview/` são `entry`, `connecting`, `ended`,
 `player`, `paused`, `reconnecting`, `buffering`, `subtitles`,
 `subtitles-menu`, `host-waiting`, `host-matched`, `host-mismatch`,
 `host-playing`, `host-streaming`, `host-streaming-playing`, `host-mkv-remux`,
-`host-mkv-unsupported` e `guest-browser-host-stream`, com `&theme=light` ou
+`host-mkv-unsupported`, `host-invite`, `guest-matched`, `guest-invited` e
+`guest-browser-host-stream`, com `&theme=light` ou
 `&theme=dark` opcionais. O build padrão
 (`bash scripts/build-web.sh`) e o `web/Dockerfile` nunca incluem `web/preview/`
 e ignoram `?preview=`.

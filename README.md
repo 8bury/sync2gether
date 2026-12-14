@@ -25,7 +25,7 @@ sem passar vídeo pelo servidor relay.
 2. Ela envia o código para a outra pessoa, que abre **Entrar com código**, digita e clica em **Entrar**.
 3. Cada pessoa escolhe sua cópia do filme — ou o convidado clica em **Assistir por streaming P2P**
    para receber o arquivo direto do anfitrião com cache progressivo em disco. Quando ambos estão prontos, qualquer participante pode clicar em
-   **Começar a assistir**.
+   **Começar a assistir** e os dois entram no player juntos.
 4. Play, pause e mudanças de posição acompanham os dois players. Volume,
    áudio e legendas são ajustados separadamente em cada PC.
 

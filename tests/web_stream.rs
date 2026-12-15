@@ -31,13 +31,45 @@ fn write_fixture(name: &str, size: usize) -> (PathBuf, Vec<u8>) {
 
 struct Browser {
     rtc: Rtc,
-    socket: UdpSocket,
+    socket: std::net::UdpSocket,
+    incoming: mpsc::UnboundedReceiver<(SocketAddr, Vec<u8>)>,
     local: SocketAddr,
     channel: Option<str0m::channel::ChannelId>,
     received: VecDeque<Vec<u8>>,
 }
 
 impl Browser {
+    fn bind(advertised: Option<SocketAddr>) -> Self {
+        let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let local = advertised.unwrap_or_else(|| socket.local_addr().unwrap());
+        let reader = socket.try_clone().unwrap();
+        let (arrived, incoming) = mpsc::unbounded_channel();
+        std::thread::spawn(move || {
+            let mut buffer = vec![0; 2048];
+            while let Ok((n, source)) = reader.recv_from(&mut buffer) {
+                if arrived.send((source, buffer[..n].to_vec())).is_err() {
+                    break;
+                }
+            }
+        });
+        let mut rtc = Rtc::builder().build(Instant::now());
+        rtc.add_local_candidate(Candidate::host(local, "udp").unwrap());
+        let mut browser = Self {
+            rtc,
+            socket,
+            incoming,
+            local,
+            channel: None,
+            received: VecDeque::new(),
+        };
+        browser.drain();
+        browser
+    }
+
+    fn real(&self) -> SocketAddr {
+        self.socket.local_addr().unwrap()
+    }
+
     fn drain(&mut self) -> Instant {
         loop {
             match self.rtc.poll_output().unwrap() {
@@ -45,7 +77,7 @@ impl Browser {
                 Output::Transmit(transmit) => {
                     let _ = self
                         .socket
-                        .try_send_to(&transmit.contents, transmit.destination);
+                        .send_to(&transmit.contents, transmit.destination);
                 }
                 Output::Event(Event::ChannelOpen(id, _)) => self.channel = Some(id),
                 Output::Event(Event::ChannelData(data)) => self.received.push_back(data.data),
@@ -56,15 +88,14 @@ impl Browser {
 
     async fn step(&mut self) {
         let deadline = self.drain();
-        let mut buffer = vec![0; 2048];
         let wait = deadline
             .saturating_duration_since(Instant::now())
             .min(Duration::from_millis(50));
         let local = self.local;
         tokio::select! {
-            received = self.socket.recv_from(&mut buffer) => {
-                let (n, source) = received.unwrap();
-                if let Ok(receive) = Receive::new(Protocol::Udp, source, local, &buffer[..n]) {
+            received = self.incoming.recv() => {
+                let (source, datagram) = received.unwrap();
+                if let Ok(receive) = Receive::new(Protocol::Udp, source, local, &datagram) {
                     self.rtc.handle_input(Input::Receive(Instant::now(), receive)).unwrap();
                 }
             }
@@ -114,18 +145,7 @@ async fn data_channel_streams_verified_chunks_and_cancels_queued_requests() {
     let (media, index) = ChunkIndex::compute_file(&path, CHUNK_SIZE).unwrap();
     let index = Arc::new(index);
 
-    let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let local = socket.local_addr().unwrap();
-    let mut rtc = Rtc::builder().build(Instant::now());
-    rtc.add_local_candidate(Candidate::host(local, "udp").unwrap());
-    let mut browser = Browser {
-        rtc,
-        socket,
-        local,
-        channel: None,
-        received: VecDeque::new(),
-    };
-    browser.drain();
+    let mut browser = Browser::bind(None);
     let mut change = browser.rtc.sdp_api();
     change.add_channel(datachannel::LABEL.into());
     let (offer, pending) = change.apply().unwrap();
@@ -223,25 +243,29 @@ async fn data_channel_streams_verified_chunks_and_cancels_queued_requests() {
 const LINK_DELAY: Duration = Duration::from_millis(100);
 const LINK_BYTES_PER_SECOND: f64 = 20e6 / 8.0;
 
-type Delayed = (Instant, Arc<UdpSocket>, SocketAddr, Vec<u8>);
+type Delayed = (Instant, Arc<std::net::UdpSocket>, SocketAddr, Vec<u8>);
 
-fn delayer() -> mpsc::UnboundedSender<Delayed> {
-    let (tx, mut rx) = mpsc::unbounded_channel::<Delayed>();
-    tokio::spawn(async move {
+fn delayer() -> std::sync::mpsc::Sender<Delayed> {
+    let (tx, rx) = std::sync::mpsc::channel::<Delayed>();
+    std::thread::spawn(move || {
         let mut free = Instant::now();
-        while let Some((arrived, socket, to, bytes)) = rx.recv().await {
+        while let Ok((arrived, socket, to, bytes)) = rx.recv() {
             let sending = Duration::from_secs_f64(bytes.len() as f64 / LINK_BYTES_PER_SECOND);
             free = free.max(arrived) + sending;
             if let Some(wait) = (free + LINK_DELAY).checked_duration_since(Instant::now()) {
-                tokio::time::sleep(wait).await;
+                std::thread::sleep(wait);
             }
-            let _ = socket.send_to(&bytes, to).await;
+            let _ = socket.send_to(&bytes, to);
         }
     });
     tx
 }
 
-async fn route_through_delay(facing_host: UdpSocket, answer: &str, browser: SocketAddr) -> String {
+fn route_through_delay(
+    facing_host: std::net::UdpSocket,
+    answer: &str,
+    browser: SocketAddr,
+) -> String {
     let facing_host = Arc::new(facing_host);
     let to_browser = delayer();
     let to_host = delayer();
@@ -261,16 +285,16 @@ async fn route_through_delay(facing_host: UdpSocket, answer: &str, browser: Sock
             rewritten.push_str(line);
             continue;
         };
-        let side = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        let side = Arc::new(std::net::UdpSocket::bind("127.0.0.1:0").unwrap());
         let address = side.local_addr().unwrap();
         fields[4] = address.ip().to_string();
         fields[5] = address.port().to_string();
         rewritten.push_str(&fields.join(" "));
         rewritten.push_str("\r\n");
         let (reader, back, to_host) = (side.clone(), facing_host.clone(), to_host.clone());
-        tokio::spawn(async move {
+        std::thread::spawn(move || {
             let mut buffer = vec![0; 2048];
-            while let Ok((n, _)) = reader.recv_from(&mut buffer).await {
+            while let Ok((n, _)) = reader.recv_from(&mut buffer) {
                 if to_host
                     .send((Instant::now(), back.clone(), host, buffer[..n].to_vec()))
                     .is_err()
@@ -281,9 +305,9 @@ async fn route_through_delay(facing_host: UdpSocket, answer: &str, browser: Sock
         });
         sides.insert(host, side);
     }
-    tokio::spawn(async move {
+    std::thread::spawn(move || {
         let mut buffer = vec![0; 2048];
-        while let Ok((n, host)) = facing_host.recv_from(&mut buffer).await {
+        while let Ok((n, host)) = facing_host.recv_from(&mut buffer) {
             let Some(side) = sides.get(&host) else {
                 continue;
             };
@@ -305,20 +329,9 @@ async fn a_long_round_trip_does_not_cap_the_data_channel_at_one_small_window() {
     let (path, original) = write_fixture("longe.mp4", size);
     let (_, index) = ChunkIndex::compute_file(&path, CHUNK_SIZE).unwrap();
 
-    let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let facing_host = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let local = facing_host.local_addr().unwrap();
-    let real = socket.local_addr().unwrap();
-    let mut rtc = Rtc::builder().build(Instant::now());
-    rtc.add_local_candidate(Candidate::host(local, "udp").unwrap());
-    let mut browser = Browser {
-        rtc,
-        socket,
-        local,
-        channel: None,
-        received: VecDeque::new(),
-    };
-    browser.drain();
+    let facing_host = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let mut browser = Browser::bind(Some(facing_host.local_addr().unwrap()));
+    let real = browser.real();
     let mut change = browser.rtc.sdp_api();
     change.add_channel(datachannel::LABEL.into());
     let (offer, pending) = change.apply().unwrap();
@@ -333,7 +346,7 @@ async fn a_long_round_trip_does_not_cap_the_data_channel_at_one_small_window() {
     )
     .await
     .unwrap();
-    let through_link = route_through_delay(facing_host, &answer, real).await;
+    let through_link = route_through_delay(facing_host, &answer, real);
     assert!(through_link.contains("a=candidate"));
     let (events, mut events_rx) = mpsc::channel(64);
     tokio::spawn(async move { while events_rx.recv().await.is_some() {} });
@@ -409,18 +422,7 @@ async fn connected_host(
     tokio::task::JoinHandle<()>,
     mpsc::Receiver<StreamEvent>,
 ) {
-    let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let local = socket.local_addr().unwrap();
-    let mut rtc = Rtc::builder().build(Instant::now());
-    rtc.add_local_candidate(Candidate::host(local, "udp").unwrap());
-    let mut browser = Browser {
-        rtc,
-        socket,
-        local,
-        channel: None,
-        received: VecDeque::new(),
-    };
-    browser.drain();
+    let mut browser = Browser::bind(None);
     let mut change = browser.rtc.sdp_api();
     change.add_channel(datachannel::LABEL.into());
     let (offer, pending) = change.apply().unwrap();

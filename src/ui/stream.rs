@@ -201,10 +201,27 @@ pub(super) fn preparation_strip(
         );
         return;
     }
+    let peer = view.peer_name.as_deref();
+    let movie_is_known = if view.role == Role::Host {
+        view.verified
+    } else {
+        view.peer_verified
+    };
+    if view.peer_outdated && movie_is_known && !view.matched {
+        let peer = peer.unwrap_or(strings.common.other_person);
+        ui.add(
+            egui::Label::new(
+                RichText::new((t.peer_outdated)(peer))
+                    .size(13.0)
+                    .color(colors.muted),
+            )
+            .wrap(),
+        );
+        return;
+    }
     if !view.can_stream || view.matched {
         return;
     }
-    let peer = view.peer_name.as_deref();
     let (title, button_label, kind, command) = if view.role == Role::Guest {
         (
             if view.stream_invite {

@@ -220,6 +220,7 @@ pub struct Stream {
     pub invite_sent: Named,
     pub cancel_invite: &'static str,
     pub web_host_hint: &'static str,
+    pub peer_outdated: Named,
     pub peer_asked: Named,
     pub opening: &'static str,
     pub probing: &'static str,

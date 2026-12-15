@@ -238,7 +238,9 @@ cargo run --locked -- --join 192.168.1.10:7842 --file /caminho/filme.mkv
 `--relay nome:porta`, ou a variável `SYNC2GETHER_RELAY`, troca o servidor das
 salas pela internet. Para testes locais, `--host 127.0.0.1:7842` abre uma sala com aprovação nesse
 endereço, sem consultar qualquer VPN. `--join` solicita aprovação, sem código.
-Os dois apps precisam usar o protocolo 4.
+Na rede local, os dois apps precisam usar o protocolo 5. O streaming P2P entre
+apps exige uma versão posterior à 0.8.4 nos dois lados; com uma versão mais
+antiga do outro lado, dá para assistir com a própria cópia de cada um.
 
 A biblioteca `libmpv.so.2` é carregada em execução. Se ela faltar, o app exibe
 um erro de instalação. Compilar e executar a demo não exige essa biblioteca.

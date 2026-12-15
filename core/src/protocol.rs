@@ -56,24 +56,6 @@ impl StreamOffer {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct StreamAnswer {
-    pub id: u64,
-    pub cert_fingerprint: String,
-    pub candidates: Vec<String>,
-}
-impl StreamAnswer {
-    pub fn valid(&self) -> bool {
-        valid_hex_64(&self.cert_fingerprint)
-            && !self.candidates.is_empty()
-            && self.candidates.len() <= 16
-            && self
-                .candidates
-                .iter()
-                .all(|c| c.parse::<std::net::SocketAddr>().is_ok())
-    }
-}
-
 pub const MAX_SDP: usize = 12 * 1024;
 
 pub fn valid_sdp(sdp: &str) -> bool {
@@ -357,8 +339,13 @@ pub struct Presence {
     pub web_host: bool,
     #[serde(default)]
     pub stream_invite: bool,
+    #[serde(default)]
+    pub webrtc_stream: bool,
 }
 impl Presence {
+    pub fn can_negotiate_stream(&self) -> bool {
+        self.webrtc_stream || self.web_guest
+    }
     pub fn valid(&self) -> bool {
         self.file_name.as_deref().is_none_or(valid_file_name)
             && self.verification.as_ref().is_none_or(Verification::valid)
@@ -513,7 +500,6 @@ pub enum Message {
     },
     StreamRequest,
     StreamOffer(Box<StreamOffer>),
-    StreamAnswer(Box<StreamAnswer>),
     StreamStop {
         id: u64,
         #[serde(default)]

@@ -56,6 +56,7 @@ impl GuestCore {
             pings: VecDeque::new(),
             presence: Presence {
                 web_guest,
+                webrtc_stream: true,
                 ..Presence::default()
             },
             snapshot: None,
@@ -94,6 +95,14 @@ impl GuestCore {
 
     pub fn presence_mut(&mut self) -> &mut Presence {
         &mut self.presence
+    }
+
+    pub fn host_outdated(&self) -> bool {
+        !self.presence.web_guest
+            && self
+                .snapshot
+                .as_ref()
+                .is_some_and(|state| !state.host.can_negotiate_stream())
     }
 
     pub fn player(&self) -> &PlayerStatus {
@@ -269,7 +278,12 @@ impl GuestCore {
                     self.refresh_presence(now);
                 }
             }
-            Message::StreamOffer(offer) if offer.valid() => {}
+            Message::StreamOffer(offer) if offer.valid() => {
+                self.send(Message::StreamStop {
+                    id: offer.id,
+                    ended: false,
+                });
+            }
             Message::WebStreamAnswer(answer) if answer.valid() => {
                 self.outputs.push(GuestOutput::WebStreamAnswer(answer));
             }
@@ -565,6 +579,40 @@ mod tests {
             start_at_ms: Some(start_ms),
         });
         s
+    }
+
+    #[test]
+    fn an_older_host_is_detected_and_its_stream_offer_is_refused_at_once() {
+        let mut desktop = GuestCore::new(false);
+        assert!(desktop.presence().can_negotiate_stream());
+        assert!(!desktop.host_outdated());
+        desktop.on_connected(0.0);
+        let offer = format!(
+            r#"{{"StreamOffer":{{"id":7,"media":{{"hash":"{hash}","bytes":4096}},"file_name":"Filme.mkv","duration":60.0,"chunk_size":262144,"hash_table_digest":"{hash}","cert_fingerprint":"{hash}","candidates":["192.168.0.2:5000"]}}}}"#,
+            hash = "a".repeat(64)
+        );
+        desktop.receive_message(serde_json::from_str(&offer).unwrap(), 10.0, 10.0);
+        assert!(desktop.take_outputs().iter().any(|output| matches!(
+            output,
+            GuestOutput::Send(Message::StreamStop {
+                id: 7,
+                ended: false
+            })
+        )));
+
+        let mut from_host = state(1, 20.0);
+        desktop.receive_message(Message::State(Box::new(from_host.clone())), 20.0, 20.0);
+        assert!(desktop.host_outdated());
+
+        from_host.revision = 2;
+        from_host.host_ms = 30.0;
+        from_host.host.webrtc_stream = true;
+        desktop.receive_message(Message::State(Box::new(from_host)), 30.0, 30.0);
+        assert!(!desktop.host_outdated());
+
+        let mut browser = GuestCore::new(true);
+        browser.receive_message(Message::State(Box::new(state(1, 20.0))), 20.0, 20.0);
+        assert!(!browser.host_outdated());
     }
 
     #[test]

@@ -100,6 +100,7 @@ pub struct View {
     pub peer_streaming: bool,
     pub peer_web: bool,
     pub stream_invite: bool,
+    pub peer_outdated: bool,
     pub shared_subtitle: Option<String>,
 }
 

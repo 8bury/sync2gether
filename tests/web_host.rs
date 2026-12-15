@@ -890,6 +890,7 @@ async fn desktop_guest_joins_browser_host_through_relay_and_plays_in_sync() {
     guest_out.send(Message::StreamRequest).await.unwrap();
     host.step().await;
     assert!(host.host.is_connected());
+    assert!(host.host.view().guest_outdated);
 
     guest_out.send(Message::Bye).await.unwrap();
     let deadline = Instant::now() + Duration::from_secs(15);

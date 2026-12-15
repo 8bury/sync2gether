@@ -343,7 +343,13 @@ function renderStreamInvite(view, streamInfo) {
   if (!visible) return;
   const peer = view.peer || "a outra pessoa";
   const button = $("stream-invite-btn");
-  button.hidden = false;
+  button.hidden = Boolean(view.guest_outdated);
+  if (view.guest_outdated) {
+    $("stream-invite-text").textContent =
+      `${view.peer || "A outra pessoa"} está com uma versão antiga do sync2gether, que não recebe streaming desta página. `
+      + "Peça para atualizar o aplicativo ou assistam cada um com a própria cópia do filme.";
+    return;
+  }
   button.textContent = view.stream_invite ? "Cancelar convite" : "Convidar para assistir por streaming";
   $("stream-invite-text").textContent = view.stream_invite
     ? `Convite enviado. O envio começa quando ${peer} aceitar.`

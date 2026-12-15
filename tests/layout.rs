@@ -1987,6 +1987,37 @@ fn streaming_is_an_invite_from_the_host_and_a_request_from_the_guest() {
 }
 
 #[test]
+fn an_outdated_partner_gets_an_explanation_instead_of_a_streaming_button() {
+    use sync2gether::runtime::{Role, View};
+    let size = [960.0, 800.0];
+    let host = View {
+        role: Role::Host,
+        connected: true,
+        peer_name: Some("Ana".into()),
+        file: Some("Filme.mkv".into()),
+        verified: true,
+        peer_outdated: true,
+        ..Default::default()
+    };
+    let guest = View {
+        role: Role::Guest,
+        peer_file: Some("Filme.mkv".into()),
+        peer_verified: true,
+        file: None,
+        verified: false,
+        ..host.clone()
+    };
+    for mut view in [host, guest] {
+        let text = preparation_frame(&view, size, false);
+        assert!(text.contains("Ana está com uma versão antiga do sync2gether"));
+        assert!(!text.contains("Convidar para assistir por streaming"));
+        view.matched = true;
+        let text = preparation_frame(&view, size, false);
+        assert!(!text.contains("versão antiga"));
+    }
+}
+
+#[test]
 fn pasting_the_room_link_fills_the_code_field() {
     use sync2gether::runtime::View;
     let ctx = pt_br();

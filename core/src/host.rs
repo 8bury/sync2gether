@@ -59,6 +59,7 @@ pub struct Host {
     player_failed: bool,
     stream_errored: bool,
     peer_left: bool,
+    guest_announced: bool,
     pending_approval: Option<PendingApproval>,
     outputs: Vec<HostOutput>,
 }
@@ -79,7 +80,10 @@ impl Host {
             clock: Clock::host(),
             driver: PlayerDriver::default(),
             snapshot: None,
-            presence: Presence::default(),
+            presence: Presence {
+                webrtc_stream: true,
+                ..Presence::default()
+            },
             player: PlayerStatus::default(),
             generation: 0,
             recover: false,
@@ -89,6 +93,7 @@ impl Host {
             player_failed: false,
             stream_errored: false,
             peer_left: false,
+            guest_announced: false,
             pending_approval: None,
             outputs: Vec::new(),
         }
@@ -120,6 +125,10 @@ impl Host {
 
     pub fn is_connected(&self) -> bool {
         self.session.connected
+    }
+
+    pub fn guest_outdated(&self) -> bool {
+        self.guest_announced && !self.session.state.guest.can_negotiate_stream()
     }
 
     pub fn guest_is_web(&self) -> bool {
@@ -189,10 +198,6 @@ impl Host {
 
     pub fn set_stream_errored(&mut self, errored: bool) {
         self.stream_errored = errored;
-    }
-
-    pub fn set_presence(&mut self, presence: Presence) {
-        self.presence = presence;
     }
 
     pub fn reset_buffer_latch(&mut self) {
@@ -272,6 +277,7 @@ impl Host {
 
     pub fn on_disconnected(&mut self, now: f64) {
         self.snapshot = None;
+        self.guest_announced = false;
         self.session.disconnect(now);
         let outputs = &mut self.outputs;
         self.driver
@@ -288,6 +294,7 @@ impl Host {
             Message::Presence(p) if p.valid() => {
                 let became_web_guest = !self.session.state.guest.web_guest && p.web_guest;
                 self.session.state.guest = *p;
+                self.guest_announced = true;
                 if became_web_guest {
                     self.outputs.push(HostOutput::WebGuestJoined);
                 }
@@ -325,7 +332,6 @@ impl Host {
                     self.outputs.push(HostOutput::SubtitleRequest { track });
                 }
             }
-            Message::StreamAnswer(answer) if answer.valid() => {}
             Message::StreamStop { id, ended } => {
                 self.outputs.push(HostOutput::StreamStop { id, ended });
             }
@@ -1021,6 +1027,37 @@ mod tests {
         let outputs = host.take_outputs();
         assert!(!host.is_connected());
         assert!(outputs.iter().any(|o| matches!(o, HostOutput::Disconnect)));
+    }
+
+    #[test]
+    fn an_older_desktop_guest_is_outdated_only_after_announcing_itself() {
+        let mut host = Host::new(0.0, 0.0);
+        assert!(host.presence().can_negotiate_stream());
+        host.on_connected(0.0);
+        assert!(!host.guest_outdated());
+
+        let announce = |host: &mut Host, presence: Presence| {
+            host.receive_message(Message::Presence(Box::new(presence)), 10.0, 10.0);
+        };
+        announce(&mut host, guest_presence(false));
+        assert!(host.guest_outdated());
+        host.receive_message(Message::StreamRequest, 20.0, 20.0);
+        assert!(host.is_connected());
+
+        announce(&mut host, guest_presence(true));
+        assert!(!host.guest_outdated());
+        announce(
+            &mut host,
+            Presence {
+                webrtc_stream: true,
+                ..guest_presence(false)
+            },
+        );
+        assert!(!host.guest_outdated());
+
+        announce(&mut host, guest_presence(false));
+        host.on_disconnected(30.0);
+        assert!(!host.guest_outdated());
     }
 
     #[test]

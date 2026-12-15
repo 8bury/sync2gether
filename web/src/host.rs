@@ -55,6 +55,7 @@ pub struct View {
     pub guest_streaming: bool,
     pub guest_stream_progress: Option<StreamProgress>,
     pub guest_web: bool,
+    pub guest_outdated: bool,
     pub stream_invite: bool,
     pub matched: bool,
     pub mismatch: bool,
@@ -374,7 +375,8 @@ impl BrowserHost {
 
     pub fn invite_stream(&mut self, invited: bool, now: f64) {
         self.now = now;
-        self.stream_invited = invited && self.web_stream && self.host.is_connected();
+        self.stream_invited =
+            invited && self.web_stream && self.host.is_connected() && !self.host.guest_outdated();
         self.sync_inputs();
         if self.host.is_connected() {
             self.host.publish(now);
@@ -525,6 +527,7 @@ impl BrowserHost {
             guest_streaming: connected && guest.streaming,
             guest_stream_progress: connected.then(|| guest.stream_progress.clone()).flatten(),
             guest_web: connected && guest.web_guest,
+            guest_outdated: connected && self.host.guest_outdated(),
             stream_invite: self.stream_invited,
             matched,
             mismatch,

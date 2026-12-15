@@ -24,6 +24,7 @@ impl Worker {
         self.view.peer_stream = None;
         self.view.peer_web = false;
         self.view.stream_invite = false;
+        self.view.peer_outdated = false;
         self.view.can_stream = false;
         self.view.preparing = false;
         self.view.scheduled = false;
@@ -55,7 +56,14 @@ impl Worker {
             }
             self.view.waiting_buffer = state.waiting_buffer;
             self.view.paused_by = state.paused_by.filter(|_| state.paused);
+            self.view.peer_outdated = self.view.connected
+                && match self.view.role {
+                    Role::Host => self.host.guest_outdated(),
+                    Role::Guest => self.guest.host_outdated(),
+                    Role::Local => false,
+                };
             self.view.can_stream = self.view.connected
+                && !self.view.peer_outdated
                 && !self.view.stream.active
                 && match self.view.role {
                     Role::Host => {
@@ -411,6 +419,58 @@ mod tests {
                 ended: false
             })
         ));
+    }
+
+    #[test]
+    fn an_outdated_peer_disables_streaming_on_both_sides() {
+        use crate::protocol::{Media, Message, Presence};
+        let media = Media {
+            hash: "a".repeat(64),
+            bytes: 4096,
+        };
+        for current in [false, true] {
+            let (player, _commands) = player::Player::test_channel();
+            let mut host = Worker::new(player, Instant::now());
+            host.view.role = Role::Host;
+            host.view.connected = true;
+            host.local_media = Some((
+                std::path::PathBuf::from("unused.mkv"),
+                std::sync::Arc::new(crate::stream::ChunkIndex::from_hashes(
+                    4096,
+                    4096,
+                    vec![[1u8; 32]],
+                )),
+            ));
+            host.presence.media = Some(media.clone());
+            host.sync_host_inputs();
+            host.host.on_connected(0.0);
+            let announced = Presence {
+                webrtc_stream: current,
+                ..Presence::default()
+            };
+            host.host
+                .receive_message(Message::Presence(Box::new(announced)), 1.0, 1.0);
+            host.flush_host();
+            host.update_view();
+            assert_eq!(host.view.peer_outdated, !current);
+            assert_eq!(host.view.can_stream, current);
+
+            let (player, _commands) = player::Player::test_channel();
+            let mut guest = Worker::new(player, Instant::now());
+            guest.view.role = Role::Guest;
+            guest.view.connected = true;
+            guest.guest.on_connected(0.0);
+            let mut state = host.snapshot.clone().unwrap();
+            assert!(state.host.webrtc_stream);
+            state.host.webrtc_stream = current;
+            guest
+                .guest
+                .receive_message(Message::State(Box::new(state)), 1.0, 1.0);
+            guest.flush_guest();
+            guest.update_view();
+            assert_eq!(guest.view.peer_outdated, !current);
+            assert_eq!(guest.view.can_stream, current);
+        }
     }
 
     #[test]

@@ -272,5 +272,14 @@ esse fim vale para qualquer identificador de sessão e não é seguido de
 reconexão, ao contrário das recusas e falhas de transporte. `web_host` e
 `web_stream` na presença indicam quando o anfitrião está no navegador e pronto
 para enviar por WebRTC. Esses campos têm valor padrão, então versões anteriores
-do mesmo protocolo continuam compatíveis. Os dois aplicativos precisam usar a
-mesma versão; clientes da versão anterior são recusados no handshake.
+do mesmo protocolo continuam compatíveis.
+
+Salas na rede local recusam no handshake quem usa outro número de protocolo.
+Salas pela internet não comparam esse número. O streaming entre aplicativos até
+a versão 0.8.4 usava QUIC (`StreamRequest`, `StreamOffer`) e não conversa com o
+WebRTC atual. Por isso cada lado anuncia `webrtc_stream` na presença. Quando o
+outro lado não anuncia, o app não oferece streaming, explica que a outra pessoa
+está com uma versão antiga e responde `StreamStop` a uma `StreamOffer` antiga
+para que ela não fique esperando. A sincronização com cópias próprias continua
+funcionando entre essas versões. Um convidado no navegador sempre usou WebRTC e
+não depende desse anúncio.

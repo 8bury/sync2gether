@@ -193,6 +193,11 @@ pub static STRINGS: Strings = Strings {
         invite_sent: |peer| format!("Invite sent. Streaming starts when {peer} accepts."),
         cancel_invite: "Cancel invite",
         web_host_hint: "This room was created in a browser. To watch via streaming, open the room link in a browser.",
+        peer_outdated: |peer| {
+            format!(
+                "{peer} has an older sync2gether that can't stream with this one. Update both sides, or watch with your own copies of the movie."
+            )
+        },
         peer_asked: |peer| format!("{peer} asked to watch via streaming. Preparing…"),
         opening: "Opening direct P2P connection…",
         probing: "Measuring link speed…",

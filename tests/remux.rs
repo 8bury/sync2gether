@@ -167,35 +167,8 @@ fn find_tfdt_values(bytes: &[u8]) -> Vec<u64> {
 #[test]
 fn missing_ffmpeg_libraries_fail_cleanly_without_panic() {
     let err = Ffmpeg::load_from_dir(Some(Path::new("/nonexistent/ffmpeg-dir")))
-        .err()
-        .expect("diretório inexistente deve falhar");
+        .expect_err("diretório inexistente deve falhar");
     assert!(!err.is_empty());
-}
-
-#[test]
-fn unsupported_or_mixed_major_versions_fail_cleanly() {
-    assert!(ffmpeg::AbiOffsets::for_versions(59, 59, 57, 3).is_err());
-    assert!(ffmpeg::AbiOffsets::for_versions(64, 64, 62, 8).is_err());
-    assert!(ffmpeg::AbiOffsets::for_versions(60, 61, 58, 4).is_err());
-    assert!(ffmpeg::AbiOffsets::for_versions(61, 61, 58, 5).is_err());
-    assert!(ffmpeg::AbiOffsets::for_versions(62, 62, 60, 5).is_err());
-    assert!(ffmpeg::AbiOffsets::for_versions(63, 62, 61, 7).is_err());
-}
-
-#[test]
-fn runtime_frame_abi_self_check_aborts_before_write() {
-    if !has_ffmpeg_cli() || !ffmpeg::is_available() {
-        return;
-    }
-    let dir = cache_dir();
-    let mkv = dir.join("abi-self-check.mkv");
-    generate_mkv(&mkv);
-    let mut ff = Ffmpeg::load().expect("FFmpeg deve carregar");
-    ff.abi.frame_sample_rate += 4;
-    let err = RemuxSession::open_with_owned(ff, &mkv)
-        .err()
-        .expect("desalinhamento de AVFrame deve abortar remux antes de escrever");
-    assert!(err.contains("ABI"), "erro inesperado: {err}");
 }
 
 #[test]
@@ -210,21 +183,6 @@ fn mkv_with_ac3_remuxes_keyframe_segments_and_switches_audio_track() {
     let session = RemuxSession::open(&mkv)
         .expect("RemuxSession::open falhou")
         .expect("MKV com AC-3 deve ativar remux MSE");
-    let v = session.ffmpeg_versions();
-    println!(
-        "FFmpeg carregado: lavf={} lavc={} lavu={} swr={}",
-        v.lavf, v.lavc, v.lavu, v.swr
-    );
-    assert!(ffmpeg::AbiOffsets::for_versions(v.lavf, v.lavc, v.lavu, v.swr).is_ok());
-    if let Ok(expected) = std::env::var("SYNC2GETHER_EXPECT_FFMPEG_MAJORS")
-        && !expected.is_empty()
-    {
-        let got = format!("{},{},{},{}", v.lavf, v.lavc, v.lavu, v.swr);
-        assert_eq!(
-            got, expected,
-            "versão carregada do FFmpeg difere da esperada"
-        );
-    }
     let probe = session.probe();
     assert!(probe.needs_remux);
     assert_eq!(probe.audio_streams.len(), 2);

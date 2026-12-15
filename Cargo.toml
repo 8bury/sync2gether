@@ -29,7 +29,7 @@ rfd = "0.17.2"
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-pemfile = "2.2.0"
 str0m = { version = "0.25.0", default-features = false, features = ["rust-crypto"] }
-sync2gether-core = { path = "core" }
+sync2gether-core = { path = "core", features = ["remux"] }
 sys-locale = "0.3.2"
 sync2gether-relay = { path = "relay" }
 serde = { version = "1.0.229", features = ["derive"] }

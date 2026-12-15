@@ -34,6 +34,14 @@ rm -rf "$work"
 mkdir -p "$output" "$app/Contents/MacOS" "$app/Contents/Frameworks" "$dmg_stage"
 
 install -m755 "$binary" "$app/Contents/MacOS/sync2gether"
+for tool in ffmpeg ffprobe; do
+  if [[ -x "$brew_prefix/bin/$tool" ]]; then
+    install -m755 "$brew_prefix/bin/$tool" "$app/Contents/MacOS/$tool"
+    if ! otool -l "$app/Contents/MacOS/$tool" | grep -Fq "@executable_path/../Frameworks"; then
+      install_name_tool -add_rpath "@executable_path/../Frameworks" "$app/Contents/MacOS/$tool"
+    fi
+  fi
+done
 sed "s/@VERSION@/$bundle_version/g" packaging/macos/Info.plist > "$app/Contents/Info.plist"
 if ! otool -l "$app/Contents/MacOS/sync2gether" | grep -Fq "@executable_path/../Frameworks"; then
   install_name_tool -add_rpath "@executable_path/../Frameworks" "$app/Contents/MacOS/sync2gether"
@@ -123,15 +131,17 @@ def enqueue(dep_name: str, src: Path) -> None:
 
 enqueue("libmpv.2.dylib", root_lib)
 
-for dep in otool_deps(exe):
-    if is_system(dep) or dep.startswith("@executable_path/"):
-        continue
-    resolved = resolve_dep(dep, exe.resolve(), otool_rpaths(exe))
-    name = Path(dep).name
-    enqueue(name, resolved)
-    subprocess.check_call(
-        ["install_name_tool", "-change", dep, f"@executable_path/../Frameworks/{name}", str(exe)]
-    )
+bins = [p for p in sorted(exe.parent.iterdir()) if p.is_file()]
+for bin_path in bins:
+    for dep in otool_deps(bin_path):
+        if is_system(dep) or dep.startswith("@executable_path/"):
+            continue
+        resolved = resolve_dep(dep, bin_path.resolve(), otool_rpaths(bin_path))
+        name = Path(dep).name
+        enqueue(name, resolved)
+        subprocess.check_call(
+            ["install_name_tool", "-change", dep, f"@executable_path/../Frameworks/{name}", str(bin_path)]
+        )
 
 while queue:
     name, real_src = queue.popleft()
@@ -152,7 +162,7 @@ while queue:
         )
 
 leaked = []
-for target_bin in [exe, *sorted(frameworks.glob("*.dylib"))]:
+for target_bin in [*bins, *sorted(frameworks.glob("*.dylib"))]:
     for dep in otool_deps(target_bin):
         if dep.startswith("/opt/homebrew/") or dep.startswith("/usr/local/"):
             leaked.append(f"{target_bin.name} -> {dep}")
@@ -165,7 +175,9 @@ PY
 for dylib in "$app"/Contents/Frameworks/*.dylib; do
   codesign --force --sign - "$dylib"
 done
-codesign --force --sign - "$app/Contents/MacOS/sync2gether"
+for bin_file in "$app"/Contents/MacOS/*; do
+  codesign --force --sign - "$bin_file"
+done
 codesign --force --sign - "$app"
 
 test "$("$app/Contents/MacOS/sync2gether" --version)" = "sync2gether $version"

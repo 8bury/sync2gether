@@ -130,9 +130,11 @@ vídeo, GPU ou sincronização entre PCs.
   sem I/O (`host.rs`, com aprovação, preparação, início agendado, respostas de
   relógio, presença/snapshots, filtro de mensagens para convidado web e
   correção de reprodução), código da sala, tipos de controle do relay,
-  enquadramento, handshake SPAKE2/Noise em passos (`secure.rs`), hashes de
-  blocos e o formato do canal de dados WebRTC. O app reexporta `host`,
-  `protocol`, `session` e `sync`; o relay usa o core sem a feature `crypto`.
+  enquadramento, handshake SPAKE2/Noise em passos (`secure.rs`),
+  reempacotamento incremental MKV para fMP4 (`remux.rs` e `remux/parse.rs`, sob
+  a feature `remux`), hashes de blocos e o formato do canal de dados WebRTC. O
+  app reexporta `host`, `protocol`, `session` e `sync`; o relay usa o core sem
+  as features `crypto` e `remux`.
 - `web/` (crate `sync2gether-web`) compila para WebAssembly o convidado e o
   anfitrião do navegador: `link.rs` (Join, SPAKE2, Noise, retomada e regras de
   nova tentativa), `guest.rs` (presença, relógio, preparação, início agendado e
@@ -141,9 +143,9 @@ vídeo, GPU ou sincronização entre PCs.
   código errado e vaga única), `host.rs` (adaptador sem I/O sobre
   `sync2gether_core::host::Host`), `host_stream.rs` (servidor do protocolo do
   canal de dados WebRTC sem I/O para tabela de hashes, blocos e segmentos MSE),
-  `remux.rs` e `remux/parse.rs` (reempacotamento incremental de MKV com
-  H.264/HEVC e AAC/Opus/MP3 para fMP4 usando `matroska-demuxer` e
-  `shiguredo_mp4`), `stream.rs` (cache de blocos verificados em memória) e
+  `remux.rs` (reexporta `core::remux`, que reempacota MKV com H.264/HEVC e
+  AAC/Opus/MP3 para fMP4 usando `matroska-demuxer` e `shiguredo_mp4`),
+  `stream.rs` (cache de blocos verificados em memória) e
   `download.rs` (planejador do download MSE: até três segmentos pedidos ao
   mesmo tempo, prioridade para a posição atual, limite de espaço e estimativa
   de espera). `web/static/` tem a página em JavaScript simples (`app.js`,
@@ -158,16 +160,17 @@ vídeo, GPU ou sincronização entre PCs.
   dados, entre 256 KiB e 8 MiB) e cancelamento quando o navegador pula para
   outro trecho. Para arquivos nativos de faixa única, envia o arquivo
   original em blocos verificados; para MKV, áudio AC-3/E-AC-3/DTS ou múltiplas
-  faixas de áudio, carrega dinamicamente as bibliotecas FFmpeg (`libavformat`,
-  `libavcodec`, `libswresample`, `libavutil`) para gerar sob demanda segmentos
-  fMP4 com cópia direta de vídeo, conversão apenas do áudio incompatível para
-  AAC e índice de quadros-chave para busca rápida no MSE (`web/static/mse.js`).
-  `stream/remux/subtitles.rs` extrai sob demanda faixas de legenda de texto
-  embutidas (SRT/SubRip, ASS/SSA, WebVTT, `text`, `mov_text`; legendas em bitmap
-  como PGS/VobSub/DVB são ignoradas), converte para WebVTT e envia pelo mesmo
-  caminho fatiado de `SubtitleChunk` (`core/src/subtitle.rs`,
-  `runtime/subtitle.rs`) ao convidado do navegador. Sem as bibliotecas FFmpeg no
-  anfitrião, cai de volta para o envio direto.
+  faixas de áudio, `stream/ffmpeg.rs` e `stream/remux.rs` invocam os
+  executáveis `ffmpeg` e `ffprobe` em subprocessos canceláveis (sem FFI
+  `unsafe`) e empacotam sob demanda segmentos fMP4 com `core::remux`, com cópia
+  direta de vídeo, conversão apenas do áudio incompatível para AAC e índice de
+  quadros-chave para busca rápida no MSE (`web/static/mse.js`). Também extraem
+  sob demanda faixas de legenda de texto embutidas (SRT/SubRip, ASS/SSA, WebVTT,
+  `text`, `mov_text`; legendas em bitmap como PGS/VobSub/DVB são ignoradas),
+  convertidas para WebVTT por `core/src/subtitle.rs` e enviadas pelo mesmo
+  caminho fatiado de `SubtitleChunk` (`runtime/subtitle.rs`) ao convidado do
+  navegador. Sem `ffmpeg`/`ffprobe` no anfitrião, cai de volta para o envio
+  direto.
 - `network.rs` implementa TCP com mensagens enquadradas, limite de tamanho,
   autenticação da sala, timeout de heartbeat e reconexão.
 - `stream.rs` e `stream/` implementam o streaming P2P direto cifrado:

@@ -91,30 +91,28 @@ A reprodução usa o `<video>` do navegador, sem decodificação própria:
   arquivo original em blocos verificados por BLAKE3. Para **MKV** (e outros
   contêineres como AVI, TS e FLV), áudio **AC-3, E-AC-3 ou DTS**, ou arquivos
   com **múltiplas faixas de áudio**, o app do anfitrião reempacota o fluxo sob
-  demanda para **MP4 fragmentado (fMP4)** usando as bibliotecas do FFmpeg
-  carregadas dinamicamente (`libavformat`, `libavcodec`, `libswresample` e
-  `libavutil`), **sem recodificar o vídeo** e convertendo apenas o áudio
-  incompatível para AAC estéreo. A página reproduz o fluxo por **Media Source
-  Extensions (MSE)**, usa um índice de quadros-chave para buscar qualquer
-  posição rapidamente e permite escolher a faixa de áudio no menu de faixas do
-  player sem perder a sincronia da sala.
-- Se o computador do anfitrião não tiver as bibliotecas do FFmpeg disponíveis
-  (por exemplo, no pacote Windows atual, onde o FFmpeg fica estático dentro da
-  `libmpv-2.dll`), o anfitrião faz fallback automático para o streaming direto do
-  arquivo original com os avisos de formato habituais. Se o navegador não
-  suportar o codec de vídeo (por exemplo, HEVC em navegadores sem decodificador),
-  a página avisa para usar o app de desktop, já que recodificar vídeo fica fora
-  do escopo.
+  demanda para **MP4 fragmentado (fMP4)** usando os executáveis `ffmpeg` e
+  `ffprobe` junto com o muxer compartilhado `core::remux`, **sem recodificar o
+  vídeo** e convertendo apenas o áudio incompatível para AAC estéreo. A página
+  reproduz o fluxo por **Media Source Extensions (MSE)**, usa um índice de
+  quadros-chave para buscar qualquer posição rapidamente e permite escolher a
+  faixa de áudio no menu de faixas do player sem perder a sincronia da sala.
+- Se o computador do anfitrião não tiver `ffmpeg` e `ffprobe` disponíveis (no
+  `PATH`, na pasta do executável ou em `SYNC2GETHER_FFMPEG_DIR`), o anfitrião
+  faz fallback automático para o streaming direto do arquivo original com os
+  avisos de formato habituais. Se o navegador não suportar o codec de vídeo (por
+  exemplo, HEVC em navegadores sem decodificador), a página avisa para usar o
+  app de desktop, já que recodificar vídeo fica fora do escopo.
 
 A página também suporta legendas via `<track>` e WebVTT:
-- **Legendas embutidas no streaming**: quando o anfitrião tem as bibliotecas do
-  FFmpeg disponíveis, faixas de texto embutidas no arquivo (SRT/SubRip, ASS/SSA,
-  WebVTT, `text` e `mov_text`) aparecem no menu de faixas do player. Ao escolher
-  uma faixa, o anfitrião extrai as falas sob demanda, converte para WebVTT (no
-  caso de ASS/SSA, remove tags de estilo e comandos de desenho, mantendo o texto
-  puro) e envia pelo canal cifrado da sala usando o mesmo transporte em pedaços
-  das legendas externas. Legendas baseadas em imagem (PGS, VobSub, DVB) não têm
-  texto e são ignoradas na listagem.
+- **Legendas embutidas no streaming**: quando o anfitrião tem `ffmpeg` e
+  `ffprobe` disponíveis, faixas de texto embutidas no arquivo (SRT/SubRip,
+  ASS/SSA, WebVTT, `text` e `mov_text`) aparecem no menu de faixas do player. Ao
+  escolher uma faixa, o anfitrião extrai as falas sob demanda, converte para
+  WebVTT (no caso de ASS/SSA, remove tags de estilo e comandos de desenho,
+  mantendo o texto puro) e envia pelo canal cifrado da sala usando o mesmo
+  transporte em pedaços das legendas externas. Legendas baseadas em imagem (PGS,
+  VobSub, DVB) não têm texto e são ignoradas na listagem.
 - **Legendas externas (`.srt` e `.vtt`)**: o convidado pode abrir um arquivo
   local (`.srt` é convertido para WebVTT na página) ou receber a legenda que o
   anfitrião compartilhar pelo canal cifrado da sala. Quando existem faixas
@@ -278,8 +276,8 @@ O código fica em:
   o relay e o WebAssembly;
 - `web/src/`: o convidado sem I/O (`guest.rs`, `link.rs`), o anfitrião sem I/O
   (`host.rs`, `host_link.rs`, usando `sync2gether_core::host::Host`), o
-  servidor do canal de dados do anfitrião (`host_stream.rs`), o remuxer
-  MKV para fMP4 em WebAssembly (`remux.rs` e `remux/parse.rs`), o cliente
+  servidor do canal de dados do anfitrião (`host_stream.rs`), a reexportação
+  do remuxer MKV para fMP4 de `core::remux` (`remux.rs`), o cliente
   de blocos do streaming (`stream.rs`) e o planejador do download MSE
   (`download.rs`: pedidos simultâneos, prioridades, limite de espaço e
   estimativa de espera), exportados para JavaScript em `bindings.rs`;
@@ -295,8 +293,8 @@ O código fica em:
 - `web/preview/`: fixtures e ponto de entrada usados apenas com
   `scripts/build-web.sh --preview` para revisão visual e capturas em `.cache/`;
 - `src/stream/webrtc.rs`, `src/stream/ffmpeg.rs`, `src/stream/remux.rs` e
-  `src/runtime/web_stream.rs`: o lado do anfitrião, com `str0m`, carregamento
-  dinâmico das bibliotecas FFmpeg e reempacotamento incremental em fMP4.
+  `src/runtime/web_stream.rs`: o lado do anfitrião, com `str0m`, CLI
+  `ffmpeg`/`ffprobe` e reempacotamento incremental em fMP4 via `core::remux`.
 
 Testes:
 
@@ -317,7 +315,7 @@ Testes:
   navegador, incluindo o preparo do próximo segmento enquanto o anterior sai;
 - `tests/remux.rs`: reempacotamento incremental de MKV sintético com H.264 e
   duas faixas AC-3, índice de quadros-chave, timestamps `tfdt`, troca de faixa
-  de áudio, fallback sem bibliotecas FFmpeg e entrega pelo canal de dados WebRTC;
+  de áudio, fallback sem `ffmpeg`/`ffprobe` e entrega pelo canal de dados WebRTC;
 - `bash scripts/test-browser.sh`: Firefox headless (WebDriver BiDi) e Chrome
   ou Chromium headless (DevTools) contra o runtime real do anfitrião com um
   MP4 sintético (H.264 e AAC) nos dois modos e um MKV sintético (H.264 com duas

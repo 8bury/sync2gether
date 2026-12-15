@@ -1,148 +1,177 @@
-mod probe;
-mod subtitles;
-mod transcode;
-
-pub use probe::{AudioStreamMeta, MediaProbe, SegmentSpec, probe_file_with};
-pub use subtitles::{EmbeddedSubtitles, SubtitleStreamMeta, TextSubtitleCodec};
-
-use super::ffmpeg::{
-    AV_NOPTS_VALUE, AV_PKT_FLAG_KEY, AVRational, AVSEEK_FLAG_BACKWARD, Ffmpeg, FfmpegVersions,
-    read_at, write_at,
-};
-use probe::{InputGuard, pts_to_ms, set_stream_time_base, stream_codecpar, stream_time_base};
+use super::ffmpeg::Ffmpeg;
+use serde::Deserialize;
 use std::{
     collections::{HashMap, VecDeque},
-    ffi::{c_int, c_void},
+    fs::File,
+    io::BufReader,
     path::{Path, PathBuf},
     sync::{
         Mutex, MutexGuard,
         atomic::{AtomicBool, Ordering},
     },
 };
-use sync2gether_core::datachannel::NO_AUDIO_TRACK;
-use transcode::{
-    AAC_FRAME_SIZE, AAC_SAMPLE_RATE, AudioTranscoder, EncoderGuard, verify_audio_stream_abi,
+use sync2gether_core::{
+    datachannel::{MseSegmentInfo, NO_AUDIO_TRACK, encode_mse_index},
+    protocol::{
+        AudioTrackInfo, MAX_AUDIO_TRACKS, MAX_MSE_SEGMENTS, MAX_SUBTITLE_TRACKS, SubtitleTrackInfo,
+        WebStreamMse, valid_file_name,
+    },
+    remux::{init_from_mkv, mux_mkv_segment, scan_mkv_keyframes},
+    subtitle::{
+        SubtitleCue, SubtitleError, build_webvtt, decode_bytes, sanitize_ass_packet,
+        sanitize_srt_text,
+    },
 };
 
-const AVIO_BUF_SIZE: c_int = 32 * 1024;
+const TARGET_SEGMENT_MS: u64 = 4_000;
 const MAX_CACHED_SEGMENTS: usize = 24;
 
-struct OutputGuard<'a> {
-    ff: &'a Ffmpeg,
-    ctx: *mut c_void,
-    pb: *mut c_void,
-    buf: *mut Vec<u8>,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextSubtitleCodec {
+    SubRip,
+    Ass,
+    WebVtt,
+    Text,
+    MovText,
 }
 
-unsafe extern "C" fn write_vec(opaque: *mut c_void, data: *const u8, size: c_int) -> c_int {
-    if opaque.is_null() || data.is_null() || size <= 0 {
-        return 0;
+impl TextSubtitleCodec {
+    pub fn from_codec_name(name: &str) -> Option<Self> {
+        match name {
+            "subrip" | "srt" => Some(Self::SubRip),
+            "ass" | "ssa" => Some(Self::Ass),
+            "webvtt" => Some(Self::WebVtt),
+            "text" => Some(Self::Text),
+            "mov_text" => Some(Self::MovText),
+            _ => None,
+        }
     }
-    // SAFETY: opaque points to the Box<Vec<u8>> owned by OutputGuard for the lifetime of pb.
-    let target = unsafe { &mut *opaque.cast::<Vec<u8>>() };
-    // SAFETY: FFmpeg guarantees data is valid for `size` bytes during this callback.
-    let slice = unsafe { std::slice::from_raw_parts(data, size as usize) };
-    target.extend_from_slice(slice);
-    size
 }
 
-impl<'a> OutputGuard<'a> {
-    fn new_mp4(ff: &'a Ffmpeg) -> Result<Self, String> {
-        let mut ctx = std::ptr::null_mut();
-        // SAFETY: Allocating an mp4 output AVFormatContext.
-        if unsafe {
-            (ff.avformat_alloc_output_context2)(
-                &mut ctx,
-                std::ptr::null(),
-                c"mp4".as_ptr(),
-                std::ptr::null(),
+#[derive(Clone, Debug)]
+pub struct AudioStreamMeta {
+    pub info: AudioTrackInfo,
+    pub stream_index: usize,
+    pub copy_aac: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct SubtitleStreamMeta {
+    pub info: SubtitleTrackInfo,
+    pub stream_index: usize,
+    pub codec: TextSubtitleCodec,
+}
+
+#[derive(Clone, Debug)]
+pub struct SegmentSpec {
+    pub start_secs: f64,
+    pub end_secs: Option<f64>,
+    pub start_ms: u64,
+    pub duration_ms: u32,
+}
+
+#[derive(Clone, Debug)]
+pub struct MediaProbe {
+    pub format_name: String,
+    pub video_stream: usize,
+    pub video_codec_name: String,
+    pub video_codec_string: String,
+    pub origin_secs: f64,
+    pub duration_secs: f64,
+    pub audio_streams: Vec<AudioStreamMeta>,
+    pub default_audio: Option<u8>,
+    pub subtitle_streams: Vec<SubtitleStreamMeta>,
+    pub segments: Vec<SegmentSpec>,
+    pub needs_remux: bool,
+}
+
+impl MediaProbe {
+    pub fn mime(&self, track: Option<u8>) -> String {
+        let has_audio = track.is_some_and(|idx| {
+            self.audio_streams
+                .iter()
+                .any(|audio| audio.info.index == idx)
+        });
+        if has_audio {
+            format!(
+                "video/mp4; codecs=\"{}, mp4a.40.2\"",
+                self.video_codec_string
             )
-        } < 0
-            || ctx.is_null()
-        {
-            return Err("Falha ao criar muxer MP4.".into());
+        } else {
+            format!("video/mp4; codecs=\"{}\"", self.video_codec_string)
         }
-        let buf = Box::into_raw(Box::new(Vec::<u8>::with_capacity(64 * 1024)));
-        // SAFETY: Allocating AVIO buffer with av_malloc as required by avio_alloc_context.
-        let io_buf = unsafe { (ff.av_malloc)(AVIO_BUF_SIZE as usize).cast::<u8>() };
-        if io_buf.is_null() {
-            // SAFETY: Reclaiming buf and freeing ctx on allocation failure.
-            unsafe {
-                drop(Box::from_raw(buf));
-                (ff.avformat_free_context)(ctx);
-            }
-            return Err("Falha ao alocar buffer de saída.".into());
-        }
-        // SAFETY: Creating a writable memory AVIOContext backed by write_vec.
-        let pb = unsafe {
-            (ff.avio_alloc_context)(
-                io_buf,
-                AVIO_BUF_SIZE,
-                1,
-                buf.cast(),
-                None,
-                Some(write_vec),
-                None,
-            )
-        };
-        if pb.is_null() {
-            let mut ptr = io_buf.cast::<c_void>();
-            // SAFETY: Cleaning up on avio_alloc_context failure.
-            unsafe {
-                (ff.av_freep)((&mut ptr as *mut *mut c_void).cast());
-                drop(Box::from_raw(buf));
-                (ff.avformat_free_context)(ctx);
-            }
-            return Err("Falha ao inicializar saída em memória.".into());
-        }
-        // SAFETY: AVFormatContext.pb is at offset 32 in lavf 60..=63.
-        unsafe { write_at(ctx, 32, pb) };
-        Ok(Self { ff, ctx, pb, buf })
     }
 
-    fn flush(&mut self) {
-        // SAFETY: self.pb is a valid writable AVIOContext.
-        unsafe { (self.ff.avio_flush)(self.pb) };
+    pub fn web_stream_mse(&self) -> WebStreamMse {
+        let audio_transcoded = self.default_audio.is_some_and(|idx| {
+            self.audio_streams
+                .iter()
+                .find(|a| a.info.index == idx)
+                .is_some_and(|a| !a.copy_aac)
+        });
+        WebStreamMse {
+            mime: self.mime(self.default_audio),
+            duration: self.duration_secs,
+            segments: self.segments.len() as u32,
+            audio_tracks: self.audio_streams.iter().map(|a| a.info.clone()).collect(),
+            default_audio: self.default_audio,
+            audio_transcoded,
+        }
     }
 
-    fn clear_bytes(&mut self) {
-        self.flush();
-        // SAFETY: self.buf is exclusively owned while FFmpeg is not executing write_vec.
-        unsafe { (*self.buf).clear() };
-    }
-
-    fn take_bytes(&mut self) -> Vec<u8> {
-        self.flush();
-        // SAFETY: self.buf is exclusively owned while FFmpeg is not executing write_vec.
-        unsafe { std::mem::take(&mut *self.buf) }
+    pub fn encoded_index(&self) -> Vec<u8> {
+        let infos: Vec<MseSegmentInfo> = self
+            .segments
+            .iter()
+            .map(|seg| MseSegmentInfo {
+                start_ms: seg.start_ms,
+                duration_ms: seg.duration_ms,
+            })
+            .collect();
+        encode_mse_index(&infos)
     }
 }
 
-impl Drop for OutputGuard<'_> {
-    fn drop(&mut self) {
-        // SAFETY: Releasing AVFormatContext, AVIOContext internal buffer, AVIOContext, and Vec.
-        unsafe {
-            if !self.ctx.is_null() {
-                write_at::<*mut c_void>(self.ctx, 32, std::ptr::null_mut());
-                (self.ff.avformat_free_context)(self.ctx);
-            }
-            if !self.pb.is_null() {
-                let buf_field = self.pb.cast::<u8>().add(8).cast::<c_void>();
-                (self.ff.av_freep)(buf_field);
-                (self.ff.avio_context_free)(&mut self.pb);
-            }
-            if !self.buf.is_null() {
-                drop(Box::from_raw(self.buf));
-            }
-        }
-    }
-}
-
-pub struct RemuxSession {
-    ff: Option<Ffmpeg>,
+#[derive(Clone, Debug)]
+pub struct EmbeddedSubtitles {
     path: PathBuf,
-    probe: MediaProbe,
-    cache: Mutex<SegmentCache>,
+    origin_ms: i64,
+    tracks: Vec<SubtitleStreamMeta>,
+}
+
+impl EmbeddedSubtitles {
+    pub fn empty() -> Self {
+        Self {
+            path: PathBuf::new(),
+            origin_ms: 0,
+            tracks: Vec::new(),
+        }
+    }
+
+    pub fn from_probe(path: PathBuf, probe: &MediaProbe, use_origin: bool) -> Self {
+        Self {
+            path,
+            origin_ms: if use_origin {
+                (probe.origin_secs * 1000.0).round() as i64
+            } else {
+                0
+            },
+            tracks: probe.subtitle_streams.clone(),
+        }
+    }
+
+    pub fn tracks(&self) -> Vec<SubtitleTrackInfo> {
+        self.tracks.iter().map(|t| t.info.clone()).collect()
+    }
+
+    pub fn extract(&self, track_index: u8) -> Result<(String, String), String> {
+        let ff = resolve_ffmpeg()?;
+        let Some(meta) = self.tracks.iter().find(|t| t.info.index == track_index) else {
+            return Err("Faixa de legenda inexistente.".into());
+        };
+        let vtt = extract_subtitle_track(&ff, &self.path, meta, self.origin_ms)?;
+        Ok((track_display_name(&meta.info), vtt))
+    }
 }
 
 #[derive(Default)]
@@ -182,24 +211,28 @@ fn cache_lock(cache: &Mutex<SegmentCache>) -> MutexGuard<'_, SegmentCache> {
     cache.lock().unwrap_or_else(|err| err.into_inner())
 }
 
+fn resolve_ffmpeg() -> Result<Ffmpeg, String> {
+    if let Some(dir) = std::env::var_os("SYNC2GETHER_FFMPEG_DIR").filter(|v| !v.is_empty()) {
+        return Ffmpeg::load_from_dir(Some(Path::new(&dir)));
+    }
+    super::ffmpeg::global().cloned()
+}
+
+pub struct RemuxSession {
+    ff: Ffmpeg,
+    path: PathBuf,
+    probe: MediaProbe,
+    cache: Mutex<SegmentCache>,
+}
+
+fn push_args(out: &mut Vec<String>, items: &[&str]) {
+    out.extend(items.iter().map(|&s| s.to_owned()));
+}
+
 impl RemuxSession {
     pub fn open(path: &Path) -> Result<Option<Self>, String> {
-        if let Some(dir) = std::env::var_os("SYNC2GETHER_FFMPEG_DIR").filter(|v| !v.is_empty()) {
-            let loaded = Ffmpeg::load_from_dir(Some(Path::new(&dir)))?;
-            return Self::open_with_owned(loaded, path);
-        }
-        let ff_ref = super::ffmpeg::global()?;
-        let probe = probe_file_with(ff_ref, path)?;
-        if !probe.needs_remux || probe.segments.is_empty() {
-            return Ok(None);
-        }
-        verify_transcode_abi(ff_ref, path, &probe)?;
-        Ok(Some(Self {
-            ff: None,
-            path: path.to_path_buf(),
-            probe,
-            cache: Mutex::new(SegmentCache::default()),
-        }))
+        let ff = resolve_ffmpeg()?;
+        Self::open_with_owned(ff, path)
     }
 
     pub fn open_with_owned(ff: Ffmpeg, path: &Path) -> Result<Option<Self>, String> {
@@ -207,9 +240,8 @@ impl RemuxSession {
         if !probe.needs_remux || probe.segments.is_empty() {
             return Ok(None);
         }
-        verify_transcode_abi(&ff, path, &probe)?;
         Ok(Some(Self {
-            ff: Some(ff),
+            ff,
             path: path.to_path_buf(),
             probe,
             cache: Mutex::new(SegmentCache::default()),
@@ -217,32 +249,15 @@ impl RemuxSession {
     }
 
     pub fn open_for_web(path: &Path) -> (Option<Self>, EmbeddedSubtitles) {
-        let loaded = if let Some(dir) =
-            std::env::var_os("SYNC2GETHER_FFMPEG_DIR").filter(|v| !v.is_empty())
-        {
-            match Ffmpeg::load_from_dir(Some(Path::new(&dir))) {
-                Ok(ff) => Some(ff),
-                Err(_) => return (None, EmbeddedSubtitles::empty()),
-            }
-        } else {
-            None
-        };
-        let ff_ref = match &loaded {
-            Some(ff) => ff,
-            None => match super::ffmpeg::global() {
-                Ok(ff) => ff,
-                Err(_) => return (None, EmbeddedSubtitles::empty()),
-            },
-        };
-        let Ok(probe) = probe_file_with(ff_ref, path) else {
+        let Ok(ff) = resolve_ffmpeg() else {
             return (None, EmbeddedSubtitles::empty());
         };
-        let remux = if probe.needs_remux
-            && !probe.segments.is_empty()
-            && verify_transcode_abi(ff_ref, path, &probe).is_ok()
-        {
+        let Ok(probe) = probe_file_with(&ff, path) else {
+            return (None, EmbeddedSubtitles::empty());
+        };
+        let remux = if probe.needs_remux && !probe.segments.is_empty() {
             Some(Self {
-                ff: loaded,
+                ff,
                 path: path.to_path_buf(),
                 probe: probe.clone(),
                 cache: Mutex::new(SegmentCache::default()),
@@ -252,16 +267,6 @@ impl RemuxSession {
         };
         let subtitles = EmbeddedSubtitles::from_probe(path.to_path_buf(), &probe, remux.is_some());
         (remux, subtitles)
-    }
-
-    fn ff(&self) -> &Ffmpeg {
-        self.ff
-            .as_ref()
-            .unwrap_or_else(|| super::ffmpeg::global().expect("FFmpeg carregado"))
-    }
-
-    pub fn ffmpeg_versions(&self) -> FfmpegVersions {
-        self.ff().versions
     }
 
     pub fn probe(&self) -> &MediaProbe {
@@ -280,111 +285,43 @@ impl RemuxSession {
             .ok_or_else(|| "Faixa de áudio inexistente.".into())
     }
 
-    fn setup_muxer<'a>(
-        &self,
-        ff: &'a Ffmpeg,
-        input: &InputGuard<'a>,
-        audio: Option<&AudioStreamMeta>,
-        enc_ctx: Option<*mut c_void>,
-    ) -> Result<(OutputGuard<'a>, AVRational, Option<AVRational>), String> {
-        let out = OutputGuard::new_mp4(ff)?;
-        // SAFETY: Creating video output stream and copying codecpar from input video stream.
-        let out_v = unsafe { (ff.avformat_new_stream)(out.ctx, std::ptr::null()) };
-        if out_v.is_null() {
-            return Err("Falha ao criar faixa de vídeo no MP4.".into());
-        }
-        let in_v = input.stream(self.probe.video_stream as usize);
-        // SAFETY: Copying video codecpar and clearing codec_tag for MP4 muxer.
-        unsafe {
-            if (ff.avcodec_parameters_copy)(stream_codecpar(out_v), stream_codecpar(in_v)) < 0 {
-                return Err("Falha ao copiar parâmetros de vídeo.".into());
-            }
-            write_at::<u32>(stream_codecpar(out_v), 8, 0);
-        }
-        set_stream_time_base(out_v, self.probe.video_time_base);
-
-        let mut out_a = std::ptr::null_mut();
-        if let Some(meta) = audio {
-            // SAFETY: Creating audio output stream.
-            out_a = unsafe { (ff.avformat_new_stream)(out.ctx, std::ptr::null()) };
-            if out_a.is_null() {
-                return Err("Falha ao criar faixa de áudio no MP4.".into());
-            }
-            if meta.copy_aac {
-                let in_a = input.stream(meta.stream_index as usize);
-                // SAFETY: Copying compatible AAC codecpar directly.
-                unsafe {
-                    if (ff.avcodec_parameters_copy)(stream_codecpar(out_a), stream_codecpar(in_a))
-                        < 0
-                    {
-                        return Err("Falha ao copiar parâmetros de áudio.".into());
-                    }
-                    write_at::<u32>(stream_codecpar(out_a), 8, 0);
-                }
-                set_stream_time_base(out_a, meta.time_base);
-            } else {
-                let enc_guard;
-                let ctx = match enc_ctx {
-                    Some(existing) => existing,
-                    None => {
-                        enc_guard = EncoderGuard::open_aac(ff)?;
-                        enc_guard.ctx
-                    }
-                };
-                // SAFETY: Populating output audio codecpar from the opened AAC encoder.
-                unsafe {
-                    if (ff.avcodec_parameters_from_context)(stream_codecpar(out_a), ctx) < 0 {
-                        return Err("Falha ao configurar parâmetros AAC.".into());
-                    }
-                    write_at::<u32>(stream_codecpar(out_a), 8, 0);
-                }
-                set_stream_time_base(
-                    out_a,
-                    AVRational {
-                        num: 1,
-                        den: AAC_SAMPLE_RATE,
-                    },
-                );
-            }
-        }
-
-        let mut opts = std::ptr::null_mut();
-        // SAFETY: Setting fragmented MP4 movflags and writing initialization header.
-        let wrote = unsafe {
-            (ff.av_dict_set)(
-                &mut opts,
-                c"movflags".as_ptr(),
-                c"frag_custom+empty_moov+default_base_moof+omit_tfhd_offset+negative_cts_offsets"
-                    .as_ptr(),
-                0,
-            );
-            let r = (ff.avformat_write_header)(out.ctx, &mut opts);
-            (ff.av_dict_free)(&mut opts);
-            r
-        };
-        if wrote < 0 {
-            return Err("Falha ao escrever cabeçalho do MP4 fragmentado.".into());
-        }
-        let v_tb = stream_time_base(out_v);
-        let a_tb = (!out_a.is_null()).then(|| stream_time_base(out_a));
-        Ok((out, v_tb, a_tb))
-    }
-
     pub fn init_segment(&self, track: u8) -> Result<Vec<u8>, String> {
-        let cached = {
-            let cache = cache_lock(&self.cache);
-            cache.inits.get(&track).cloned()
-        };
-        if let Some(cached) = cached {
+        if let Some(cached) = cache_lock(&self.cache).inits.get(&track).cloned() {
             return Ok(cached);
         }
         let audio = self.resolve_audio(track)?;
-        let ff = self.ff();
-        let input = InputGuard::open(ff, &self.path)?;
-        let (mut out, _, _) = self.setup_muxer(ff, &input, audio, None)?;
-        let bytes = out.take_bytes();
-        let mut cache = cache_lock(&self.cache);
-        cache.inits.insert(track, bytes.clone());
+        let path_str = path_arg(&self.path)?;
+        let mut args = Vec::new();
+        push_args(
+            &mut args,
+            &["-hide_banner", "-loglevel", "error", "-i", &path_str],
+        );
+        let v_map = format!("0:{}", self.probe.video_stream);
+        push_args(&mut args, &["-map", &v_map]);
+        if let Some(meta) = audio {
+            let a_map = format!("0:{}", meta.stream_index);
+            push_args(&mut args, &["-map", &a_map]);
+        }
+        push_args(&mut args, &["-c:v", "copy"]);
+        if let Some(meta) = audio {
+            if meta.copy_aac {
+                push_args(&mut args, &["-c:a", "copy"]);
+            } else {
+                push_args(
+                    &mut args,
+                    &["-c:a", "aac", "-ac", "2", "-ar", "48000", "-b:a", "192k"],
+                );
+            }
+        }
+        push_args(
+            &mut args,
+            &["-t", "0.1", "-sn", "-dn", "-f", "matroska", "pipe:1"],
+        );
+        let mkv = self
+            .ff
+            .run_ffmpeg_cancellable(&args, &AtomicBool::new(false))?;
+        let bytes = init_from_mkv(&mkv, audio.is_some())?;
+        cache_lock(&self.cache).inits.insert(track, bytes.clone());
         Ok(bytes)
     }
 
@@ -401,415 +338,650 @@ impl RemuxSession {
         if cancel.load(Ordering::Relaxed) {
             return Err("Segmento cancelado.".into());
         }
-        let Some(seg) = self.probe.segments.get(index as usize).cloned() else {
-            return Err("Segmento fora do filme.".into());
-        };
-        let cached = {
-            let mut cache = cache_lock(&self.cache);
-            cache.cached((track, index))
-        };
-        if let Some(cached) = cached {
+        let key = (track, index);
+        if let Some(cached) = cache_lock(&self.cache).cached(key) {
             return Ok(cached);
         }
+        let spec = self
+            .probe
+            .segments
+            .get(index as usize)
+            .ok_or_else(|| "Segmento fora do intervalo.".to_owned())?;
         let audio = self.resolve_audio(track)?;
-        let ff = self.ff();
-        let input = InputGuard::open(ff, &self.path)?;
-
-        let aac_rate = AVRational {
-            num: 1,
-            den: AAC_SAMPLE_RATE,
-        };
-        // SAFETY: av_rescale_q computes exact starting audio PTS at 48kHz.
-        let start_48k = unsafe {
-            (ff.av_rescale_q)(
-                seg.start_pts.saturating_sub(self.probe.origin_pts).max(0),
-                self.probe.video_time_base,
-                aac_rate,
-            )
-        };
-        let mut transcoder = match audio {
-            Some(meta) if !meta.copy_aac => {
-                let in_a = input.stream(meta.stream_index as usize);
-                Some(AudioTranscoder::open(ff, stream_codecpar(in_a), start_48k)?)
-            }
-            _ => None,
-        };
-
-        let (mut out, out_v_tb, out_a_tb) = self.setup_muxer(
-            ff,
-            &input,
-            audio,
-            transcoder.as_ref().map(AudioTranscoder::encoder_ctx),
-        )?;
-        out.clear_bytes();
-
-        if index > 0 {
-            // SAFETY: Seeking input file to the segment's keyframe PTS.
-            let seeked = unsafe {
-                (ff.av_seek_frame)(
-                    input.ctx,
-                    self.probe.video_stream,
-                    seg.start_pts,
-                    AVSEEK_FLAG_BACKWARD,
-                )
-            };
-            if seeked < 0 {
-                return Err("Falha ao buscar trecho no arquivo.".into());
-            }
+        let path_str = path_arg(&self.path)?;
+        let v_seek = format!("{:.6}", (spec.start_secs - 0.15).max(0.0));
+        let transcode = audio.is_some_and(|a| !a.copy_aac);
+        let mut args = Vec::new();
+        push_args(
+            &mut args,
+            &[
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-copyts",
+                "-ss",
+                &v_seek,
+                "-i",
+                &path_str,
+            ],
+        );
+        if transcode {
+            let a_seek = format!("{:.6}", (spec.start_secs - 0.5).max(0.0));
+            push_args(&mut args, &["-copyts", "-ss", &a_seek, "-i", &path_str]);
         }
-
-        let end_ms = seg.start_ms.saturating_add(u64::from(seg.duration_ms));
-        let origin_audio_pts = audio.map(|meta| {
-            // SAFETY: Converting video origin PTS into the input audio stream's time_base.
-            unsafe {
-                (ff.av_rescale_q)(
-                    self.probe.origin_pts,
-                    self.probe.video_time_base,
-                    meta.time_base,
-                )
-            }
-        });
-
-        // SAFETY: Allocating packet for reading input frames.
-        let mut pkt = unsafe { (ff.av_packet_alloc)() };
-        if pkt.is_null() {
-            return Err("Falha ao alocar pacote.".into());
+        let v_map = format!("0:{}", self.probe.video_stream);
+        push_args(&mut args, &["-map", &v_map]);
+        if let Some(meta) = audio {
+            let a_map = format!("{}:{}", usize::from(transcode), meta.stream_index);
+            push_args(&mut args, &["-map", &a_map]);
         }
-        let mut video_started = false;
-        let mut video_done = false;
-        let mut audio_done = audio.is_none();
-        let mut written_v = WrittenDts::default();
-        let mut written_a = WrittenDts::default();
-        let mut transcoder_aligned = false;
-
-        let mut remux_res: Result<(), String> = Ok(());
-        while remux_res.is_ok() && !(video_done && audio_done) {
-            if cancel.load(Ordering::Relaxed) {
-                remux_res = Err("Segmento cancelado.".into());
-                break;
-            }
-            // SAFETY: Reading next packet from input.
-            if unsafe { (ff.av_read_frame)(input.ctx, pkt) } < 0 {
-                break;
-            }
-            // SAFETY: Reading stream_index (36), flags (40), pts (8), dts (16).
-            let (sidx, flags, pts, dts): (c_int, c_int, i64, i64) = unsafe {
-                (
-                    read_at(pkt, 36),
-                    read_at(pkt, 40),
-                    read_at(pkt, 8),
-                    read_at(pkt, 16),
-                )
-            };
-
-            if sidx == self.probe.video_stream && !video_done {
-                let ts = if pts != AV_NOPTS_VALUE { pts } else { dts };
-                let is_key = (flags & AV_PKT_FLAG_KEY) != 0;
-                if !video_started
-                    && is_key
-                    && ts != AV_NOPTS_VALUE
-                    && ts >= seg.start_pts.saturating_sub(2)
-                {
-                    video_started = true;
-                }
-                if video_started {
-                    if let Some(end_pts) = seg.end_pts
-                        && is_key
-                        && ts != AV_NOPTS_VALUE
-                        && ts >= end_pts
-                    {
-                        video_done = true;
-                    } else {
-                        remux_res = write_shifted_packet(
-                            ff,
-                            out.ctx,
-                            pkt,
-                            0,
-                            self.probe.origin_pts,
-                            self.probe.video_time_base,
-                            out_v_tb,
-                            &mut written_v,
-                        );
+        push_args(&mut args, &["-c:v", "copy"]);
+        if let Some(meta) = audio {
+            if meta.copy_aac {
+                push_args(&mut args, &["-c:a", "copy"]);
+            } else {
+                let trim = match spec.end_secs {
+                    Some(end) => {
+                        format!("atrim=start={:.6}:end={:.6}", spec.start_secs, end + 0.06)
                     }
-                }
-            } else if let Some(meta) = audio
-                && sidx == meta.stream_index
-                && !audio_done
-            {
-                let ts = if pts != AV_NOPTS_VALUE { pts } else { dts };
-                let pkt_ms = if ts != AV_NOPTS_VALUE {
-                    pts_to_ms(ff, ts, origin_audio_pts.unwrap_or(0), meta.time_base)
-                } else {
-                    seg.start_ms
+                    None => format!("atrim=start={:.6}", spec.start_secs),
                 };
-                if seg.end_pts.is_some() && pkt_ms >= end_ms.saturating_add(40) {
-                    audio_done = true;
-                } else if pkt_ms + 80 >= seg.start_ms {
-                    let a_tb = out_a_tb.unwrap();
-                    if let Some(tc) = &mut transcoder {
-                        if !transcoder_aligned && ts != AV_NOPTS_VALUE {
-                            // SAFETY: Converting the first decoded audio packet time to 48kHz samples.
-                            tc.next_pts = unsafe {
-                                (ff.av_rescale_q)(
-                                    ts.saturating_sub(origin_audio_pts.unwrap_or(0)),
-                                    meta.time_base,
-                                    aac_rate,
-                                )
-                            };
-                            transcoder_aligned = true;
-                        }
-                        remux_res = tc.push_packet(pkt, |enc_pkt| {
-                            write_encoded_audio(
-                                ff,
-                                out.ctx,
-                                enc_pkt,
-                                a_tb,
-                                start_48k,
-                                &mut written_a,
-                            )
-                        });
-                    } else {
-                        remux_res = write_shifted_packet(
-                            ff,
-                            out.ctx,
-                            pkt,
-                            1,
-                            origin_audio_pts.unwrap_or(0),
-                            meta.time_base,
-                            a_tb,
-                            &mut written_a,
-                        );
-                    }
-                }
+                push_args(
+                    &mut args,
+                    &[
+                        "-af", &trim, "-c:a", "aac", "-ac", "2", "-ar", "48000", "-b:a", "192k",
+                    ],
+                );
             }
-            // SAFETY: Unreferencing read packet before next iteration.
-            unsafe { (ff.av_packet_unref)(pkt) };
         }
-        // SAFETY: Freeing input packet.
-        unsafe { (ff.av_packet_free)(&mut pkt) };
-        remux_res?;
-        if !video_started {
-            return Err("Trecho de vídeo não encontrado.".into());
+        if let Some(end) = spec.end_secs {
+            let to = format!("{:.6}", end + 0.5);
+            push_args(&mut args, &["-to", &to]);
         }
+        push_args(&mut args, &["-sn", "-dn", "-f", "matroska", "pipe:1"]);
 
-        if let Some(tc) = &mut transcoder
-            && let Some(a_tb) = out_a_tb
-        {
-            tc.flush(|enc_pkt| {
-                write_encoded_audio(ff, out.ctx, enc_pkt, a_tb, start_48k, &mut written_a)
-            })?;
+        let mkv = self.ff.run_ffmpeg_cancellable(&args, cancel)?;
+        if cancel.load(Ordering::Relaxed) {
+            return Err("Segmento cancelado.".into());
         }
-
-        // SAFETY: Draining the interleaving queue, then flushing the fMP4 fragment (moof + mdat) to memory.
-        let flushed = unsafe {
-            (ff.av_interleaved_write_frame)(out.ctx, std::ptr::null_mut()) >= 0
-                && (ff.av_write_frame)(out.ctx, std::ptr::null_mut()) >= 0
-        };
-        if !flushed {
-            return Err("Falha ao finalizar fragmento MP4.".into());
-        }
-        let mut bytes = out.take_bytes();
-        let rel_pts = seg.start_pts.saturating_sub(self.probe.origin_pts).max(0);
-        let video_base = written_v
-            .first
-            .unwrap_or_else(|| {
-                // SAFETY: Rescaling segment start PTS to the output video timescale.
-                unsafe { (ff.av_rescale_q)(rel_pts, self.probe.video_time_base, out_v_tb) }
-            })
-            .max(0) as u64;
-        let audio_base = out_a_tb.map(|a_tb| {
-            written_a
-                .first
-                .unwrap_or_else(|| {
-                    // SAFETY: Rescaling segment start PTS to output audio timescale.
-                    unsafe { (ff.av_rescale_q)(rel_pts, self.probe.video_time_base, a_tb) }
-                })
-                .max(0) as u64
-        });
-        if video_base > 0 || audio_base.is_some_and(|base| base > 0) {
-            patch_moof_tfdt(&mut bytes, video_base, audio_base)?;
-        }
-        let mut cache = cache_lock(&self.cache);
-        cache.store((track, index), bytes.clone());
+        let bytes = mux_mkv_segment(
+            &mkv,
+            index + 1,
+            self.probe.origin_secs,
+            spec.start_secs,
+            spec.end_secs,
+            audio.is_some(),
+            transcode,
+        )?;
+        cache_lock(&self.cache).store(key, bytes.clone());
         Ok(bytes)
     }
 }
 
-fn verify_transcode_abi(ff: &Ffmpeg, path: &Path, probe: &MediaProbe) -> Result<(), String> {
-    let Some(meta) = probe.audio_streams.iter().find(|a| !a.copy_aac) else {
-        return Ok(());
-    };
-    let input = InputGuard::open(ff, path)?;
-    let in_a = input.stream(meta.stream_index as usize);
-    verify_audio_stream_abi(ff, input.ctx, meta.stream_index, stream_codecpar(in_a))
+#[derive(Deserialize)]
+struct FfprobeOutput {
+    #[serde(default)]
+    format: FfprobeFormat,
+    #[serde(default)]
+    streams: Vec<FfprobeStream>,
 }
 
-#[derive(Default)]
-struct WrittenDts {
-    first: Option<i64>,
-    last: Option<i64>,
+#[derive(Default, Deserialize)]
+struct FfprobeFormat {
+    #[serde(default)]
+    format_name: String,
+    duration: Option<String>,
 }
 
-#[allow(clippy::too_many_arguments)]
-fn write_shifted_packet(
-    ff: &Ffmpeg,
-    out_ctx: *mut c_void,
-    pkt: *mut c_void,
-    out_stream_index: c_int,
-    origin_pts: i64,
-    in_tb: AVRational,
-    out_tb: AVRational,
-    written: &mut WrittenDts,
-) -> Result<(), String> {
-    // SAFETY: Shifting and rescaling packet timestamps for the output stream.
-    unsafe {
-        let raw_pts: i64 = read_at(pkt, 8);
-        let raw_dts: i64 = read_at(pkt, 16);
-        if raw_pts == AV_NOPTS_VALUE && raw_dts == AV_NOPTS_VALUE {
-            return Ok(());
-        }
-        let pts = if raw_pts == AV_NOPTS_VALUE {
-            AV_NOPTS_VALUE
-        } else {
-            raw_pts.saturating_sub(origin_pts)
-        };
-        let dts = if raw_dts == AV_NOPTS_VALUE {
-            AV_NOPTS_VALUE
-        } else {
-            raw_dts.saturating_sub(origin_pts)
-        };
-        write_at(pkt, 8, pts);
-        write_at(pkt, 16, dts);
-        (ff.av_packet_rescale_ts)(pkt, in_tb, out_tb);
-        let mut out_pts: i64 = read_at(pkt, 8);
-        let mut out_dts: i64 = read_at(pkt, 16);
-        let floor = match written.last {
-            Some(prev) => prev.saturating_add(1),
-            None => i64::MIN,
-        };
-        if out_dts == AV_NOPTS_VALUE {
-            out_dts = if written.last.is_some() {
-                floor
-            } else {
-                out_pts
-            };
-        }
-        if out_pts == AV_NOPTS_VALUE {
-            out_pts = out_dts;
-        }
-        out_dts = out_dts.max(floor).min(out_pts.max(floor));
-        if out_dts > out_pts {
-            return Ok(());
-        }
-        write_at(pkt, 8, out_pts);
-        write_at(pkt, 16, out_dts);
-        written.last = Some(out_dts);
-        written.first.get_or_insert(out_dts);
-        write_at::<c_int>(pkt, 36, out_stream_index);
-        write_at::<i64>(pkt, 72, -1);
-        if (ff.av_interleaved_write_frame)(out_ctx, pkt) < 0 {
-            return Err("Falha ao gravar pacote no MP4 fragmentado.".into());
+#[derive(Deserialize)]
+struct FfprobeStream {
+    index: usize,
+    #[serde(default)]
+    codec_type: String,
+    #[serde(default)]
+    codec_name: String,
+    profile: Option<String>,
+    level: Option<i32>,
+    pix_fmt: Option<String>,
+    channels: Option<u32>,
+    #[serde(default)]
+    disposition: FfprobeDisposition,
+    #[serde(default)]
+    tags: HashMap<String, String>,
+}
+
+#[derive(Default, Deserialize)]
+struct FfprobeDisposition {
+    #[serde(default)]
+    default: i32,
+}
+
+fn path_arg(path: &Path) -> Result<String, String> {
+    path.to_str()
+        .map(str::to_owned)
+        .ok_or_else(|| "Caminho do arquivo não é UTF-8 válido.".into())
+}
+
+fn truncate_utf8(text: &mut String, max_bytes: usize) {
+    if text.len() <= max_bytes {
+        return;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text.truncate(end);
+}
+
+fn stream_tag(tags: &HashMap<String, String>, key: &str, max_bytes: usize) -> Option<String> {
+    let mut val = tags
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(key))
+        .map(|(_, v)| v.clone())
+        .filter(|s| !s.is_empty())?;
+    truncate_utf8(&mut val, max_bytes);
+    Some(val)
+}
+
+fn h264_codec_string(
+    profile: Option<&str>,
+    level: Option<i32>,
+    pix_fmt: Option<&str>,
+) -> Option<String> {
+    if let Some(p) = profile {
+        let lower = p.to_ascii_lowercase();
+        if lower.contains("10") || lower.contains("4:2:2") || lower.contains("4:4:4") {
+            return None;
         }
     }
-    Ok(())
-}
-
-fn write_encoded_audio(
-    ff: &Ffmpeg,
-    out_ctx: *mut c_void,
-    pkt: *mut c_void,
-    out_tb: AVRational,
-    from_pts: i64,
-    written: &mut WrittenDts,
-) -> Result<(), String> {
-    // SAFETY: Reading the encoded packet PTS (offset 8) in 48kHz samples.
-    let pts: i64 = unsafe { read_at(pkt, 8) };
-    if pts != AV_NOPTS_VALUE && pts + i64::from(AAC_FRAME_SIZE) <= from_pts {
-        return Ok(());
-    }
-    let enc_tb = AVRational {
-        num: 1,
-        den: AAC_SAMPLE_RATE,
-    };
-    write_shifted_packet(ff, out_ctx, pkt, 1, 0, enc_tb, out_tb, written)
-}
-
-fn patch_moof_tfdt(
-    bytes: &mut [u8],
-    video_base: u64,
-    audio_base: Option<u64>,
-) -> Result<(), String> {
-    let mut patched = 0usize;
-    let mut pos = 0;
-    while pos + 8 <= bytes.len() {
-        let size = u32::from_be_bytes(bytes[pos..pos + 4].try_into().unwrap()) as usize;
-        if size < 8 || pos + size > bytes.len() {
-            break;
+    if let Some(fmt) = pix_fmt {
+        let lower = fmt.to_ascii_lowercase();
+        if lower.contains("10")
+            || lower.contains("12")
+            || lower.contains("422")
+            || lower.contains("444")
+        {
+            return None;
         }
-        if &bytes[pos + 4..pos + 8] == b"moof" {
-            let mut inner = pos + 8;
-            let moof_end = pos + size;
-            while inner + 8 <= moof_end {
-                let csize =
-                    u32::from_be_bytes(bytes[inner..inner + 4].try_into().unwrap()) as usize;
-                if csize < 8 || inner + csize > moof_end {
-                    break;
-                }
-                if &bytes[inner + 4..inner + 8] == b"traf"
-                    && patch_traf_tfdt(&mut bytes[inner + 8..inner + csize], video_base, audio_base)
-                {
-                    patched += 1;
-                }
-                inner += csize;
+    }
+    let (profile_idc, compat) = match profile.unwrap_or("High") {
+        "Constrained Baseline" => (0x42u8, 0xe0u8),
+        "Baseline" => (0x42, 0x00),
+        "Main" => (0x4d, 0x40),
+        "Extended" => (0x58, 0x00),
+        _ => (0x64, 0x00),
+    };
+    let level_idc = level
+        .filter(|&l| (10..=62).contains(&l))
+        .map(|l| l as u8)
+        .unwrap_or(0x1f);
+    Some(format!("avc1.{profile_idc:02x}{compat:02x}{level_idc:02x}"))
+}
+
+fn video_codec_string(stream: &FfprobeStream) -> Option<String> {
+    match stream.codec_name.as_str() {
+        "h264" => h264_codec_string(
+            stream.profile.as_deref(),
+            stream.level,
+            stream.pix_fmt.as_deref(),
+        ),
+        "hevc" => Some("hvc1.1.6.L93.B0".into()),
+        "vp9" => Some("vp09.00.10.08".into()),
+        "av1" => Some("av01.0.04M.08".into()),
+        _ => None,
+    }
+}
+
+fn copy_aac_safe(codec_name: &str, channels: u8, profile: Option<&str>) -> bool {
+    codec_name == "aac"
+        && (1..=2).contains(&channels)
+        && profile.is_none_or(|p| p.eq_ignore_ascii_case("LC"))
+}
+
+fn should_remux(
+    path: &Path,
+    format_name: &str,
+    video_codec: &str,
+    audio_streams: &[AudioStreamMeta],
+) -> bool {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    let is_mp4 = format_name.contains("mp4") || format_name.contains("mov");
+    let is_webm = format_name.contains("webm") && ext == "webm";
+    let native_container = is_mp4 || is_webm;
+    if !native_container || audio_streams.len() > 1 {
+        return true;
+    }
+    if is_mp4 {
+        let video_ok = matches!(video_codec, "h264" | "vp9" | "av1");
+        let audio_ok = audio_streams.iter().all(|a| {
+            matches!(a.info.codec.as_str(), "aac" | "opus" | "mp3") && a.info.channels <= 2
+        });
+        return !(video_ok && audio_ok);
+    }
+    let video_ok = matches!(video_codec, "vp8" | "vp9" | "av1");
+    let audio_ok = audio_streams
+        .iter()
+        .all(|a| matches!(a.info.codec.as_str(), "opus" | "vorbis"));
+    !(video_ok && audio_ok)
+}
+
+fn collect_keyframes(ff: &Ffmpeg, path: &Path, format_name: &str) -> Vec<f64> {
+    if format_name.contains("matroska")
+        && let Ok(file) = File::open(path)
+        && let Some(keys) = scan_mkv_keyframes(&mut BufReader::new(file))
+    {
+        return keys;
+    }
+    let Ok(path_str) = path_arg(path) else {
+        return Vec::new();
+    };
+    let args: Vec<String> = [
+        "-v",
+        "error",
+        "-select_streams",
+        "v:0",
+        "-show_entries",
+        "packet=pts_time,dts_time,flags",
+        "-of",
+        "csv=p=0",
+        &path_str,
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect();
+    let Ok(stdout) = ff.run_probe(&args) else {
+        return Vec::new();
+    };
+    let mut keys = Vec::new();
+    for line in String::from_utf8_lossy(&stdout).lines() {
+        let mut parts = line.split(',');
+        let pts = parts.next().unwrap_or_default().trim();
+        let dts = parts.next().unwrap_or_default().trim();
+        let flags = parts.next().unwrap_or_default().trim();
+        if !flags.contains('K') {
+            continue;
+        }
+        let secs = pts.parse::<f64>().ok().or_else(|| dts.parse::<f64>().ok());
+        if let Some(secs) = secs.filter(|s| s.is_finite() && *s >= 0.0) {
+            keys.push(secs);
+        }
+    }
+    keys.sort_by(|a, b| a.total_cmp(b));
+    keys.dedup_by(|a, b| (*a - *b).abs() < 0.0005);
+    keys
+}
+
+fn build_segments(keys: &[f64], origin_secs: f64, duration_secs: f64) -> Vec<SegmentSpec> {
+    let total_ms = (duration_secs * 1000.0).round().max(1.0) as u64;
+    if keys.is_empty() {
+        return vec![SegmentSpec {
+            start_secs: origin_secs,
+            end_secs: None,
+            start_ms: 0,
+            duration_ms: total_ms.min(u64::from(u32::MAX)) as u32,
+        }];
+    }
+    let mut chosen: Vec<(f64, u64)> = Vec::new();
+    for &secs in keys {
+        let ms = ((secs - origin_secs).max(0.0) * 1000.0).round() as u64;
+        if chosen
+            .last()
+            .is_none_or(|&(_, prev_ms)| ms.saturating_sub(prev_ms) >= TARGET_SEGMENT_MS)
+        {
+            chosen.push((secs, ms));
+            if chosen.len() >= MAX_MSE_SEGMENTS as usize {
+                break;
             }
         }
-        pos += size;
     }
-    if patched == 0 && (video_base > 0 || audio_base.is_some_and(|base| base > 0)) {
-        return Err("Fragmento MP4 sem tempo-base para ajustar.".into());
+    let mut segments = Vec::with_capacity(chosen.len());
+    for i in 0..chosen.len() {
+        let (start_secs, start_ms) = chosen[i];
+        let (end_secs, end_ms) = if let Some(&(next_secs, next_ms)) = chosen.get(i + 1) {
+            (Some(next_secs), next_ms)
+        } else {
+            (None, total_ms.max(start_ms + 1))
+        };
+        let duration_ms = end_ms.saturating_sub(start_ms).max(1) as u32;
+        segments.push(SegmentSpec {
+            start_secs,
+            end_secs,
+            start_ms,
+            duration_ms,
+        });
     }
-    Ok(())
+    segments
 }
 
-fn patch_traf_tfdt(traf: &mut [u8], video_base: u64, audio_base: Option<u64>) -> bool {
-    let mut track_id: u32 = 0;
-    let mut tfdt_pos: Option<(usize, usize)> = None;
-    let mut pos = 0;
-    while pos + 8 <= traf.len() {
-        let size = u32::from_be_bytes(traf[pos..pos + 4].try_into().unwrap()) as usize;
-        if size < 8 || pos + size > traf.len() {
-            break;
-        }
-        match &traf[pos + 4..pos + 8] {
-            b"tfhd" if size >= 16 => {
-                track_id = u32::from_be_bytes(traf[pos + 12..pos + 16].try_into().unwrap());
+pub fn probe_file_with(ff: &Ffmpeg, path: &Path) -> Result<MediaProbe, String> {
+    let path_str = path_arg(path)?;
+    let args: Vec<String> = [
+        "-v",
+        "error",
+        "-show_format",
+        "-show_streams",
+        "-of",
+        "json",
+        &path_str,
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect();
+    let stdout = ff.run_probe(&args)?;
+    let info: FfprobeOutput = serde_json::from_slice(&stdout)
+        .map_err(|_| "Não foi possível ler os metadados do arquivo.".to_owned())?;
+
+    let mut video: Option<(usize, String, String)> = None;
+    let mut audio_streams = Vec::new();
+    let mut subtitle_streams = Vec::new();
+
+    for stream in &info.streams {
+        match stream.codec_type.as_str() {
+            "video" if video.is_none() => {
+                if let Some(codec_str) = video_codec_string(stream) {
+                    video = Some((stream.index, stream.codec_name.clone(), codec_str));
+                }
             }
-            b"tfdt" if size >= 16 => {
-                tfdt_pos = Some((pos, size));
+            "audio" if audio_streams.len() < MAX_AUDIO_TRACKS => {
+                let channels = stream.channels.unwrap_or(0).min(255) as u8;
+                let mut codec = stream.codec_name.clone();
+                truncate_utf8(&mut codec, 32);
+                let idx = audio_streams.len() as u8;
+                audio_streams.push(AudioStreamMeta {
+                    info: AudioTrackInfo {
+                        index: idx,
+                        language: stream_tag(&stream.tags, "language", 32),
+                        title: stream_tag(&stream.tags, "title", 128),
+                        codec,
+                        channels,
+                        default: stream.disposition.default != 0,
+                    },
+                    stream_index: stream.index,
+                    copy_aac: copy_aac_safe(
+                        &stream.codec_name,
+                        channels,
+                        stream.profile.as_deref(),
+                    ),
+                });
+            }
+            "subtitle" if subtitle_streams.len() < MAX_SUBTITLE_TRACKS => {
+                let mut codec_name = stream.codec_name.clone();
+                truncate_utf8(&mut codec_name, 32);
+                if let Some(text_codec) = TextSubtitleCodec::from_codec_name(&codec_name) {
+                    let idx = subtitle_streams.len() as u8;
+                    subtitle_streams.push(SubtitleStreamMeta {
+                        info: SubtitleTrackInfo {
+                            index: idx,
+                            language: stream_tag(&stream.tags, "language", 32),
+                            title: stream_tag(&stream.tags, "title", 128),
+                            codec: codec_name,
+                            default: stream.disposition.default != 0,
+                        },
+                        stream_index: stream.index,
+                        codec: text_codec,
+                    });
+                }
             }
             _ => {}
         }
-        pos += size;
     }
-    let delta = match track_id {
-        1 => video_base,
-        2 => audio_base.unwrap_or(0),
-        _ => return false,
+
+    let Some((video_stream, video_codec_name, video_codec_string)) = video else {
+        return Err("Nenhuma faixa de vídeo compatível com MSE encontrada.".into());
     };
-    if let Some((start, size)) = tfdt_pos {
-        let version = traf[start + 8];
-        if version == 1 && size >= 20 {
-            let cur = u64::from_be_bytes(traf[start + 12..start + 20].try_into().unwrap());
-            let next = cur.saturating_add(delta);
-            traf[start + 12..start + 20].copy_from_slice(&next.to_be_bytes());
-            return true;
+    let default_audio = audio_streams
+        .iter()
+        .find(|a| a.info.default)
+        .or_else(|| audio_streams.first())
+        .map(|a| a.info.index);
+    let needs_remux = should_remux(
+        path,
+        &info.format.format_name,
+        &video_codec_name,
+        &audio_streams,
+    );
+    let mut duration_secs = info
+        .format
+        .duration
+        .as_deref()
+        .and_then(|d| d.parse::<f64>().ok())
+        .filter(|d| d.is_finite() && *d > 0.0)
+        .unwrap_or(0.0);
+    let keys = if needs_remux {
+        collect_keyframes(ff, path, &info.format.format_name)
+    } else {
+        Vec::new()
+    };
+    let origin_secs = keys.first().copied().unwrap_or(0.0);
+    if duration_secs <= 0.0
+        && let Some(&last_key) = keys.last()
+    {
+        duration_secs = (last_key - origin_secs).max(0.0) + (TARGET_SEGMENT_MS as f64 / 1000.0);
+    }
+    let segments = if needs_remux {
+        build_segments(&keys, origin_secs, duration_secs)
+    } else {
+        Vec::new()
+    };
+
+    Ok(MediaProbe {
+        format_name: info.format.format_name,
+        video_stream,
+        video_codec_name,
+        video_codec_string,
+        origin_secs,
+        duration_secs,
+        audio_streams,
+        default_audio,
+        subtitle_streams,
+        segments,
+        needs_remux,
+    })
+}
+
+fn track_display_name(info: &SubtitleTrackInfo) -> String {
+    let raw = match (&info.title, &info.language) {
+        (Some(title), Some(lang)) => format!("{title} ({lang})"),
+        (Some(title), None) => title.clone(),
+        (None, Some(lang)) => lang.clone(),
+        (None, None) => format!("Faixa {}", info.index + 1),
+    };
+    let clean: String = raw
+        .chars()
+        .map(|c| {
+            if c.is_control()
+                || matches!(
+                    c,
+                    '/' | '\\' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+                )
+            {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect();
+    let trimmed = clean.trim().to_owned();
+    if valid_file_name(&trimmed) {
+        trimmed
+    } else {
+        format!("Faixa {}", info.index + 1)
+    }
+}
+
+fn extract_subtitle_track(
+    ff: &Ffmpeg,
+    path: &Path,
+    meta: &SubtitleStreamMeta,
+    origin_ms: i64,
+) -> Result<String, String> {
+    let path_str = path_arg(path)?;
+    let (format, copy) = match meta.codec {
+        TextSubtitleCodec::Ass => ("ass", true),
+        _ => ("srt", false),
+    };
+    let mut args = vec![
+        "-hide_banner".into(),
+        "-loglevel".into(),
+        "error".into(),
+        "-i".into(),
+        path_str,
+        "-map".into(),
+        format!("0:{}", meta.stream_index),
+    ];
+    if copy {
+        args.extend(["-c:s".into(), "copy".into()]);
+    }
+    args.extend(["-f".into(), format.into(), "pipe:1".into()]);
+    let raw = ff.run_ffmpeg_cancellable(&args, &AtomicBool::new(false))?;
+    let text = decode_bytes(&raw).map_err(|_| "Legenda embutida inválida.".to_owned())?;
+    let cues = match meta.codec {
+        TextSubtitleCodec::Ass => parse_ass_cues(&text, origin_ms),
+        _ => parse_srt_cues(&text, origin_ms),
+    };
+    build_webvtt(&cues).map_err(|err| match err {
+        SubtitleError::TooLarge => "A legenda embutida excede o limite de 1 MiB.".into(),
+        SubtitleError::Empty | SubtitleError::InvalidFormat | SubtitleError::InvalidName => {
+            "A faixa de legenda embutida não contém falas válidas.".into()
         }
-        if version == 0 {
-            let cur = u32::from_be_bytes(traf[start + 12..start + 16].try_into().unwrap());
-            let next = cur.saturating_add(delta.min(u64::from(u32::MAX)) as u32);
-            traf[start + 12..start + 16].copy_from_slice(&next.to_be_bytes());
-            return true;
+    })
+}
+
+fn parse_ass_cues(text: &str, origin_ms: i64) -> Vec<SubtitleCue> {
+    let mut cues = Vec::new();
+    for line in text.lines() {
+        let trimmed = line.trim_start();
+        if !trimmed.starts_with("Dialogue:") {
+            continue;
+        }
+        let Some((start, end)) = ass_dialogue_timing(trimmed) else {
+            continue;
+        };
+        let cleaned = sanitize_ass_packet(trimmed);
+        if cleaned.is_empty() {
+            continue;
+        }
+        let start_ms = (start - origin_ms).max(0);
+        let end_ms = (end - origin_ms).max(start_ms + 1);
+        cues.push(SubtitleCue {
+            start_ms,
+            end_ms,
+            text: cleaned,
+        });
+    }
+    cues
+}
+
+fn parse_srt_cues(text: &str, origin_ms: i64) -> Vec<SubtitleCue> {
+    let mut cues = Vec::new();
+    let lines: Vec<&str> = text.lines().collect();
+    let mut i = 0;
+    while i < lines.len() {
+        let line = lines[i].trim();
+        if let Some((start, end)) = parse_srt_timing(line) {
+            i += 1;
+            let mut body = Vec::new();
+            while i < lines.len() && !lines[i].trim().is_empty() {
+                body.push(lines[i]);
+                i += 1;
+            }
+            let cleaned = sanitize_srt_text(&body.join("\n"));
+            if !cleaned.is_empty() {
+                let start_ms = (start - origin_ms).max(0);
+                let end_ms = (end - origin_ms).max(start_ms + 1);
+                cues.push(SubtitleCue {
+                    start_ms,
+                    end_ms,
+                    text: cleaned,
+                });
+            }
+        } else {
+            i += 1;
         }
     }
-    false
+    cues
+}
+
+fn parse_srt_timing(line: &str) -> Option<(i64, i64)> {
+    let (left, right) = line.split_once("-->")?;
+    let start = parse_clock_ms(left.trim())?;
+    let end = parse_clock_ms(right.split_whitespace().next()?)?;
+    (end > start).then_some((start, end))
+}
+
+fn ass_dialogue_timing(text: &str) -> Option<(i64, i64)> {
+    let trimmed = text.trim_start();
+    let body = trimmed.strip_prefix("Dialogue:").unwrap_or(trimmed);
+    let mut fields = body.split(',');
+    fields.next()?;
+    let start = parse_clock_ms(fields.next()?)?;
+    let end = parse_clock_ms(fields.next()?)?;
+    (end > start).then_some((start, end))
+}
+
+fn parse_clock_ms(value: &str) -> Option<i64> {
+    let mut parts = value.trim().splitn(3, ':');
+    let hours: i64 = parts.next()?.trim().parse().ok()?;
+    let minutes: i64 = parts.next()?.trim().parse().ok()?;
+    let rest = parts.next()?.trim();
+    let (secs, fraction) = rest.split_once('.').or_else(|| rest.split_once(','))?;
+    let secs: i64 = secs.trim().parse().ok()?;
+    let millis = match fraction.len() {
+        0 => 0,
+        1 => fraction.parse::<i64>().ok()? * 100,
+        2 => fraction.parse::<i64>().ok()? * 10,
+        _ => fraction.get(..3)?.parse::<i64>().ok()?,
+    };
+    Some(hours * 3_600_000 + minutes * 60_000 + secs * 1_000 + millis)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_h264_profiles_that_browsers_cannot_decode() {
+        assert_eq!(
+            h264_codec_string(Some("High"), Some(40), Some("yuv420p")).as_deref(),
+            Some("avc1.640028")
+        );
+        assert_eq!(
+            h264_codec_string(Some("Main"), Some(40), Some("yuv420p")).as_deref(),
+            Some("avc1.4d4028")
+        );
+        for profile in ["High 10", "High 4:2:2", "High 4:4:4 Predictive"] {
+            assert_eq!(
+                h264_codec_string(Some(profile), Some(40), Some("yuv420p")),
+                None
+            );
+        }
+        assert_eq!(
+            h264_codec_string(Some("High"), Some(40), Some("yuv420p10le")),
+            None
+        );
+    }
+
+    #[test]
+    fn only_stereo_aac_lc_may_be_copied() {
+        assert!(copy_aac_safe("aac", 1, Some("LC")));
+        assert!(copy_aac_safe("aac", 2, Some("LC")));
+        assert!(!copy_aac_safe("aac", 0, Some("LC")));
+        assert!(!copy_aac_safe("aac", 6, Some("LC")));
+        assert!(!copy_aac_safe("aac", 2, Some("HE-AAC")));
+        assert!(!copy_aac_safe("ac3", 2, Some("LC")));
+    }
+
+    #[test]
+    fn parses_ass_dialogue_timestamps_and_clock_values() {
+        let line = "Dialogue: 0,0:00:01.06,0:00:04.50,Default,,0,0,0,,{\\an8}Pernambuco";
+        assert_eq!(ass_dialogue_timing(line), Some((1_060, 4_500)));
+        assert_eq!(parse_clock_ms("1:02:03.45"), Some(3_723_450));
+        assert_eq!(parse_clock_ms("0:00:02.500"), Some(2_500));
+        assert_eq!(parse_clock_ms("0:00:02,500"), Some(2_500));
+        assert_eq!(parse_clock_ms("texto"), None);
+    }
 }

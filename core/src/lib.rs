@@ -6,6 +6,8 @@ pub mod frame;
 pub mod host;
 pub mod protocol;
 pub mod relay_wire;
+#[cfg(feature = "remux")]
+pub mod remux;
 #[cfg(feature = "crypto")]
 pub mod secure;
 pub mod session;

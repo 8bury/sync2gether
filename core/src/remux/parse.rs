@@ -1,15 +1,15 @@
+use crate::protocol::AudioTrackInfo;
 use matroska_demuxer::TrackEntry;
 use shiguredo_mp4::{
     Decode, FixedPointNumber, Uint,
     boxes::{
-        AudioSampleEntryFields, Avc1Box, AvccBox, DopsBox, EsdsBox, Hvc1Box, HvccBox, Mp4aBox,
-        OpusBox, SampleEntry, VisualSampleEntryFields,
+        AudioSampleEntryFields, Av01Box, Av1cBox, Avc1Box, AvccBox, DopsBox, EsdsBox, Hvc1Box,
+        HvccBox, Mp4aBox, OpusBox, SampleEntry, VisualSampleEntryFields, Vp09Box, VpccBox,
     },
     codec_string,
     descriptors::{DecoderConfigDescriptor, DecoderSpecificInfo, EsDescriptor, SlConfigDescriptor},
 };
 use std::io::{Read, Seek, SeekFrom};
-use sync2gether_core::protocol::AudioTrackInfo;
 
 const OBJECT_TYPE_MP3: u8 = 0x6B;
 
@@ -29,6 +29,7 @@ pub(super) struct AudioTrackMeta {
     pub codec_string: String,
     pub timescale: u32,
     pub default_duration_samples: u32,
+    pub codec_delay_samples: u64,
 }
 
 pub(super) fn parse_video_track(track: &TrackEntry) -> Result<VideoTrackMeta, String> {
@@ -51,6 +52,9 @@ pub(super) fn parse_video_track(track: &TrackEntry) -> Result<VideoTrackMeta, St
         "V_MPEG4/ISO/AVC" => {
             let avcc_box = decode_box_payload::<AvccBox>(b"avcC", priv_data)
                 .map_err(|_| codec_id.to_owned())?;
+            if matches!(avcc_box.avc_profile_indication, 110 | 122 | 244) {
+                return Err(format!("H.264 profile {}", avcc_box.avc_profile_indication));
+            }
             SampleEntry::Avc1(Avc1Box {
                 visual,
                 avcc_box,
@@ -63,6 +67,20 @@ pub(super) fn parse_video_track(track: &TrackEntry) -> Result<VideoTrackMeta, St
             SampleEntry::Hvc1(Hvc1Box {
                 visual,
                 hvcc_box,
+                unknown_boxes: vec![],
+            })
+        }
+        "V_VP9" => SampleEntry::Vp09(Vp09Box {
+            visual,
+            vpcc_box: parse_vp9_private(priv_data),
+            unknown_boxes: vec![],
+        }),
+        "V_AV1" => {
+            let av1c_box = decode_box_payload::<Av1cBox>(b"av1C", priv_data)
+                .map_err(|_| codec_id.to_owned())?;
+            SampleEntry::Av01(Av01Box {
+                visual,
+                av1c_box,
                 unknown_boxes: vec![],
             })
         }
@@ -80,6 +98,43 @@ pub(super) fn parse_video_track(track: &TrackEntry) -> Result<VideoTrackMeta, St
         codec_string: codec_str,
         default_duration_ns,
     })
+}
+
+fn parse_vp9_private(data: &[u8]) -> VpccBox {
+    let mut profile = 0u8;
+    let mut level = 10u8;
+    let mut bit_depth = 8u8;
+    let mut chroma = 1u8;
+    let mut pos = 0;
+    while pos + 2 <= data.len() {
+        let id = data[pos];
+        let len = data[pos + 1] as usize;
+        pos += 2;
+        if pos + len > data.len() {
+            break;
+        }
+        if len == 1 {
+            match id {
+                1 => profile = data[pos],
+                2 => level = data[pos],
+                3 => bit_depth = data[pos],
+                4 => chroma = data[pos],
+                _ => {}
+            }
+        }
+        pos += len;
+    }
+    VpccBox {
+        profile,
+        level,
+        bit_depth: Uint::new(bit_depth.clamp(8, 12)),
+        chroma_subsampling: Uint::new(chroma.min(3)),
+        video_full_range_flag: Uint::new(0),
+        colour_primaries: 1,
+        transfer_characteristics: 1,
+        matrix_coefficients: 1,
+        codec_initialization_data: vec![],
+    }
 }
 
 pub(super) fn parse_audio_track(track: &TrackEntry, index: u8) -> Result<AudioTrackMeta, String> {
@@ -155,6 +210,9 @@ pub(super) fn parse_audio_track(track: &TrackEntry, index: u8) -> Result<AudioTr
         .filter(|s| !s.is_empty())
         .map(|s| truncate_str(s, 128));
 
+    let codec_delay_ns = track.codec_delay().unwrap_or(0);
+    let codec_delay_samples =
+        ((u128::from(codec_delay_ns) * u128::from(timescale)) / 1_000_000_000) as u64;
     Ok(AudioTrackMeta {
         info: AudioTrackInfo {
             index,
@@ -169,6 +227,7 @@ pub(super) fn parse_audio_track(track: &TrackEntry, index: u8) -> Result<AudioTr
         codec_string: codec_str,
         timescale,
         default_duration_samples,
+        codec_delay_samples,
     })
 }
 

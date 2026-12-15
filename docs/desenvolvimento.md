@@ -221,24 +221,23 @@ precisam de display.
 O teste fica ignorado no comando Cargo padrão porque depende de libmpv e FFmpeg;
 o CI o executa explicitamente em Arch e Ubuntu.
 
-## Teste de remux com múltiplas versões do FFmpeg
+## Teste de remux com outras versões do FFmpeg
 
-O carregador dinâmico (`src/stream/ffmpeg.rs`) aceita somente conjuntos exatos de
-versões principais verificados do FFmpeg (6.x, 7.x, 8.x e 9.x) e recua para
-streaming direto se encontrar outra combinação ou se a verificação em tempo de
-execução de `AVFrame` falhar.
+O remux (`src/stream/ffmpeg.rs` e `src/stream/remux.rs`) executa os programas
+`ffmpeg` e `ffprobe` como processos separados, sem carregar bibliotecas do FFmpeg
+no app. Ele procura os dois em `SYNC2GETHER_FFMPEG_DIR`, na pasta do executável
+e no `PATH`. Sem eles, o anfitrião volta ao envio direto do arquivo original.
 
-Para validar `tests/remux.rs` e os testes de navegador MKV/AC-3 contra outra versão
-compartilhada do FFmpeg (por exemplo, builds `linux64-lgpl-shared` de
-`BtbN/FFmpeg-Builds` extraídos em `target/ffmpeg/n7.1`, `target/ffmpeg/n8.1` ou
-`target/ffmpeg/n9.0`), aponte `SYNC2GETHER_FFMPEG_DIR` para o diretório `lib/`:
+Para validar `tests/remux.rs` e os testes de navegador MKV/AC-3 com outra versão
+do FFmpeg (por exemplo, builds estáticos de `BtbN/FFmpeg-Builds` extraídos em
+`target/ffmpeg/n7.1`), aponte `SYNC2GETHER_FFMPEG_DIR` para a pasta `bin/` que
+contém `ffmpeg` e `ffprobe`:
 
 ```sh
-SYNC2GETHER_FFMPEG_DIR="$PWD/target/ffmpeg/n7.1/lib" \
-SYNC2GETHER_EXPECT_FFMPEG_MAJORS="61,61,59,5" \
+SYNC2GETHER_FFMPEG_DIR="$PWD/target/ffmpeg/n7.1/bin" \
 cargo test --locked --test remux -- --nocapture
 
-SYNC2GETHER_FFMPEG_DIR="$PWD/target/ffmpeg/n7.1/lib" \
+SYNC2GETHER_FFMPEG_DIR="$PWD/target/ffmpeg/n7.1/bin" \
 bash scripts/test-browser.sh mkv_ac3
 ```
 

@@ -35,17 +35,19 @@ funcionalidades reais.
   com `relay/Dockerfile`. `relay/src/ws.rs` recebe navegadores por WebSocket.
 - `core/`: mensagens, relógio, código da sala, sessão e máquina de estados do
   anfitrião (`session.rs` e `host.rs`), handshake e formato do canal de dados
-  sem I/O, compartilhados pelo app, pelo relay e pelo WebAssembly.
+  sem I/O e remux MKV para fMP4 (`remux.rs`, feature `remux`), compartilhados
+  pelo app, pelo relay e pelo WebAssembly.
 - `web/`: página no navegador (convidado e anfitrião com cópia própria ou
   streaming WebRTC). `web/src/` compila para WebAssembly (sem I/O: `guest.rs`,
-  `link.rs`, `host.rs`, `host_link.rs`, `host_stream.rs`, `remux.rs`,
-  `remux/parse.rs`, `stream.rs`, `download.rs` e `bindings.rs`) e
+  `link.rs`, `host.rs`, `host_link.rs`, `host_stream.rs`, `remux.rs`
+  reexportando `core::remux`, `stream.rs`, `download.rs` e `bindings.rs`) e
   `web/static/` tem a página em JavaScript simples (`app.js`, `host.js`,
   `host-stream.js`, `mse.js`, `segment-store.js`, `remux-worker.js`, `ui.js`,
   `player.js`, `subtitles.js`);
   `scripts/build-web.sh` gera `target/web` e `web/Dockerfile` publica a página.
 - `src/stream/webrtc.rs` e `src/runtime/web_stream.rs`: streaming WebRTC do
-  anfitrião para o navegador.
+  anfitrião para o navegador, com remux fMP4 via CLI `ffmpeg`/`ffprobe` e
+  `core::remux` (`src/stream/ffmpeg.rs` e `src/stream/remux.rs`).
 - `src/discovery.rs`: anúncios UDP na rede e confirmação TCP de salas em segundo plano.
 - `src/media.rs`: identidade dos arquivos locais.
 - `src/i18n.rs` e `src/i18n/`: idiomas e textos visíveis (português do Brasil e

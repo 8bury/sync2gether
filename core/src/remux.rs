@@ -1,4 +1,7 @@
+mod mp4;
 mod parse;
+
+pub use mp4::scan_mp4_keyframes;
 
 use crate::{
     datachannel::{MseSegmentInfo, NO_AUDIO_TRACK, encode_mse_index},

@@ -16,7 +16,7 @@ use sync2gether_core::{
         AudioTrackInfo, MAX_AUDIO_TRACKS, MAX_MSE_SEGMENTS, MAX_SUBTITLE_TRACKS, SubtitleTrackInfo,
         WebStreamMse, valid_file_name,
     },
-    remux::{init_from_mkv, mux_mkv_segment, scan_mkv_keyframes},
+    remux::{init_from_mkv, mux_mkv_segment, scan_mkv_keyframes, scan_mp4_keyframes},
     subtitle::{
         SubtitleCue, SubtitleError, build_webvtt, decode_bytes, sanitize_ass_packet,
         sanitize_srt_text,
@@ -570,11 +570,18 @@ fn should_remux(
 }
 
 fn collect_keyframes(ff: &Ffmpeg, path: &Path, format_name: &str) -> Vec<f64> {
-    if format_name.contains("matroska")
-        && let Ok(file) = File::open(path)
-        && let Some(keys) = scan_mkv_keyframes(&mut BufReader::new(file))
-    {
-        return keys;
+    if let Ok(file) = File::open(path) {
+        let mut reader = BufReader::new(file);
+        let indexed = if format_name.contains("matroska") {
+            scan_mkv_keyframes(&mut reader)
+        } else if format_name.contains("mp4") {
+            scan_mp4_keyframes(&mut reader)
+        } else {
+            None
+        };
+        if let Some(keys) = indexed {
+            return keys;
+        }
     }
     let Ok(path_str) = path_arg(path) else {
         return Vec::new();

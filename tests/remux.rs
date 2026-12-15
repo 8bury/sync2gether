@@ -1,6 +1,7 @@
 use std::{
     collections::VecDeque,
-    fs,
+    fs::{self, File},
+    io::{self, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{
@@ -20,7 +21,10 @@ use sync2gether::stream::{
     remux::{RemuxSession, TextSubtitleCodec},
     webrtc,
 };
-use sync2gether_core::datachannel::{self, Assembly, Item, Request, decode_mse_index};
+use sync2gether_core::{
+    datachannel::{self, Assembly, Item, Request, decode_mse_index},
+    remux::scan_mp4_keyframes,
+};
 use tokio::{net::UdpSocket, sync::mpsc};
 
 fn cache_dir() -> PathBuf {
@@ -893,4 +897,176 @@ fn ten_bit_h264_is_never_announced_to_the_browser() {
         "H.264 High 10 não pode ser anunciado ao MSE"
     );
     assert!(subtitles.tracks().is_empty());
+}
+
+fn run_ffmpeg(args: &[&str], output: &Path) {
+    let status = Command::new("ffmpeg")
+        .args(["-hide_banner", "-loglevel", "error", "-y"])
+        .args(args)
+        .arg(output)
+        .status()
+        .expect("falha ao executar ffmpeg");
+    assert!(status.success(), "ffmpeg falhou com {args:?}");
+}
+
+fn ffprobe_keyframes(path: &Path) -> Vec<f64> {
+    let probe = Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "packet=pts_time,flags",
+            "-of",
+            "csv=p=0",
+        ])
+        .arg(path)
+        .output()
+        .expect("falha ao executar ffprobe");
+    let mut keys: Vec<f64> = String::from_utf8_lossy(&probe.stdout)
+        .lines()
+        .filter_map(|line| {
+            let (pts, flags) = line.split_once(',')?;
+            let pts = pts.parse::<f64>().ok()?;
+            (flags.contains('K') && pts >= 0.0).then_some(pts)
+        })
+        .collect();
+    keys.sort_by(f64::total_cmp);
+    keys
+}
+
+struct CountingReader {
+    file: File,
+    read: u64,
+}
+
+impl Read for CountingReader {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let count = self.file.read(buffer)?;
+        self.read += count as u64;
+        Ok(count)
+    }
+}
+
+impl Seek for CountingReader {
+    fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
+        self.file.seek(position)
+    }
+}
+
+#[test]
+fn mp4_keyframes_come_from_the_index_and_match_ffprobe() {
+    if !has_ffmpeg_cli() {
+        return;
+    }
+    let dir = cache_dir();
+    let video = "testsrc2=size=320x180:rate=24000/1001:duration=20";
+    let audio = "sine=frequency=440:sample_rate=48000:duration=20";
+    let encode = [
+        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-g", "48", "-c:a", "ac3",
+    ];
+    let with_b_frames = dir.join("indice-b-frames.mp4");
+    let mut args = vec!["-f", "lavfi", "-i", video, "-f", "lavfi", "-i", audio];
+    args.extend(encode);
+    args.extend(["-bf", "3"]);
+    run_ffmpeg(&args, &with_b_frames);
+    let source = with_b_frames.to_str().unwrap();
+
+    let variants: [(&str, Vec<&str>); 5] = [
+        (
+            "indice-no-inicio.mp4",
+            vec!["-i", source, "-c", "copy", "-movflags", "+faststart"],
+        ),
+        (
+            "indice-ctts-negativo.mp4",
+            vec![
+                "-i",
+                source,
+                "-c",
+                "copy",
+                "-movflags",
+                "+negative_cts_offsets",
+            ],
+        ),
+        (
+            "indice-video-atrasado.mp4",
+            vec![
+                "-itsoffset",
+                "1.5",
+                "-i",
+                source,
+                "-i",
+                source,
+                "-map",
+                "0:v",
+                "-map",
+                "1:a",
+                "-c",
+                "copy",
+            ],
+        ),
+        (
+            "indice-cortado.mp4",
+            vec!["-ss", "5.3", "-i", source, "-t", "9.1", "-c", "copy"],
+        ),
+        ("indice.mov", vec!["-i", source, "-c", "copy"]),
+    ];
+    let mut files = vec![with_b_frames.clone()];
+    for (name, args) in &variants {
+        let path = dir.join(name);
+        run_ffmpeg(args, &path);
+        files.push(path);
+    }
+    for path in &files {
+        let mut reader = CountingReader {
+            file: File::open(path).unwrap(),
+            read: 0,
+        };
+        let indexed = scan_mp4_keyframes(&mut reader)
+            .unwrap_or_else(|| panic!("{} sem índice", path.display()));
+        let expected = ffprobe_keyframes(path);
+        assert!(expected.len() > 2);
+        assert_eq!(indexed.len(), expected.len(), "{}", path.display());
+        for (ours, theirs) in indexed.iter().zip(&expected) {
+            assert!(
+                (ours - theirs).abs() < 0.001,
+                "{}: {ours} em vez de {theirs}",
+                path.display()
+            );
+        }
+        let size = fs::metadata(path).unwrap().len();
+        assert!(
+            reader.read * 10 < size,
+            "{} de {size} bytes lidos",
+            reader.read
+        );
+    }
+
+    let fragmented = dir.join("indice-fragmentado.mp4");
+    run_ffmpeg(
+        &[
+            "-i",
+            source,
+            "-c",
+            "copy",
+            "-movflags",
+            "+frag_keyframe+delay_moov",
+        ],
+        &fragmented,
+    );
+    let indexed = scan_mp4_keyframes(&mut File::open(&fragmented).unwrap());
+    assert_eq!(indexed, None);
+    files.push(fragmented);
+
+    for path in &files {
+        let session = RemuxSession::open(path).unwrap().unwrap();
+        let segments = &session.probe().segments;
+        assert!(segments.len() > 1, "{}", path.display());
+        for index in 0..segments.len() as u32 {
+            let segment = session.media_segment(0, index).unwrap();
+            assert!(contains_box(&segment, b"mdat"), "{}", path.display());
+        }
+        fs::remove_file(path).unwrap();
+    }
 }

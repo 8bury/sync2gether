@@ -174,7 +174,10 @@ vídeo, GPU ou sincronização entre PCs.
   `stream/remux.rs` invocam os executáveis `ffmpeg` e `ffprobe` em subprocessos
   canceláveis (sem FFI `unsafe`) e empacotam os segmentos fMP4 com
   `core::remux` (cópia direta de vídeo, conversão apenas do áudio incompatível
-  para AAC e índice de quadros-chave para busca rápida no MSE). Também extraem
+  para AAC e índice de quadros-chave para busca rápida no MSE). Os quadros-chave
+  vêm do índice do próprio arquivo (Cues no MKV, `moov` no MP4, lido por
+  `core/src/remux/mp4.rs`); só arquivos sem índice utilizável, como MP4
+  fragmentado, exigem percorrer tudo com `ffprobe`. Também extraem
   sob demanda faixas de legenda de texto embutidas (SRT/SubRip, ASS/SSA, WebVTT,
   `text`, `mov_text`; legendas em bitmap como PGS/VobSub/DVB são ignoradas),
   convertidas para WebVTT por `core/src/subtitle.rs` e enviadas em pedaços de

@@ -1,42 +1,37 @@
-use super::{
-    Ended, Event, exchange,
-    secure::{self, Channel, INTRO_PAKE, INTRO_RESUME, Key},
-};
+use super::Event;
+use crate::protocol::Message;
 use rustls::pki_types::{CertificateDer, ServerName};
 use std::{
+    collections::HashMap,
     io::{self, Cursor},
     net::{IpAddr, Ipv6Addr, SocketAddr},
     pin::Pin,
-    sync::{
-        Arc, Mutex, OnceLock,
-        atomic::{AtomicU32, Ordering},
-    },
+    sync::{Arc, OnceLock},
     task::{Context, Poll},
     time::{Duration, Instant},
 };
-pub use sync2gether_core::code::Code;
-use sync2gether_relay::{self as wire, Reply, Request};
+pub use sync2gether_core::{
+    code::Code,
+    link::{
+        GuestEvent, GuestFatal, GuestLink, HostEvent, HostFatal, HostLink, MAX_WRONG_CODES,
+        RETRY_MS, SocketCommand,
+    },
+};
+use sync2gether_relay as wire;
 use tokio::{
-    io::{AsyncRead, AsyncWrite, ReadBuf, ReadHalf, WriteHalf},
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf},
     net::TcpStream,
-    sync::{Semaphore, mpsc},
-    task::JoinSet,
-    time::{sleep, timeout},
+    sync::mpsc,
+    task::JoinHandle,
+    time::{MissedTickBehavior, interval, timeout},
 };
 use tokio_rustls::TlsConnector;
 
 pub const DEFAULT_RELAY: &str = "relay.pedrosales.dev:7843";
 pub const DEFAULT_WEB_URL: &str = "https://sync2gether.pedrosales.dev";
-pub const MAX_WRONG_CODES: u32 = 3;
 const CONNECT: Duration = Duration::from_secs(5);
-const STEP: Duration = Duration::from_secs(10);
-const JOIN_REPLY: Duration = Duration::from_secs(15);
-const FIRST_ENTRY: Duration = Duration::from_secs(30);
-const GONE: Duration = Duration::from_secs(45);
-
-fn random_words() -> [&'static str; 2] {
-    Code::from_indices("", [rand::random::<u8>(), rand::random::<u8>()]).words()
-}
+const TICK: Duration = Duration::from_millis(100);
+const FAREWELL_FLUSH: Duration = Duration::from_millis(500);
 
 #[derive(Clone)]
 pub struct ClientTls(Arc<rustls::ClientConfig>);
@@ -297,23 +292,156 @@ async fn connect(endpoint: &Endpoint, tls: &ClientTls) -> Result<RelayStream, Co
     }
 }
 
-struct Host {
-    endpoint: Endpoint,
-    tls: ClientTls,
-    secret: String,
-    words: [&'static str; 2],
-    name: String,
-    events: mpsc::Sender<Event>,
-    origin: Instant,
-    slot: Arc<Semaphore>,
-    key: Mutex<Option<Key>>,
-    wrong: AtomicU32,
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum SockKey {
+    Control(u64),
+    Accept(u64),
+    Guest(u64),
 }
-enum Opened {
-    Room(RelayStream, String),
-    Taken,
-    Retry,
-    Fatal(String),
+
+enum SockEvent {
+    Open(SockKey, mpsc::UnboundedSender<Vec<u8>>),
+    Data(SockKey, Vec<u8>),
+    TlsError(SockKey),
+    Failed(SockKey),
+    Closed(SockKey),
+}
+
+#[derive(Default)]
+struct Sockets {
+    senders: HashMap<SockKey, mpsc::UnboundedSender<Vec<u8>>>,
+    tasks: HashMap<SockKey, JoinHandle<()>>,
+}
+
+impl Sockets {
+    fn spawn(
+        &mut self,
+        key: SockKey,
+        endpoint: Endpoint,
+        tls: ClientTls,
+        events: mpsc::UnboundedSender<SockEvent>,
+    ) {
+        self.abort(key);
+        let handle = tokio::spawn(async move {
+            let stream = match connect(&endpoint, &tls).await {
+                Ok(stream) => stream,
+                Err(ConnectError::Certificate) => {
+                    let _ = events.send(SockEvent::TlsError(key));
+                    return;
+                }
+                Err(ConnectError::Transient) => {
+                    let _ = events.send(SockEvent::Failed(key));
+                    return;
+                }
+            };
+            let (mut reader, mut writer) = tokio::io::split(stream);
+            let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Vec<u8>>();
+            if events.send(SockEvent::Open(key, out_tx)).is_err() {
+                return;
+            }
+            let mut buf = [0u8; 16 * 1024];
+            loop {
+                tokio::select! {
+                    biased;
+                    out = out_rx.recv() => match out {
+                        Some(bytes) => {
+                            if writer.write_all(&bytes).await.is_err()
+                                || writer.flush().await.is_err()
+                            {
+                                break;
+                            }
+                        }
+                        None => {
+                            let _ = writer.shutdown().await;
+                            break;
+                        }
+                    },
+                    read = reader.read(&mut buf) => match read {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            if events.send(SockEvent::Data(key, buf[..n].to_vec())).is_err() {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            let _ = events.send(SockEvent::Closed(key));
+        });
+        self.tasks.insert(key, handle);
+    }
+
+    fn send(&self, key: SockKey, bytes: Vec<u8>) {
+        if !bytes.is_empty()
+            && let Some(tx) = self.senders.get(&key)
+        {
+            let _ = tx.send(bytes);
+        }
+    }
+
+    fn close_graceful(&mut self, key: SockKey) -> Option<JoinHandle<()>> {
+        self.senders.remove(&key);
+        self.tasks.remove(&key)
+    }
+
+    fn finish(&mut self, key: SockKey) {
+        self.senders.remove(&key);
+        self.tasks.remove(&key);
+    }
+
+    fn abort(&mut self, key: SockKey) {
+        self.senders.remove(&key);
+        if let Some(handle) = self.tasks.remove(&key) {
+            handle.abort();
+        }
+    }
+}
+
+impl Drop for Sockets {
+    fn drop(&mut self) {
+        self.senders.clear();
+        for (_, handle) in self.tasks.drain() {
+            handle.abort();
+        }
+    }
+}
+
+fn elapsed_ms(origin: Instant) -> f64 {
+    origin.elapsed().as_secs_f64() * 1000.0
+}
+
+async fn wait_farewell(key: SockKey, sock_rx: &mut mpsc::UnboundedReceiver<SockEvent>) {
+    let _ = timeout(crate::network::FAREWELL, async {
+        while let Some(ev) = sock_rx.recv().await {
+            if matches!(ev, SockEvent::Closed(k) | SockEvent::Failed(k) if k == key) {
+                break;
+            }
+        }
+    })
+    .await;
+}
+
+fn guest_fatal_text(fatal: GuestFatal) -> String {
+    let e = &crate::i18n::text().errors;
+    match fatal {
+        GuestFatal::NoRoom => e.no_room,
+        GuestFatal::WrongCode => e.wrong_code,
+        GuestFatal::Outdated => e.outdated,
+        GuestFatal::RelayBusy => e.relay_busy,
+        GuestFatal::HostUnreachable => e.host_unreachable,
+        GuestFatal::ConnectionNotAccepted => e.connection_not_accepted,
+        GuestFatal::RoomClosedByHost => e.room_closed_by_host,
+    }
+    .into()
+}
+
+fn host_fatal_text(fatal: HostFatal) -> String {
+    let e = &crate::i18n::text().errors;
+    match fatal {
+        HostFatal::Outdated => e.outdated,
+        HostFatal::TooManyAttempts => e.too_many_attempts,
+    }
+    .into()
 }
 
 pub async fn host(relay: String, events: mpsc::Sender<Event>, origin: Instant) {
@@ -333,283 +461,195 @@ pub async fn host_with_tls(
             return;
         }
     };
-    let host = Arc::new(Host {
-        endpoint,
-        tls,
-        secret: format!("{:032x}", rand::random::<u128>()),
-        words: random_words(),
-        name: crate::discovery::local_name(),
-        events,
-        origin,
-        slot: Arc::new(Semaphore::new(1)),
-        key: Mutex::new(None),
-        wrong: AtomicU32::new(0),
-    });
-    let mut room: Option<String> = None;
-    let mut tasks = JoinSet::new();
-    let mut backoff = Duration::from_secs(1);
+    let mut link = HostLink::new(&crate::discovery::local_name());
+    link.start(elapsed_ms(origin));
+    let mut sockets = Sockets::default();
+    let (sock_tx, mut sock_rx) = mpsc::unbounded_channel::<SockEvent>();
+    let mut control_seq = 0u64;
+    let mut control_key: Option<SockKey> = None;
+    let mut control_connect_at: Option<f64> = None;
+    let mut guest_rx: Option<mpsc::Receiver<Message>> = None;
+    let mut ticker = interval(TICK);
+    ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
+
     loop {
-        match open(&host, room.as_deref()).await {
-            Opened::Room(stream, assigned) => {
-                let code = Code::new(assigned.clone(), host.words);
-                if host
-                    .events
-                    .send(Event::RoomCode(code.to_string()))
-                    .await
-                    .is_err()
-                {
-                    return;
+        for cmd in link.take_commands() {
+            match cmd {
+                SocketCommand::ConnectControl { at } => {
+                    control_connect_at = Some(at);
                 }
-                room = Some(assigned.clone());
-                backoff = Duration::from_secs(1);
-                control(stream, &host, &assigned, &mut tasks).await;
-            }
-            Opened::Taken => {
-                room = None;
-                continue;
-            }
-            Opened::Fatal(error) => {
-                let _ = host.events.send(Event::Rejected(error)).await;
-                return;
-            }
-            Opened::Retry => {}
-        }
-        if host.events.send(Event::RelayOffline).await.is_err() {
-            return;
-        }
-        sleep(backoff).await;
-        backoff = (backoff * 2).min(Duration::from_secs(10));
-    }
-}
-
-async fn open(host: &Host, room: Option<&str>) -> Opened {
-    let mut stream = match connect(&host.endpoint, &host.tls).await {
-        Ok(stream) => stream,
-        Err(ConnectError::Certificate) => {
-            return Opened::Fatal(crate::i18n::text().errors.tls_error.into());
-        }
-        Err(ConnectError::Transient) => return Opened::Retry,
-    };
-    let result = async {
-        wire::write_frame(
-            &mut stream,
-            &Request::Host {
-                version: wire::VERSION,
-                room: room.map(Into::into),
-                secret: host.secret.clone(),
-            },
-        )
-        .await?;
-        let reply: Reply = timeout(STEP, wire::read_frame(&mut stream)).await??;
-        Ok::<_, io::Error>((stream, reply))
-    }
-    .await;
-    match result {
-        Ok((stream, Reply::Hosting { room })) if wire::valid_room(&room) => {
-            Opened::Room(stream, room)
-        }
-        Ok((_, Reply::Taken)) => Opened::Taken,
-        Ok((_, Reply::Outdated { .. })) => {
-            Opened::Fatal(crate::i18n::text().errors.outdated.into())
-        }
-        _ => Opened::Retry,
-    }
-}
-
-async fn control(stream: RelayStream, host: &Arc<Host>, room: &str, tasks: &mut JoinSet<()>) {
-    let (mut reader, mut writer) = tokio::io::split(stream);
-    let (tickets, mut incoming) = mpsc::channel(8);
-    let reading = async move {
-        loop {
-            match timeout(
-                wire::CONTROL_SILENCE,
-                wire::read_frame::<_, Reply>(&mut reader),
-            )
-            .await
-            {
-                Ok(Ok(Reply::Incoming { ticket })) => {
-                    if tickets.send(ticket).await.is_err() {
-                        break;
+                SocketCommand::CloseControl => {
+                    if let Some(key) = control_key.take() {
+                        sockets.abort(key);
                     }
                 }
-                Ok(Ok(Reply::Alive)) => {}
-                _ => break,
-            }
-        }
-    };
-    let writing = async move {
-        let mut alive = tokio::time::interval(wire::KEEPALIVE);
-        alive.tick().await;
-        loop {
-            alive.tick().await;
-            if !matches!(
-                timeout(STEP, wire::write_frame(&mut writer, &Request::Alive)).await,
-                Ok(Ok(()))
-            ) {
-                break;
-            }
-        }
-    };
-    let accepting = async {
-        while let Some(ticket) = incoming.recv().await {
-            while tasks.try_join_next().is_some() {}
-            if tasks.len() < 8 {
-                let host = host.clone();
-                let room = room.to_owned();
-                tasks.spawn(async move {
-                    let _ = admit(&host, &room, ticket).await;
-                });
-            }
-        }
-    };
-    tokio::select! { _ = reading => {}, _ = writing => {}, _ = accepting => {} }
-}
-
-async fn admit(host: &Host, room: &str, ticket: u64) -> io::Result<()> {
-    let mut stream = connect(&host.endpoint, &host.tls)
-        .await
-        .map_err(|_| io::Error::other(crate::i18n::text().errors.relay_connect_failed))?;
-    wire::write_frame(
-        &mut stream,
-        &Request::Accept {
-            version: wire::VERSION,
-            room: room.into(),
-            secret: host.secret.clone(),
-            ticket,
-        },
-    )
-    .await?;
-    let reply: Reply = timeout(STEP, wire::read_frame(&mut stream)).await??;
-    if reply != Reply::Paired {
-        return Ok(());
-    }
-    if host.slot.available_permits() == 0 {
-        return Ok(());
-    }
-    let (mut reader, mut writer) = tokio::io::split(stream);
-    let intro = timeout(STEP, secure::read_frame(&mut reader)).await??;
-    let (psk, pake) = match intro.split_first() {
-        Some((&INTRO_PAKE, message)) => {
-            if host.wrong.load(Ordering::Relaxed) >= MAX_WRONG_CODES {
-                return Ok(());
-            }
-            let code = Code::new(room, host.words);
-            let (state, outbound) = secure::pake_start(room, &code.to_string());
-            let mut answer = vec![INTRO_PAKE];
-            answer.extend(outbound);
-            secure::write_frame(&mut writer, &answer).await?;
-            (secure::pake_finish(state, message)?, true)
-        }
-        Some((&INTRO_RESUME, [])) => (
-            host.key.lock().unwrap().unwrap_or_else(rand::random::<Key>),
-            false,
-        ),
-        _ => return Ok(()),
-    };
-    match timeout(STEP, secure::respond(reader, writer, &psk, &host.name)).await {
-        Ok(Ok(channel)) => {
-            let Ok(_slot) = host.slot.clone().try_acquire_owned() else {
-                return Ok(());
-            };
-            if pake {
-                *host.key.lock().unwrap() = Some(psk);
-                host.wrong.store(0, Ordering::Relaxed);
-            }
-            let _ = host.events.send(Event::PeerName(channel.peer)).await;
-            exchange(channel.reader, channel.writer, &host.events, host.origin).await;
-        }
-        Ok(Err(error)) if pake && error.kind() == io::ErrorKind::PermissionDenied => {
-            let wrong = host.wrong.fetch_add(1, Ordering::Relaxed) + 1;
-            let _ = host
-                .events
-                .send(if wrong >= MAX_WRONG_CODES {
-                    Event::Rejected(crate::i18n::text().errors.too_many_attempts.into())
-                } else {
-                    Event::WrongCode
-                })
-                .await;
-        }
-        _ => {}
-    }
-    Ok(())
-}
-
-enum Failure {
-    Unknown,
-    Away,
-    WrongKey,
-    Outdated,
-    Limited,
-    Certificate,
-    Retry,
-}
-fn retry<T>(_: T) -> Failure {
-    Failure::Retry
-}
-
-async fn enter(
-    endpoint: &Endpoint,
-    tls: &ClientTls,
-    code: &Code,
-    resume: Option<&Key>,
-    name: &str,
-) -> Result<(Key, Channel<ReadHalf<RelayStream>, WriteHalf<RelayStream>>), Failure> {
-    let mut stream = connect(endpoint, tls).await.map_err(|error| match error {
-        ConnectError::Certificate => Failure::Certificate,
-        ConnectError::Transient => Failure::Retry,
-    })?;
-    wire::write_frame(
-        &mut stream,
-        &Request::Join {
-            version: wire::VERSION,
-            room: code.room().to_owned(),
-        },
-    )
-    .await
-    .map_err(retry)?;
-    let reply: Reply = timeout(JOIN_REPLY, wire::read_frame(&mut stream))
-        .await
-        .map_err(retry)?
-        .map_err(retry)?;
-    match reply {
-        Reply::Paired => {}
-        Reply::Unknown => return Err(Failure::Unknown),
-        Reply::Away => return Err(Failure::Away),
-        Reply::Limited => return Err(Failure::Limited),
-        Reply::Outdated { .. } => return Err(Failure::Outdated),
-        _ => return Err(Failure::Retry),
-    }
-    let (mut reader, mut writer) = tokio::io::split(stream);
-    let key = match resume {
-        Some(key) => {
-            secure::write_frame(&mut writer, &[INTRO_RESUME])
-                .await
-                .map_err(retry)?;
-            *key
-        }
-        None => {
-            let (state, outbound) = secure::pake_start(code.room(), &code.to_string());
-            let mut intro = vec![INTRO_PAKE];
-            intro.extend(outbound);
-            secure::write_frame(&mut writer, &intro)
-                .await
-                .map_err(retry)?;
-            let answer = timeout(STEP, secure::read_frame(&mut reader))
-                .await
-                .map_err(retry)?
-                .map_err(retry)?;
-            match answer.split_first() {
-                Some((&INTRO_PAKE, message)) => {
-                    secure::pake_finish(state, message).map_err(retry)?
+                SocketCommand::OpenAccept { id } => {
+                    sockets.spawn(
+                        SockKey::Accept(id),
+                        endpoint.clone(),
+                        tls.clone(),
+                        sock_tx.clone(),
+                    );
                 }
-                _ => return Err(Failure::Retry),
+                SocketCommand::CloseAccept { id } => {
+                    let key = SockKey::Accept(id);
+                    sockets.send(key, link.take_accept_output(id));
+                    let _ = sockets.close_graceful(key);
+                }
             }
         }
-    };
-    match timeout(STEP, secure::initiate(reader, writer, &key, name)).await {
-        Ok(Ok(channel)) => Ok((key, channel)),
-        Ok(Err(error)) if error.kind() == io::ErrorKind::PermissionDenied => Err(Failure::WrongKey),
-        _ => Err(Failure::Retry),
+        if let Some(key) = control_key {
+            sockets.send(key, link.take_control_output());
+        }
+        if let Some(id) = link.active_id() {
+            sockets.send(SockKey::Accept(id), link.take_accept_output(id));
+        }
+
+        let now = elapsed_ms(origin);
+        if control_connect_at.is_some_and(|at| now >= at) {
+            control_connect_at = None;
+            control_seq += 1;
+            let key = SockKey::Control(control_seq);
+            control_key = Some(key);
+            sockets.spawn(key, endpoint.clone(), tls.clone(), sock_tx.clone());
+        }
+
+        let link_events = tokio::select! {
+            _ = ticker.tick() => link.tick(elapsed_ms(origin)),
+            Some(mut msg) = async {
+                match guest_rx.as_mut() {
+                    Some(rx) => rx.recv().await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                if let Message::Pong { sent_host_ms, .. } = &mut msg {
+                    *sent_host_ms = elapsed_ms(origin);
+                }
+                let bye = matches!(msg, Message::Bye);
+                if let Some(id) = link.active_id() {
+                    if link.send(&msg).is_ok() {
+                        sockets.send(SockKey::Accept(id), link.take_accept_output(id));
+                    }
+                    if bye {
+                        let key = SockKey::Accept(id);
+                        wait_farewell(key, &mut sock_rx).await;
+                        link.drop_guest();
+                        sockets.abort(key);
+                        guest_rx = None;
+                    }
+                }
+                Vec::new()
+            }
+            Some(sock_ev) = sock_rx.recv() => match sock_ev {
+                SockEvent::Open(key, tx) => {
+                    let now = elapsed_ms(origin);
+                    match key {
+                        SockKey::Control(_) if Some(key) == control_key => {
+                            sockets.senders.insert(key, tx);
+                            link.control_open(now);
+                            sockets.send(key, link.take_control_output());
+                        }
+                        SockKey::Accept(id) => {
+                            sockets.senders.insert(key, tx);
+                            link.accept_open(id, now);
+                            sockets.send(key, link.take_accept_output(id));
+                        }
+                        _ => {}
+                    }
+                    Vec::new()
+                }
+                SockEvent::Data(key, bytes) => {
+                    let now = elapsed_ms(origin);
+                    match key {
+                        SockKey::Control(_) if Some(key) == control_key => {
+                            link.control_data(&bytes, now)
+                        }
+                        SockKey::Accept(id) => {
+                            let evs = link.accept_data(id, &bytes, now);
+                            sockets.send(key, link.take_accept_output(id));
+                            evs
+                        }
+                        _ => Vec::new(),
+                    }
+                }
+                SockEvent::TlsError(key) => {
+                    sockets.finish(key);
+                    if Some(key) == control_key {
+                        let _ = events
+                            .send(Event::Rejected(crate::i18n::text().errors.tls_error.into()))
+                            .await;
+                        return;
+                    }
+                    Vec::new()
+                }
+                SockEvent::Failed(key) => {
+                    sockets.finish(key);
+                    let now = elapsed_ms(origin);
+                    match key {
+                        SockKey::Control(_) if Some(key) == control_key => {
+                            control_key = None;
+                            link.control_connect_failed(now).into_iter().collect()
+                        }
+                        SockKey::Accept(id) => link.accept_closed(id).into_iter().collect(),
+                        _ => Vec::new(),
+                    }
+                }
+                SockEvent::Closed(key) => {
+                    sockets.finish(key);
+                    let now = elapsed_ms(origin);
+                    match key {
+                        SockKey::Control(_) if Some(key) == control_key => {
+                            control_key = None;
+                            link.control_closed(now).into_iter().collect()
+                        }
+                        SockKey::Accept(id) => link.accept_closed(id).into_iter().collect(),
+                        _ => Vec::new(),
+                    }
+                }
+            }
+        };
+
+        for event in link_events {
+            let stop = match event {
+                HostEvent::RoomCode(code) => events.send(Event::RoomCode(code)).await.is_err(),
+                HostEvent::RelayOffline => events.send(Event::RelayOffline).await.is_err(),
+                HostEvent::WrongCode => events.send(Event::WrongCode).await.is_err(),
+                HostEvent::Connected { peer } => {
+                    let (tx, rx) = mpsc::channel(64);
+                    guest_rx = Some(rx);
+                    events.send(Event::PeerName(peer)).await.is_err()
+                        || events.send(Event::Connected(tx)).await.is_err()
+                }
+                HostEvent::Message(msg, received_ms) => {
+                    let at = origin + Duration::from_secs_f64((received_ms / 1000.0).max(0.0));
+                    events.send(Event::Message(msg, at)).await.is_err()
+                }
+                HostEvent::Disconnected => {
+                    guest_rx = None;
+                    events.send(Event::Disconnected).await.is_err()
+                }
+                HostEvent::PeerLeft => {
+                    guest_rx = None;
+                    events.send(Event::PeerLeft).await.is_err()
+                }
+                HostEvent::Fatal(fatal) => {
+                    for cmd in link.take_commands() {
+                        if let SocketCommand::CloseAccept { id } = cmd {
+                            let key = SockKey::Accept(id);
+                            sockets.send(key, link.take_accept_output(id));
+                            if let Some(handle) = sockets.close_graceful(key) {
+                                let _ = timeout(FAREWELL_FLUSH, handle).await;
+                            }
+                        }
+                    }
+                    let _ = events.send(Event::Rejected(host_fatal_text(fatal))).await;
+                    return;
+                }
+            };
+            if stop {
+                return;
+            }
+        }
     }
 }
 
@@ -631,80 +671,135 @@ pub async fn guest_with_tls(
             return;
         }
     };
-    let name = crate::discovery::local_name();
-    let started = Instant::now();
-    let key = loop {
-        match enter(&endpoint, &tls, &code, None, &name).await {
-            Ok((key, channel)) => {
-                let _ = events.send(Event::PeerName(channel.peer)).await;
-                if exchange(channel.reader, channel.writer, &events, origin).await != Ended::Lost {
-                    return;
-                }
-                break key;
-            }
-            Err(failure) => {
-                let error = match failure {
-                    Failure::Unknown => Some(crate::i18n::text().errors.no_room),
-                    Failure::WrongKey => Some(crate::i18n::text().errors.wrong_code),
-                    Failure::Outdated => Some(crate::i18n::text().errors.outdated),
-                    Failure::Limited => Some(crate::i18n::text().errors.relay_busy),
-                    Failure::Certificate => Some(crate::i18n::text().errors.tls_error),
-                    Failure::Away | Failure::Retry if started.elapsed() > FIRST_ENTRY => {
-                        Some(crate::i18n::text().errors.host_unreachable)
-                    }
-                    Failure::Away | Failure::Retry => None,
-                };
-                if let Some(error) = error {
-                    let _ = events.send(Event::Rejected(error.into())).await;
-                    return;
-                }
-                sleep(Duration::from_secs(1)).await;
-            }
-        }
-    };
-    let mut gone: Option<Instant> = None;
+    let mut link = GuestLink::new(code, &crate::discovery::local_name());
+    let mut sockets = Sockets::default();
+    let (sock_tx, mut sock_rx) = mpsc::unbounded_channel::<SockEvent>();
+    let mut seq = 0u64;
+    let mut active_key: Option<SockKey> = None;
+    let mut connect_at = Some(elapsed_ms(origin));
+    let mut out_rx: Option<mpsc::Receiver<Message>> = None;
+    let mut ticker = interval(TICK);
+    ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
+
     loop {
-        sleep(Duration::from_secs(1)).await;
-        match enter(&endpoint, &tls, &code, Some(&key), &name).await {
-            Ok((_, channel)) => {
-                gone = None;
-                let _ = events.send(Event::PeerName(channel.peer)).await;
-                if exchange(channel.reader, channel.writer, &events, origin).await != Ended::Lost {
+        let now = elapsed_ms(origin);
+        if connect_at.is_some_and(|at| now >= at) {
+            connect_at = None;
+            seq += 1;
+            let key = SockKey::Guest(seq);
+            active_key = Some(key);
+            sockets.spawn(key, endpoint.clone(), tls.clone(), sock_tx.clone());
+        }
+
+        let link_events = tokio::select! {
+            _ = ticker.tick() => link.tick(elapsed_ms(origin)).into_iter().collect(),
+            Some(msg) = async {
+                match out_rx.as_mut() {
+                    Some(rx) => rx.recv().await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                let bye = matches!(msg, Message::Bye);
+                if let Some(key) = active_key {
+                    if link.send(&msg).is_ok() {
+                        sockets.send(key, link.take_output());
+                    }
+                    if bye {
+                        wait_farewell(key, &mut sock_rx).await;
+                        link.leave();
+                        sockets.abort(key);
+                        return;
+                    }
+                }
+                Vec::new()
+            }
+            Some(sock_ev) = sock_rx.recv() => match sock_ev {
+                SockEvent::Open(key, tx) if Some(key) == active_key => {
+                    sockets.senders.insert(key, tx);
+                    if link.open(elapsed_ms(origin)).is_ok() {
+                        sockets.send(key, link.take_output());
+                        Vec::new()
+                    } else {
+                        vec![link.connect_failed(elapsed_ms(origin))]
+                    }
+                }
+                SockEvent::Data(key, bytes) if Some(key) == active_key => {
+                    let evs = link.receive(&bytes, elapsed_ms(origin));
+                    sockets.send(key, link.take_output());
+                    evs
+                }
+                SockEvent::TlsError(key) if Some(key) == active_key => {
+                    sockets.finish(key);
+                    let _ = events
+                        .send(Event::Rejected(crate::i18n::text().errors.tls_error.into()))
+                        .await;
                     return;
                 }
+                SockEvent::Failed(key) if Some(key) == active_key => {
+                    sockets.finish(key);
+                    active_key = None;
+                    vec![link.connect_failed(elapsed_ms(origin))]
+                }
+                SockEvent::Closed(key) if Some(key) == active_key => {
+                    sockets.finish(key);
+                    active_key = None;
+                    link.closed(elapsed_ms(origin)).into_iter().collect()
+                }
+                _ => Vec::new(),
             }
-            Err(Failure::WrongKey) => {
-                let _ = events
-                    .send(Event::Rejected(
-                        crate::i18n::text().errors.connection_not_accepted.into(),
-                    ))
-                    .await;
-                return;
-            }
-            Err(Failure::Outdated) => {
-                let _ = events
-                    .send(Event::Rejected(crate::i18n::text().errors.outdated.into()))
-                    .await;
-                return;
-            }
-            Err(Failure::Certificate) => {
-                let _ = events
-                    .send(Event::Rejected(crate::i18n::text().errors.tls_error.into()))
-                    .await;
-                return;
-            }
-            Err(Failure::Unknown) if gone.get_or_insert_with(Instant::now).elapsed() > GONE => {
-                let _ = events
-                    .send(Event::Rejected(
-                        crate::i18n::text().errors.room_closed_by_host.into(),
-                    ))
-                    .await;
-                return;
-            }
-            Err(_) => {
-                if events.send(Event::Disconnected).await.is_err() {
+        };
+
+        for event in link_events {
+            match event {
+                GuestEvent::Connected { peer } => {
+                    let (tx, rx) = mpsc::channel(64);
+                    out_rx = Some(rx);
+                    if events.send(Event::PeerName(peer)).await.is_err()
+                        || events.send(Event::Connected(tx)).await.is_err()
+                    {
+                        return;
+                    }
+                }
+                GuestEvent::Message(msg) => {
+                    if events
+                        .send(Event::Message(msg, Instant::now()))
+                        .await
+                        .is_err()
+                    {
+                        return;
+                    }
+                }
+                GuestEvent::Lost => {
+                    if let Some(key) = active_key.take() {
+                        sockets.abort(key);
+                    }
+                    out_rx = None;
+                    if events.send(Event::Disconnected).await.is_err() {
+                        return;
+                    }
+                    connect_at = Some(elapsed_ms(origin) + RETRY_MS);
+                }
+                GuestEvent::Retry { at } => {
+                    if let Some(key) = active_key.take() {
+                        sockets.abort(key);
+                    }
+                    let was_connected = out_rx.take().is_some();
+                    if (was_connected || link.key().is_some())
+                        && events.send(Event::Disconnected).await.is_err()
+                    {
+                        return;
+                    }
+                    connect_at = Some(at);
+                }
+                GuestEvent::PeerLeft => {
+                    let _ = events.send(Event::PeerLeft).await;
                     return;
                 }
+                GuestEvent::Fatal(fatal) => {
+                    let _ = events.send(Event::Rejected(guest_fatal_text(fatal))).await;
+                    return;
+                }
+                GuestEvent::Closed => return,
             }
         }
     }

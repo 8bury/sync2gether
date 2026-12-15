@@ -1,12 +1,12 @@
-use serde::Serialize;
-use std::{collections::HashMap, io};
-use sync2gether_core::{
+use crate::{
     code::Code,
     frame,
     protocol::Message,
     relay_wire::{self, MAX_CONTROL, Reply, Request, valid_room, valid_secret},
     secure::{self, Cipher, INTRO_PAKE, INTRO_RESUME, Key, MAX_FRAME, WRONG_KEY},
 };
+use serde::Serialize;
+use std::{collections::HashMap, io};
 
 pub const MAX_WRONG_CODES: u32 = 3;
 pub const KEEPALIVE_MS: f64 = 15_000.0;
@@ -17,8 +17,22 @@ pub const INITIAL_BACKOFF_MS: f64 = 1_000.0;
 pub const MAX_BACKOFF_MS: f64 = 10_000.0;
 const MAX_PENDING_ACCEPTS: usize = 8;
 
-pub const OUTDATED: &str = crate::link::OUTDATED;
-pub const TOO_MANY_ATTEMPTS: &str = "Muitas tentativas com código incorreto. A sala foi encerrada.";
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HostFatal {
+    Outdated,
+    TooManyAttempts,
+}
+
+impl HostFatal {
+    pub fn pt_br_web(self) -> &'static str {
+        match self {
+            Self::Outdated => "O servidor exige outra versão do sync2gether. Atualize a página.",
+            Self::TooManyAttempts => {
+                "Muitas tentativas com código incorreto. A sala foi encerrada."
+            }
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -30,7 +44,7 @@ pub enum SocketCommand {
 }
 
 #[derive(Debug)]
-pub enum Event {
+pub enum HostEvent {
     RoomCode(String),
     RelayOffline,
     WrongCode,
@@ -38,7 +52,7 @@ pub enum Event {
     Message(Box<Message>, f64),
     Disconnected,
     PeerLeft,
-    Fatal(String),
+    Fatal(HostFatal),
 }
 
 enum ControlState {
@@ -70,7 +84,6 @@ struct Conn {
     reader: frame::Reader,
     out: Vec<u8>,
     since: f64,
-    holds_slot: bool,
 }
 
 pub struct HostLink {
@@ -134,7 +147,7 @@ impl HostLink {
         };
         let room = room.filter(|r| valid_room(r));
         Self {
-            name: sync2gether_core::device_name(name),
+            name: crate::device_name(name),
             secret,
             words,
             room,
@@ -194,6 +207,10 @@ impl HostLink {
         self.active.is_some()
     }
 
+    pub fn active_id(&self) -> Option<u64> {
+        self.active
+    }
+
     pub fn take_commands(&mut self) -> Vec<SocketCommand> {
         std::mem::take(&mut self.commands)
     }
@@ -229,7 +246,15 @@ impl HostLink {
         }
     }
 
-    pub fn control_data(&mut self, bytes: &[u8], now: f64) -> Vec<Event> {
+    pub fn control_connect_failed(&mut self, now: f64) -> Option<HostEvent> {
+        if self.ended {
+            return None;
+        }
+        self.control_lost(now);
+        Some(HostEvent::RelayOffline)
+    }
+
+    pub fn control_data(&mut self, bytes: &[u8], now: f64) -> Vec<HostEvent> {
         let mut events = Vec::new();
         if matches!(self.control, ControlState::Closed) || self.ended {
             return events;
@@ -241,13 +266,13 @@ impl HostLink {
                 Ok(None) => break,
                 Err(_) => {
                     self.control_lost(now);
-                    events.push(Event::RelayOffline);
+                    events.push(HostEvent::RelayOffline);
                     break;
                 }
             };
             let Ok(reply) = serde_json::from_slice::<Reply>(&frame) else {
                 self.control_lost(now);
-                events.push(Event::RelayOffline);
+                events.push(HostEvent::RelayOffline);
                 break;
             };
             match self.control {
@@ -260,7 +285,7 @@ impl HostLink {
                         self.control_last_alive = now;
                         self.backoff_ms = INITIAL_BACKOFF_MS;
                         let code = Code::from_indices(room, self.words).to_string();
-                        events.push(Event::RoomCode(code));
+                        events.push(HostEvent::RoomCode(code));
                     }
                     Reply::Taken => {
                         self.room = None;
@@ -272,12 +297,12 @@ impl HostLink {
                     }
                     Reply::Outdated { .. } => {
                         self.end_all();
-                        events.push(Event::Fatal(OUTDATED.into()));
+                        events.push(HostEvent::Fatal(HostFatal::Outdated));
                         break;
                     }
                     _ => {
                         self.control_lost(now);
-                        events.push(Event::RelayOffline);
+                        events.push(HostEvent::RelayOffline);
                         break;
                     }
                 },
@@ -291,7 +316,7 @@ impl HostLink {
                     }
                     _ => {
                         self.control_lost(now);
-                        events.push(Event::RelayOffline);
+                        events.push(HostEvent::RelayOffline);
                         break;
                     }
                 },
@@ -300,12 +325,12 @@ impl HostLink {
         events
     }
 
-    pub fn control_closed(&mut self, now: f64) -> Option<Event> {
+    pub fn control_closed(&mut self, now: f64) -> Option<HostEvent> {
         if matches!(self.control, ControlState::Closed) || self.ended {
             return None;
         }
         self.control_lost(now);
-        Some(Event::RelayOffline)
+        Some(HostEvent::RelayOffline)
     }
 
     pub fn accept_open(&mut self, id: u64, now: f64) {
@@ -336,7 +361,7 @@ impl HostLink {
         }
     }
 
-    pub fn accept_data(&mut self, id: u64, bytes: &[u8], now: f64) -> Vec<Event> {
+    pub fn accept_data(&mut self, id: u64, bytes: &[u8], now: f64) -> Vec<HostEvent> {
         let mut events = Vec::new();
         if self.ended || !self.conns.contains_key(&id) {
             return events;
@@ -367,11 +392,11 @@ impl HostLink {
         events
     }
 
-    pub fn accept_closed(&mut self, id: u64) -> Option<Event> {
+    pub fn accept_closed(&mut self, id: u64) -> Option<HostEvent> {
         self.conns.remove(&id)?;
         if self.active == Some(id) {
             self.active = None;
-            return Some(Event::Disconnected);
+            return Some(HostEvent::Disconnected);
         }
         None
     }
@@ -394,26 +419,24 @@ impl HostLink {
 
     pub fn drop_guest(&mut self) {
         if let Some(id) = self.active.take() {
-            self.conns.remove(&id);
-            self.commands.push(SocketCommand::CloseAccept { id });
-        }
-    }
-
-    pub fn leave(&mut self) {
-        if let Some(id) = self.active {
-            let _ = self.send(&Message::Bye);
             if let Some(conn) = self.conns.remove(&id)
                 && !conn.out.is_empty()
             {
                 self.pending_out.entry(id).or_default().extend(conn.out);
             }
-            self.active = None;
             self.commands.push(SocketCommand::CloseAccept { id });
+        }
+    }
+
+    pub fn leave(&mut self) {
+        if self.active.is_some() {
+            let _ = self.send(&Message::Bye);
+            self.drop_guest();
         }
         self.end_all();
     }
 
-    pub fn tick(&mut self, now: f64) -> Vec<Event> {
+    pub fn tick(&mut self, now: f64) -> Vec<HostEvent> {
         let mut events = Vec::new();
         if self.ended {
             return events;
@@ -423,13 +446,13 @@ impl HostLink {
             ControlState::Opening => {
                 if now - self.control_since > STEP_MS {
                     self.control_lost(now);
-                    events.push(Event::RelayOffline);
+                    events.push(HostEvent::RelayOffline);
                 }
             }
             ControlState::Hosting => {
                 if now - self.control_last_received > CONTROL_SILENCE_MS {
                     self.control_lost(now);
-                    events.push(Event::RelayOffline);
+                    events.push(HostEvent::RelayOffline);
                 } else if now - self.control_last_alive >= KEEPALIVE_MS {
                     self.control_last_alive = now;
                     if let Ok(bytes) = frame::encode_json(&Request::Alive, MAX_CONTROL) {
@@ -456,10 +479,6 @@ impl HostLink {
         events
     }
 
-    fn slot_held(&self) -> bool {
-        self.conns.values().any(|conn| conn.holds_slot)
-    }
-
     fn spawn_accept(&mut self, ticket: u64, now: f64) {
         if self.ended || self.wrong >= MAX_WRONG_CODES || self.conns.len() >= MAX_PENDING_ACCEPTS {
             return;
@@ -478,13 +497,18 @@ impl HostLink {
                 reader: frame::Reader::default(),
                 out: Vec::new(),
                 since: now,
-                holds_slot: false,
             },
         );
         self.commands.push(SocketCommand::OpenAccept { id });
     }
 
-    fn advance_conn(&mut self, id: u64, frame: &[u8], now: f64, events: &mut Vec<Event>) -> bool {
+    fn advance_conn(
+        &mut self,
+        id: u64,
+        frame: &[u8],
+        now: f64,
+        events: &mut Vec<HostEvent>,
+    ) -> bool {
         let Some(conn) = self.conns.get_mut(&id) else {
             return false;
         };
@@ -499,12 +523,11 @@ impl HostLink {
                     self.drop_conn(id);
                     return false;
                 };
-                if self.slot_held() {
+                if self.active.is_some() {
                     self.drop_conn(id);
                     return false;
                 }
                 if let Some(conn) = self.conns.get_mut(&id) {
-                    conn.holds_slot = true;
                     conn.state = ConnState::Intro;
                     conn.since = now;
                 }
@@ -553,6 +576,10 @@ impl HostLink {
             }
             ConnState::Noise { psk, pake } => match secure::respond(&psk, &self.name, frame) {
                 Ok(responded) => {
+                    if self.active.is_some() {
+                        self.drop_conn(id);
+                        return false;
+                    }
                     let Ok(encoded) = frame::encode(&responded.answer, MAX_FRAME) else {
                         self.drop_conn(id);
                         return false;
@@ -571,7 +598,7 @@ impl HostLink {
                         };
                     }
                     self.active = Some(id);
-                    events.push(Event::Connected {
+                    events.push(HostEvent::Connected {
                         peer: responded.peer,
                     });
                     true
@@ -585,9 +612,9 @@ impl HostLink {
                         self.wrong += 1;
                         if self.wrong >= MAX_WRONG_CODES {
                             self.end_all();
-                            events.push(Event::Fatal(TOO_MANY_ATTEMPTS.into()));
+                            events.push(HostEvent::Fatal(HostFatal::TooManyAttempts));
                         } else {
-                            events.push(Event::WrongCode);
+                            events.push(HostEvent::WrongCode);
                         }
                     }
                     false
@@ -609,7 +636,7 @@ impl HostLink {
                         self.active = None;
                     }
                     self.commands.push(SocketCommand::CloseAccept { id });
-                    events.push(Event::PeerLeft);
+                    events.push(HostEvent::PeerLeft);
                     false
                 }
                 Ok(message) => {
@@ -622,7 +649,7 @@ impl HostLink {
                             last_received: now,
                         };
                     }
-                    events.push(Event::Message(Box::new(message), now));
+                    events.push(HostEvent::Message(Box::new(message), now));
                     true
                 }
                 Err(_) => {
@@ -635,7 +662,7 @@ impl HostLink {
         }
     }
 
-    fn drop_conn(&mut self, id: u64) -> Option<Event> {
+    fn drop_conn(&mut self, id: u64) -> Option<HostEvent> {
         if let Some(conn) = self.conns.remove(&id)
             && !conn.out.is_empty()
         {
@@ -644,7 +671,7 @@ impl HostLink {
         self.commands.push(SocketCommand::CloseAccept { id });
         if self.active == Some(id) {
             self.active = None;
-            return Some(Event::Disconnected);
+            return Some(HostEvent::Disconnected);
         }
         None
     }
@@ -682,7 +709,7 @@ impl HostLink {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sync2gether_core::secure::Initiator;
+    use crate::secure::Initiator;
 
     fn reply_bytes(reply: &Reply) -> Vec<u8> {
         frame::encode_json(reply, MAX_CONTROL).unwrap()
@@ -713,7 +740,7 @@ mod tests {
             now + 1.0,
         );
         match events.as_slice() {
-            [Event::RoomCode(code)] => code.clone(),
+            [HostEvent::RoomCode(code)] => code.clone(),
             other => panic!("esperado RoomCode, veio {other:?}"),
         }
     }
@@ -761,10 +788,13 @@ mod tests {
             reader.push(&reject_out);
             assert_eq!(reader.next(MAX_FRAME).unwrap().unwrap(), vec![WRONG_KEY]);
             if attempt < MAX_WRONG_CODES {
-                assert!(matches!(events.as_slice(), [Event::WrongCode]));
+                assert!(matches!(events.as_slice(), [HostEvent::WrongCode]));
                 assert!(!link.ended());
             } else {
-                assert!(matches!(events.as_slice(), [Event::Fatal(_)]));
+                assert!(matches!(
+                    events.as_slice(),
+                    [HostEvent::Fatal(HostFatal::TooManyAttempts)]
+                ));
                 assert!(link.ended());
             }
             let _ = link.take_commands();
@@ -778,7 +808,7 @@ mod tests {
         assert!(code.starts_with("4821-"));
         assert!(matches!(
             link.control_closed(100.0),
-            Some(Event::RelayOffline)
+            Some(HostEvent::RelayOffline)
         ));
         let cmds = link.take_commands();
         assert!(matches!(

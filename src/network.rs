@@ -14,7 +14,6 @@ use tokio::{
 
 pub mod relay;
 pub mod rooms;
-pub mod secure;
 
 pub const SILENCE_TIMEOUT: Duration = Duration::from_secs(5);
 pub const FAREWELL: Duration = Duration::from_secs(1);

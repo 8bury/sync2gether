@@ -1,11 +1,11 @@
-use std::io;
-use sync2gether_core::{
+use crate::{
     code::Code,
     frame,
     protocol::Message,
     relay_wire::{self, MAX_CONTROL, Reply, Request},
     secure::{self, Cipher, INTRO_PAKE, INTRO_RESUME, Initiator, Key, MAX_FRAME, Pake},
 };
+use std::io;
 
 pub const JOIN_REPLY_MS: f64 = 15_000.0;
 pub const STEP_MS: f64 = 10_000.0;
@@ -14,7 +14,34 @@ pub const FIRST_ENTRY_MS: f64 = 30_000.0;
 pub const GONE_MS: f64 = 45_000.0;
 pub const RETRY_MS: f64 = 1_000.0;
 
-pub const OUTDATED: &str = "O servidor exige outra versão do sync2gether. Atualize a página.";
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GuestFatal {
+    NoRoom,
+    WrongCode,
+    Outdated,
+    RelayBusy,
+    HostUnreachable,
+    ConnectionNotAccepted,
+    RoomClosedByHost,
+}
+
+impl GuestFatal {
+    pub fn pt_br_web(self) -> &'static str {
+        match self {
+            Self::NoRoom => "Não há sala com esse código. Confira o número ou peça um código novo.",
+            Self::WrongCode => "Código incorreto. Confira as palavras ou peça um código novo.",
+            Self::Outdated => "O servidor exige outra versão do sync2gether. Atualize a página.",
+            Self::RelayBusy => "O servidor está ocupado. Tente de novo em alguns minutos.",
+            Self::HostUnreachable => {
+                "Não foi possível falar com o anfitrião. Confira a internet e se a sala continua aberta."
+            }
+            Self::ConnectionNotAccepted => {
+                "A sala não aceita mais esta conexão. Entre de novo com o link."
+            }
+            Self::RoomClosedByHost => "A sala foi encerrada pelo anfitrião.",
+        }
+    }
+}
 
 enum Step {
     Closed,
@@ -35,17 +62,17 @@ enum Failure {
 }
 
 #[derive(Debug)]
-pub enum Event {
+pub enum GuestEvent {
     Connected { peer: String },
     Message(Box<Message>),
     Lost,
     PeerLeft,
     Retry { at: f64 },
-    Fatal(String),
+    Fatal(GuestFatal),
     Closed,
 }
 
-pub struct Link {
+pub struct GuestLink {
     code: Code,
     name: String,
     key: Option<Key>,
@@ -63,11 +90,11 @@ pub struct Link {
     stored_key: bool,
 }
 
-impl Link {
+impl GuestLink {
     pub fn new(code: Code, name: &str) -> Self {
         Self {
             code,
-            name: sync2gether_core::device_name(name),
+            name: crate::device_name(name),
             key: None,
             reader: frame::Reader::default(),
             step: Step::Closed,
@@ -87,19 +114,24 @@ impl Link {
     pub fn code(&self) -> &Code {
         &self.code
     }
+
     pub fn key(&self) -> Option<Key> {
         self.key
     }
+
     pub fn resume_with(&mut self, key: Key) {
         self.key = Some(key);
         self.stored_key = true;
     }
+
     pub fn is_open(&self) -> bool {
         matches!(self.step, Step::Open)
     }
+
     pub fn is_active(&self) -> bool {
         !matches!(self.step, Step::Closed)
     }
+
     pub fn ended(&self) -> bool {
         self.ended
     }
@@ -123,6 +155,11 @@ impl Link {
         Ok(())
     }
 
+    pub fn connect_failed(&mut self, now: f64) -> GuestEvent {
+        self.started.get_or_insert(now);
+        self.fail(Failure::Retry, now)
+    }
+
     pub fn take_output(&mut self) -> Vec<u8> {
         std::mem::take(&mut self.out)
     }
@@ -143,7 +180,7 @@ impl Link {
         self.cipher = None;
     }
 
-    pub fn receive(&mut self, bytes: &[u8], now: f64) -> Vec<Event> {
+    pub fn receive(&mut self, bytes: &[u8], now: f64) -> Vec<GuestEvent> {
         let mut events = Vec::new();
         if matches!(self.step, Step::Closed) {
             return events;
@@ -165,7 +202,8 @@ impl Link {
             };
             match self.advance(&frame, now) {
                 Ok(Some(event)) => {
-                    let stop = !matches!(event, Event::Connected { .. } | Event::Message(_));
+                    let stop =
+                        !matches!(event, GuestEvent::Connected { .. } | GuestEvent::Message(_));
                     events.push(event);
                     if stop {
                         break;
@@ -181,7 +219,7 @@ impl Link {
         events
     }
 
-    fn advance(&mut self, frame: &[u8], now: f64) -> Result<Option<Event>, Failure> {
+    fn advance(&mut self, frame: &[u8], now: f64) -> Result<Option<GuestEvent>, Failure> {
         match std::mem::replace(&mut self.step, Step::Closed) {
             Step::Closed => Ok(None),
             Step::Join => {
@@ -227,7 +265,7 @@ impl Link {
                     self.last_received = now;
                     self.gone_since = None;
                     self.stored_key = false;
-                    Ok(Some(Event::Connected { peer }))
+                    Ok(Some(GuestEvent::Connected { peer }))
                 }
                 Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
                     Err(Failure::WrongKey)
@@ -246,31 +284,31 @@ impl Link {
                 self.last_received = now;
                 if matches!(message, Message::Bye) {
                     self.leave();
-                    return Ok(Some(Event::PeerLeft));
+                    return Ok(Some(GuestEvent::PeerLeft));
                 }
-                Ok(Some(Event::Message(Box::new(message))))
+                Ok(Some(GuestEvent::Message(Box::new(message))))
             }
         }
     }
 
-    fn start_noise(&mut self, key: Key) -> Result<Option<Event>, Failure> {
+    fn start_noise(&mut self, key: Key) -> Result<Option<GuestEvent>, Failure> {
         let (initiator, first) = Initiator::start(&key, &self.name).map_err(|_| Failure::Retry)?;
         self.out.extend(encode(&first)?);
         self.step = Step::Noise(Box::new(initiator), key);
         Ok(None)
     }
 
-    fn lost(&mut self) -> Event {
+    fn lost(&mut self) -> GuestEvent {
         self.step = Step::Closed;
         self.cipher = None;
         if self.ended {
-            Event::Closed
+            GuestEvent::Closed
         } else {
-            Event::Lost
+            GuestEvent::Lost
         }
     }
 
-    pub fn closed(&mut self, now: f64) -> Option<Event> {
+    pub fn closed(&mut self, now: f64) -> Option<GuestEvent> {
         match self.step {
             Step::Closed => None,
             Step::Open => Some(self.lost()),
@@ -278,7 +316,7 @@ impl Link {
         }
     }
 
-    pub fn tick(&mut self, now: f64) -> Option<Event> {
+    pub fn tick(&mut self, now: f64) -> Option<GuestEvent> {
         let limit = match self.step {
             Step::Closed => return None,
             Step::Join => JOIN_REPLY_MS,
@@ -293,53 +331,45 @@ impl Link {
         (now - self.since > limit).then(|| self.fail(Failure::Retry, now))
     }
 
-    fn fail(&mut self, failure: Failure, now: f64) -> Event {
+    fn fail(&mut self, failure: Failure, now: f64) -> GuestEvent {
         self.step = Step::Closed;
         self.cipher = None;
         if self.ended {
-            return Event::Closed;
+            return GuestEvent::Closed;
         }
         if self.stored_key && matches!(failure, Failure::WrongKey) {
             self.stored_key = false;
             self.key = None;
-            return Event::Retry { at: now };
+            return GuestEvent::Retry { at: now };
         }
-        let message = if self.key.is_none() {
+        let fatal = if self.key.is_none() {
             let started = self.started.unwrap_or(now);
             match failure {
-                Failure::Unknown => {
-                    Some("Não há sala com esse código. Confira o número ou peça um código novo.")
+                Failure::Unknown => Some(GuestFatal::NoRoom),
+                Failure::WrongKey => Some(GuestFatal::WrongCode),
+                Failure::Outdated => Some(GuestFatal::Outdated),
+                Failure::Limited => Some(GuestFatal::RelayBusy),
+                Failure::Away | Failure::Retry if now - started > FIRST_ENTRY_MS => {
+                    Some(GuestFatal::HostUnreachable)
                 }
-                Failure::WrongKey => {
-                    Some("Código incorreto. Confira as palavras ou peça um código novo.")
-                }
-                Failure::Outdated => Some(OUTDATED),
-                Failure::Limited => {
-                    Some("O servidor está ocupado. Tente de novo em alguns minutos.")
-                }
-                Failure::Away | Failure::Retry if now - started > FIRST_ENTRY_MS => Some(
-                    "Não foi possível falar com o anfitrião. Confira a internet e se a sala continua aberta.",
-                ),
                 Failure::Away | Failure::Retry => None,
             }
         } else {
             match failure {
-                Failure::WrongKey => {
-                    Some("A sala não aceita mais esta conexão. Entre de novo com o link.")
-                }
-                Failure::Outdated => Some(OUTDATED),
+                Failure::WrongKey => Some(GuestFatal::ConnectionNotAccepted),
+                Failure::Outdated => Some(GuestFatal::Outdated),
                 Failure::Unknown if now - *self.gone_since.get_or_insert(now) > GONE_MS => {
-                    Some("A sala foi encerrada pelo anfitrião.")
+                    Some(GuestFatal::RoomClosedByHost)
                 }
                 _ => None,
             }
         };
-        match message {
-            Some(message) => {
+        match fatal {
+            Some(fatal) => {
                 self.ended = true;
-                Event::Fatal(message.into())
+                GuestEvent::Fatal(fatal)
             }
-            None => Event::Retry { at: now + RETRY_MS },
+            None => GuestEvent::Retry { at: now + RETRY_MS },
         }
     }
 }
@@ -351,13 +381,13 @@ fn encode(bytes: &[u8]) -> Result<Vec<u8>, Failure> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sync2gether_core::secure::{WRONG_KEY, respond};
+    use crate::secure::{WRONG_KEY, respond};
 
     fn reply(reply: &Reply) -> Vec<u8> {
         frame::encode_json(reply, MAX_CONTROL).unwrap()
     }
 
-    fn joined(link: &mut Link, now: f64) {
+    fn joined(link: &mut GuestLink, now: f64) {
         link.open(now).unwrap();
         let _ = link.take_output();
         assert!(link.receive(&reply(&Reply::Paired), now).is_empty());
@@ -366,7 +396,7 @@ mod tests {
     #[test]
     fn opening_again_drops_bytes_from_a_dead_socket() {
         let code = Code::parse("4821-gato-lua").unwrap();
-        let mut link = Link::new(code, "Firefox");
+        let mut link = GuestLink::new(code, "Firefox");
         link.out.extend([1, 2, 3, 4, 5]);
         link.gone_since = Some(42.0);
         link.open(100.0).unwrap();
@@ -389,13 +419,13 @@ mod tests {
     #[test]
     fn a_stale_stored_key_falls_back_to_the_code() {
         let code = Code::parse("4821-gato-lua").unwrap();
-        let mut link = Link::new(code, "Firefox");
+        let mut link = GuestLink::new(code, "Firefox");
         link.resume_with([9; 32]);
         joined(&mut link, 0.0);
         let sent = link.take_output();
         assert_eq!(&sent[4..5], &[INTRO_RESUME]);
         let events = link.receive(&frame::encode(&[WRONG_KEY], MAX_FRAME).unwrap(), 10.0);
-        assert!(matches!(events.as_slice(), [Event::Retry { at }] if *at == 10.0));
+        assert!(matches!(events.as_slice(), [GuestEvent::Retry { at }] if *at == 10.0));
         assert!(link.key().is_none());
         joined(&mut link, 20.0);
         let sent = link.take_output();
@@ -403,25 +433,31 @@ mod tests {
     }
 
     #[test]
-    fn first_entry_failures_become_messages_and_handshakes_time_out() {
+    fn first_entry_failures_become_fatal_and_handshakes_time_out() {
         let code = Code::parse("4821-gato-lua").unwrap();
-        let mut link = Link::new(code.clone(), "Firefox");
+        let mut link = GuestLink::new(code.clone(), "Firefox");
         link.open(0.0).unwrap();
         let events = link.receive(&reply(&Reply::Unknown), 1.0);
-        assert!(matches!(events.as_slice(), [Event::Fatal(m)] if m.contains("Não há sala")));
+        assert!(matches!(
+            events.as_slice(),
+            [GuestEvent::Fatal(GuestFatal::NoRoom)]
+        ));
         assert!(link.ended());
 
-        let mut link = Link::new(code.clone(), "Firefox");
+        let mut link = GuestLink::new(code.clone(), "Firefox");
         link.open(0.0).unwrap();
         let events = link.receive(&reply(&Reply::Away), 1.0);
-        assert!(matches!(events.as_slice(), [Event::Retry { .. }]));
+        assert!(matches!(events.as_slice(), [GuestEvent::Retry { .. }]));
         link.open(2.0).unwrap();
         assert!(link.tick(2.0 + JOIN_REPLY_MS + 1.0).is_some());
         link.open(FIRST_ENTRY_MS + 10.0).unwrap();
         let events = link.receive(&reply(&Reply::Away), FIRST_ENTRY_MS + 20.0);
-        assert!(matches!(events.as_slice(), [Event::Fatal(m)] if m.contains("anfitrião")));
+        assert!(matches!(
+            events.as_slice(),
+            [GuestEvent::Fatal(GuestFatal::HostUnreachable)]
+        ));
 
-        let mut link = Link::new(code.clone(), "Firefox");
+        let mut link = GuestLink::new(code, "Firefox");
         joined(&mut link, 0.0);
         let intro = link.take_output();
         let mut reader = frame::Reader::default();
@@ -440,12 +476,15 @@ mod tests {
         let first = reader.next(MAX_FRAME).unwrap().unwrap();
         let responded = respond(&key, "desktop", &first).unwrap();
         let events = link.receive(&frame::encode(&responded.answer, MAX_FRAME).unwrap(), 2.0);
-        assert!(matches!(events.as_slice(), [Event::Connected { peer }] if peer == "desktop"));
+        assert!(matches!(
+            events.as_slice(),
+            [GuestEvent::Connected { peer }] if peer == "desktop"
+        ));
         assert!(link.is_open());
         assert!(link.tick(2.0 + SILENCE_MS - 1.0).is_none());
         assert!(matches!(
             link.tick(2.0 + SILENCE_MS + 1.0),
-            Some(Event::Lost)
+            Some(GuestEvent::Lost)
         ));
     }
 }

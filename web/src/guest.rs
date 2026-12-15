@@ -1,6 +1,6 @@
-use crate::link::{self, Event, Link};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
+use sync2gether_core::link::{self, GuestEvent as Event, GuestLink as Link};
 use sync2gether_core::{
     code::Code,
     protocol::{
@@ -591,7 +591,7 @@ impl Guest {
             Event::Fatal(error) => {
                 self.disconnected();
                 self.reconnecting = false;
-                self.error = Some(error);
+                self.error = Some(error.pt_br_web().into());
                 self.commands.push(Command::Pause { paused: true });
                 self.commands.push(Command::Close);
             }

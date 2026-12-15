@@ -270,12 +270,14 @@ e ignoram `?preview=`.
 
 O código fica em:
 
-- `core/`: mensagens, relógio, código da sala, handshake SPAKE2/Noise sem I/O,
+- `core/`: mensagens, relógio, código da sala, máquinas de estado do link do
+  relay (`link.rs`), handshake SPAKE2/Noise sem I/O,
   hashes dos blocos, formato do canal de dados, conversão/deslocamento de
   legendas (`subtitle.rs`) e tokens de tema (`theme.rs`), compilados para o app,
   o relay e o WebAssembly;
-- `web/src/`: o convidado sem I/O (`guest.rs`, `link.rs`), o anfitrião sem I/O
-  (`host.rs`, `host_link.rs`, usando `sync2gether_core::host::Host`), o
+- `web/src/`: o convidado sem I/O (`guest.rs`, sobre `core::link::GuestLink`),
+  o anfitrião sem I/O (`host.rs`, sobre `core::link::HostLink` e
+  `core::host::Host`), o
   servidor do canal de dados do anfitrião (`host_stream.rs`), a reexportação
   do remuxer MKV para fMP4 de `core::remux` (`remux.rs`), o cliente
   de blocos do streaming (`stream.rs`) e o planejador do download MSE

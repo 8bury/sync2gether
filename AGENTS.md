@@ -29,18 +29,17 @@ funcionalidades reais.
 - `src/player_ui.rs`: controles sobre o vídeo, sem I/O.
 - `src/network.rs` e `src/protocol.rs`: transporte e mensagens versionadas.
 - `src/network/rooms.rs`: descoberta, aprovação de entrada e tokens de reconexão.
-- `src/network/relay.rs`: salas pela internet, código da sala e reconexão pelo relay.
-- `src/network/secure.rs`: SPAKE2 com o código e canal Noise cifrado.
+- `src/network/relay.rs`: transporte TLS/TCP das salas pela internet, usando as máquinas de estado de conexão e handshake SPAKE2/Noise de `core/src/link.rs` e `core/src/secure.rs`.
 - `relay/`: servidor intermediário, sem dependências da interface; publicado
   com `relay/Dockerfile`. `relay/src/ws.rs` recebe navegadores por WebSocket.
-- `core/`: mensagens, relógio, código da sala, sessão e máquina de estados do
-  anfitrião (`session.rs` e `host.rs`), handshake e formato do canal de dados
-  sem I/O e remux MKV para fMP4 (`remux.rs`, feature `remux`), compartilhados
-  pelo app, pelo relay e pelo WebAssembly.
+- `core/`: mensagens, relógio, código da sala, sessão, máquinas de estado do
+  anfitrião e do link do relay (`session.rs`, `host.rs`, `link.rs`), handshake
+  SPAKE2/Noise (`secure.rs`), remux MKV para fMP4 (`remux.rs`, feature `remux`)
+  e formato do canal de dados sem I/O, compartilhados pelo app, pelo relay e
+  pelo WebAssembly.
 - `web/`: página no navegador (convidado e anfitrião com cópia própria ou
   streaming WebRTC). `web/src/` compila para WebAssembly (sem I/O: `guest.rs`,
-  `link.rs`, `host.rs`, `host_link.rs`, `host_stream.rs`, `remux.rs`
-  reexportando `core::remux`, `stream.rs`, `download.rs` e `bindings.rs`) e
+  `host.rs`, `host_stream.rs`, `remux.rs` reexportando `core::remux`, `stream.rs`, `download.rs` e `bindings.rs`) e
   `web/static/` tem a página em JavaScript simples (`app.js`, `host.js`,
   `host-stream.js`, `mse.js`, `segment-store.js`, `remux-worker.js`, `ui.js`,
   `player.js`, `subtitles.js`);

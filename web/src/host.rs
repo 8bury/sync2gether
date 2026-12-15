@@ -1,10 +1,8 @@
-use crate::{
-    guest::{CORRECT_MS, HEARTBEAT_MS, PlayerStatus},
-    host_link::{Event as LinkEvent, HostLink, SocketCommand},
-};
+use crate::guest::{CORRECT_MS, HEARTBEAT_MS, PlayerStatus};
 use serde::Serialize;
 use sync2gether_core::{
     host::{Host, HostNotice, HostOutput, PlayerCommand, PlayerStatus as CorePlayerStatus},
+    link::{HostEvent as LinkEvent, HostLink, SocketCommand},
     protocol::{Control, Media, Message, Side, StreamProgress, Verification, WebStreamAnswer},
 };
 
@@ -633,7 +631,7 @@ impl BrowserHost {
             }
             LinkEvent::Fatal(error) => {
                 self.clear_active_stream();
-                self.error = Some(error);
+                self.error = Some(error.pt_br_web().into());
                 self.host.on_disconnected(self.now);
                 self.flush_host();
                 self.commands.push(Command::Pause { paused: true });

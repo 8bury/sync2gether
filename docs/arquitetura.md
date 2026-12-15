@@ -109,14 +109,14 @@ vídeo, GPU ou sincronização entre PCs.
   os candidatos por TCP, em segundo plano.
 - `network/rooms.rs` implementa descoberta, aprovação limitada a uma vaga e
   tokens internos para reconexão. As tarefas de conexão terminam ao fechar a sala.
-- `network/relay.rs` implementa as salas pela internet: transporte TLS via
-  `tokio-rustls`/`rustls` (`ring` e `webpki-roots`), esquemas `tls://` e
+- `network/relay.rs` implementa o transporte TLS/TCP das salas pela internet:
+  TLS via `tokio-rustls`/`rustls` (`ring` e `webpki-roots`), esquemas `tls://` e
   `tcp://` (TLS por padrão em nomes públicos, TCP puro em IPs literais e
-  `localhost`, sem downgrade silencioso), código da sala, conexão de controle
-  do anfitrião, entradas por conexões de dados e reconexão.
-- `network/secure.rs` deriva a chave do código com SPAKE2 e abre o canal Noise
-  cifrado. As mensagens da sala passam pelos mesmos traços `Inbound`/`Outbound`
-  usados pelo TCP aberto, então sessão e sincronização não mudam.
+  `localhost`, sem downgrade silencioso), sobre as máquinas de estado sem I/O
+  de `core/src/link.rs` e `core/src/secure.rs` (código da sala, controle do
+  anfitrião, conexões de dados, SPAKE2, canal Noise cifrado e reconexão). As
+  mensagens da sala passam pelos mesmos traços `Inbound`/`Outbound` usados pelo
+  TCP aberto, então sessão e sincronização não mudam.
 - `relay/` é um crate separado no workspace, com o servidor e o protocolo de
   controle. Depende de Tokio, Serde e `tokio-rustls`/`rustls` (`ring`), aceita
   TLS nativo opcional (`--tls-cert`/`--tls-key` ou
@@ -129,19 +129,18 @@ vídeo, GPU ou sincronização entre PCs.
   correção (`sync.rs`), estado da sessão (`session.rs`), papel de anfitrião
   sem I/O (`host.rs`, com aprovação, preparação, início agendado, respostas de
   relógio, presença/snapshots, filtro de mensagens para convidado web e
-  correção de reprodução), código da sala, tipos de controle do relay,
+  correção de reprodução), máquinas de estado de conexão ao relay (`link.rs`,
+  usadas pelo app e pelo navegador), código da sala, tipos de controle do relay,
   enquadramento, handshake SPAKE2/Noise em passos (`secure.rs`),
   reempacotamento incremental MKV para fMP4 (`remux.rs` e `remux/parse.rs`, sob
   a feature `remux`), hashes de blocos e o formato do canal de dados WebRTC. O
   app reexporta `host`, `protocol`, `session` e `sync`; o relay usa o core sem
   as features `crypto` e `remux`.
 - `web/` (crate `sync2gether-web`) compila para WebAssembly o convidado e o
-  anfitrião do navegador: `link.rs` (Join, SPAKE2, Noise, retomada e regras de
-  nova tentativa), `guest.rs` (presença, relógio, preparação, início agendado e
-  correção, como o convidado do runtime), `host_link.rs` (conexão de controle
-  `Host`/`Alive`, conexões de dados `Accept`, SPAKE2/Noise responder, limite de
-  código errado e vaga única), `host.rs` (adaptador sem I/O sobre
-  `sync2gether_core::host::Host`), `host_stream.rs` (servidor do protocolo do
+  anfitrião do navegador: `guest.rs` (presença, relógio, preparação, início
+  agendado e correção, como o convidado do runtime, sobre
+  `core::link::GuestLink`), `host.rs` (adaptador sem I/O sobre
+  `core::link::HostLink` e `core::host::Host`), `host_stream.rs` (servidor do protocolo do
   canal de dados WebRTC sem I/O para tabela de hashes, blocos e segmentos MSE),
   `remux.rs` (reexporta `core::remux`, que reempacota MKV com H.264/HEVC e
   AAC/Opus/MP3 para fMP4 usando `matroska-demuxer` e `shiguredo_mp4`),

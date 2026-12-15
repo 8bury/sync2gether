@@ -4,6 +4,8 @@ pub mod code;
 pub mod datachannel;
 pub mod frame;
 pub mod host;
+#[cfg(feature = "crypto")]
+pub mod link;
 pub mod protocol;
 pub mod relay_wire;
 #[cfg(feature = "remux")]

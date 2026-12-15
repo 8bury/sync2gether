@@ -24,10 +24,9 @@ const SEGMENT_KEY = /^t(\d+)-s(\d+)$/;
 const CHUNK_KEY = /^c(\d+)$/;
 const META_KEY = /^m-.+/;
 
-function isMobileDevice() {
+export function isMobileDevice() {
   if (typeof navigator === "undefined") return false;
-  const agent = String(navigator.userAgent || "");
-  if (/Mobi|Android|iPhone|iPad|iPod/.test(agent)) return true;
+  if (/Mobi|Android|iPhone|iPad|iPod/.test(String(navigator.userAgent || ""))) return true;
   const memory = navigator.deviceMemory;
   return typeof memory === "number" && memory > 0 && memory <= 4;
 }
@@ -36,48 +35,29 @@ export function memoryBudget() {
   return (isMobileDevice() ? 48 : 128) * 1024 * 1024;
 }
 
-function opfsSupported() {
-  if (typeof navigator === "undefined" || !navigator.storage) return false;
-  if (typeof navigator.storage.getDirectory !== "function") return false;
-  if (!navigator.locks) return false;
-  if (typeof FileSystemFileHandle === "undefined") return false;
-  return "createWritable" in FileSystemFileHandle.prototype;
-}
+const opfsSupported = () => (
+  typeof navigator !== "undefined"
+  && Boolean(navigator.storage?.getDirectory && navigator.locks)
+  && typeof FileSystemFileHandle !== "undefined"
+  && "createWritable" in FileSystemFileHandle.prototype
+);
 
-function idbSupported() {
-  return typeof indexedDB !== "undefined" && indexedDB !== null;
-}
+const idbSupported = () => typeof indexedDB !== "undefined" && indexedDB !== null;
 
-function cleanName(value) {
-  return String(value === undefined || value === null ? "" : value)
-    .replace(/[^A-Za-z0-9._-]/g, "_")
-    .slice(0, 96);
-}
-
-function namespaceName(value) {
+const cleanName = (value) => String(value ?? "").replace(/[^A-Za-z0-9._-]/g, "_").slice(0, 96);
+const namespaceName = (value) => {
   const clean = cleanName(value) || "default";
   return clean.startsWith(NAMESPACE_PREFIX) ? clean : `${NAMESPACE_PREFIX}${clean}`;
-}
-
-function segmentKey(track, segment) {
-  return `t${track & 0xff}-s${segment >>> 0}`;
-}
-
-function chunkKey(index) {
-  return `c${index >>> 0}`;
-}
-
-function metaKey(name) {
-  return `m-${cleanName(name) || "meta"}`;
-}
-
-function isDataKey(name) {
-  return SEGMENT_KEY.test(name) || CHUNK_KEY.test(name) || META_KEY.test(name);
-}
+};
+const segmentKey = (track, segment) => `t${track & 0xff}-s${segment >>> 0}`;
+const chunkKey = (index) => `c${index >>> 0}`;
+const metaKey = (name) => `m-${cleanName(name) || "meta"}`;
+const isDataKey = (name) => SEGMENT_KEY.test(name) || CHUNK_KEY.test(name) || META_KEY.test(name);
 
 function storageEstimate() {
-  if (typeof navigator === "undefined" || !navigator.storage) return Promise.resolve(null);
-  if (typeof navigator.storage.estimate !== "function") return Promise.resolve(null);
+  if (typeof navigator === "undefined" || typeof navigator.storage?.estimate !== "function") {
+    return Promise.resolve(null);
+  }
   return Promise.resolve(navigator.storage.estimate()).catch(() => null);
 }
 
@@ -102,8 +82,7 @@ function openDatabase() {
     request.onupgradeneeded = () => {
       const db = request.result;
       if (!db.objectStoreNames.contains(BLOB_STORE)) {
-        const store = db.createObjectStore(BLOB_STORE);
-        store.createIndex("ns", "ns", { unique: false });
+        db.createObjectStore(BLOB_STORE).createIndex("ns", "ns", { unique: false });
       }
       if (!db.objectStoreNames.contains(NAMESPACE_STORE)) {
         db.createObjectStore(NAMESPACE_STORE, { keyPath: "ns" });
@@ -121,19 +100,10 @@ function withFreeLock(name, job) {
     const fail = () => resolve(false);
     try {
       navigator.locks.request(`${LOCK_PREFIX}${name}`, { ifAvailable: true }, async (lock) => {
-        if (!lock) {
-          resolve(false);
-          return;
-        }
-        try {
-          resolve(await job());
-        } catch {
-          resolve(false);
-        }
+        if (!lock) return resolve(false);
+        try { resolve(await job()); } catch { resolve(false); }
       }).catch(fail);
-    } catch {
-      fail();
-    }
+    } catch { fail(); }
   });
 }
 
@@ -144,33 +114,26 @@ async function rootDirectory(create) {
 
 async function opfsNamespaces() {
   if (!opfsSupported()) return null;
-  let base = null;
   try {
-    base = await rootDirectory(false);
-  } catch {
-    return null;
-  }
-  const list = [];
-  try {
+    const base = await rootDirectory(false);
+    const list = [];
     for await (const [name, handle] of base.entries()) {
-      if (handle.kind !== "directory") continue;
-      list.push({ name, handle });
+      if (handle.kind === "directory") list.push({ name, handle });
     }
+    return { base, list };
   } catch {
     return null;
   }
-  return { base, list };
 }
 
 async function namespaceUsage(dir) {
   let lastUsed = 0;
   let bytes = 0;
   try {
-    const handle = await dir.getFileHandle(META_FILE);
-    const file = await handle.getFile();
+    const file = await (await dir.getFileHandle(META_FILE)).getFile();
     const meta = JSON.parse(await file.text());
-    lastUsed = Number(meta && meta.lastUsed) || 0;
-    bytes = Number(meta && meta.totalBytes) || 0;
+    lastUsed = Number(meta?.lastUsed) || 0;
+    bytes = Number(meta?.totalBytes) || 0;
   } catch {}
   if (lastUsed && bytes) return { lastUsed, bytes };
   let newest = 0;
@@ -188,12 +151,10 @@ async function namespaceUsage(dir) {
   return { lastUsed: lastUsed || newest, bytes: bytes || total };
 }
 
-async function dropOpfsNamespace(base, name) {
-  return withFreeLock(name, async () => {
-    await base.removeEntry(name, { recursive: true });
-    return true;
-  });
-}
+const dropOpfsNamespace = (base, name) => withFreeLock(name, async () => {
+  await base.removeEntry(name, { recursive: true });
+  return true;
+});
 
 async function idbNamespaces(db) {
   try {
@@ -224,77 +185,18 @@ async function dropIdbNamespace(db, ns) {
   }
 }
 
-async function namespaceCap() {
-  const cap = isMobileDevice() ? MOBILE_TOTAL_CAP : DESKTOP_TOTAL_CAP;
-  const estimate = await storageEstimate();
-  const quota = estimate ? Number(estimate.quota) || 0 : 0;
-  if (quota <= 0) return cap;
-  return Math.min(cap, Math.max(MIN_BUDGET, Math.floor(quota * 0.5)));
-}
-
-async function evictOtherNamespaces(namespace, needed) {
-  let released = 0;
-  const opfs = await opfsNamespaces();
-  if (opfs) {
-    const candidates = [];
-    for (const item of opfs.list) {
-      if (!item.name.startsWith(NAMESPACE_PREFIX) || item.name === namespace) continue;
-      const usage = await namespaceUsage(item.handle);
-      candidates.push({ name: item.name, ...usage });
-    }
-    candidates.sort((left, right) => left.lastUsed - right.lastUsed);
-    for (const item of candidates) {
-      if (released >= needed) break;
-      if (await dropOpfsNamespace(opfs.base, item.name)) released += item.bytes;
-    }
-  }
-  if (released >= needed || !idbSupported()) return released;
-  let db = null;
-  try {
-    db = await openDatabase();
-  } catch {
-    return released;
-  }
-  try {
-    const candidates = [];
-    for (const record of await idbNamespaces(db)) {
-      const name = record && record.ns;
-      if (!name || !String(name).startsWith(NAMESPACE_PREFIX) || name === namespace) continue;
-      const lastUsed = Number(record.lastUsed) || 0;
-      candidates.push({ name, lastUsed, bytes: Number(record.totalBytes) || 0 });
-    }
-    candidates.sort((left, right) => left.lastUsed - right.lastUsed);
-    for (const item of candidates) {
-      if (released >= needed) break;
-      if (await dropIdbNamespace(db, item.name)) released += item.bytes;
-    }
-  } finally {
-    try { db.close(); } catch {}
-  }
-  return released;
-}
-
-async function sweepLegacyOpfs() {
-  const opfs = await opfsNamespaces();
-  if (!opfs) return;
-  for (const item of opfs.list) {
-    if (!item.name.startsWith(LEGACY_PREFIX)) continue;
-    await dropOpfsNamespace(opfs.base, item.name);
-  }
-}
-
-async function sweepPersistentNamespaces() {
-  const now = Date.now();
-  const cap = await namespaceCap();
+async function collectPersistentNamespaces(exclude) {
   const candidates = [];
-  let total = 0;
   const opfs = await opfsNamespaces();
   if (opfs) {
     for (const item of opfs.list) {
-      if (!item.name.startsWith(NAMESPACE_PREFIX)) continue;
+      if (!item.name.startsWith(NAMESPACE_PREFIX) || item.name === exclude) continue;
       const usage = await namespaceUsage(item.handle);
-      total += usage.bytes;
-      candidates.push({ backend: "opfs", base: opfs.base, name: item.name, ...usage });
+      candidates.push({
+        name: item.name,
+        ...usage,
+        drop: () => dropOpfsNamespace(opfs.base, item.name),
+      });
     }
   }
   let db = null;
@@ -303,38 +205,69 @@ async function sweepPersistentNamespaces() {
   }
   if (db) {
     for (const record of await idbNamespaces(db)) {
-      const name = record && record.ns;
-      if (!name || !String(name).startsWith(NAMESPACE_PREFIX)) continue;
-      const lastUsed = Number(record.lastUsed) || 0;
-      if (!lastUsed) continue;
-      const bytes = Number(record.totalBytes) || 0;
-      total += bytes;
-      candidates.push({ backend: "idb", db, name, lastUsed, bytes });
+      const name = record?.ns;
+      if (!name || !String(name).startsWith(NAMESPACE_PREFIX) || name === exclude) continue;
+      candidates.push({
+        name,
+        lastUsed: Number(record.lastUsed) || 0,
+        bytes: Number(record.totalBytes) || 0,
+        untracked: !Number(record.lastUsed),
+        drop: () => dropIdbNamespace(db, name),
+      });
     }
   }
-  candidates.sort((left, right) => left.lastUsed - right.lastUsed);
+  candidates.sort((a, b) => a.lastUsed - b.lastUsed);
+  return { candidates, close: () => { try { db?.close(); } catch {} } };
+}
+
+async function namespaceCap() {
+  const cap = isMobileDevice() ? MOBILE_TOTAL_CAP : DESKTOP_TOTAL_CAP;
+  const estimate = await storageEstimate();
+  const quota = estimate ? Number(estimate.quota) || 0 : 0;
+  return quota > 0 ? Math.min(cap, Math.max(MIN_BUDGET, Math.floor(quota * 0.5))) : cap;
+}
+
+async function evictOtherNamespaces(namespace, needed) {
+  let released = 0;
+  const { candidates, close } = await collectPersistentNamespaces(namespace);
   try {
     for (const item of candidates) {
-      const age = now - (item.lastUsed || 0);
-      const stale = item.lastUsed > 0 && age > STALE_MS;
-      const overCap = total > cap && age > RECENT_MS;
-      if (!stale && !overCap) continue;
-      const dropped = item.backend === "opfs"
-        ? await dropOpfsNamespace(item.base, item.name)
-        : await dropIdbNamespace(item.db, item.name);
-      if (dropped) total = Math.max(0, total - (item.bytes || 0));
+      if (released >= needed) break;
+      if (await item.drop()) released += item.bytes;
     }
   } finally {
-    try { db?.close(); } catch {}
+    close();
   }
+  return released;
 }
 
 export async function sweepStaleCaches() {
   try {
-    await sweepLegacyOpfs();
+    const opfs = await opfsNamespaces();
+    if (opfs) {
+      for (const item of opfs.list) {
+        if (item.name.startsWith(LEGACY_PREFIX)) await dropOpfsNamespace(opfs.base, item.name);
+      }
+    }
   } catch {}
   try {
-    await sweepPersistentNamespaces();
+    const now = Date.now();
+    const cap = await namespaceCap();
+    const { candidates: all, close } = await collectPersistentNamespaces(null);
+    const candidates = all.filter((item) => !item.untracked);
+    let total = candidates.reduce((sum, item) => sum + (item.bytes || 0), 0);
+    try {
+      for (const item of candidates) {
+        const age = now - (item.lastUsed || 0);
+        const stale = item.lastUsed > 0 && age > STALE_MS;
+        const overCap = total > cap && age > RECENT_MS;
+        if ((stale || overCap) && await item.drop()) {
+          total = Math.max(0, total - (item.bytes || 0));
+        }
+      }
+    } finally {
+      close();
+    }
   } catch {}
 }
 
@@ -363,9 +296,7 @@ export class SegmentStore {
   }
 
   static memoryOnly(limit) {
-    const store = new SegmentStore(limit);
-    store.kind = "memory";
-    return store;
+    return new SegmentStore(limit);
   }
 
   static async open(namespace) {
@@ -376,19 +307,11 @@ export class SegmentStore {
   }
 
   async openStorage() {
-    try {
-      const persist = navigator.storage?.persist?.();
-      if (persist && typeof persist.catch === "function") persist.catch(() => {});
-    } catch {}
-    if (opfsSupported()) {
+    try { navigator.storage?.persist?.().catch?.(() => {}); } catch {}
+    for (const [supported, opener] of [[opfsSupported(), () => this.openOpfs()], [idbSupported(), () => this.openIdb()]]) {
+      if (!supported) continue;
       try {
-        if (await this.openOpfs()) return;
-      } catch {}
-      this.resetBackend();
-    }
-    if (idbSupported()) {
-      try {
-        if (await this.openIdb()) return;
+        if (await opener()) return;
       } catch {}
       this.resetBackend();
     }
@@ -440,26 +363,20 @@ export class SegmentStore {
     if (typeof navigator === "undefined" || !navigator.locks) return Promise.resolve(false);
     return new Promise((resolve) => {
       let settled = false;
-      let timer = null;
       const finish = (value) => {
         if (settled) return;
         settled = true;
-        if (timer !== null) clearTimeout(timer);
+        clearTimeout(timer);
         resolve(value);
       };
-      timer = setTimeout(() => finish(false), LOCK_MS);
+      const timer = setTimeout(() => finish(false), LOCK_MS);
       try {
         navigator.locks.request(`${LOCK_PREFIX}${name}`, { ifAvailable: true, mode: "shared" }, (lock) => {
-          if (!lock) {
-            finish(false);
-            return undefined;
-          }
+          if (!lock) return finish(false);
           finish(true);
           return new Promise((release) => { this.releaseLock = release; });
         }).catch(() => finish(false));
-      } catch {
-        finish(false);
-      }
+      } catch { finish(false); }
     });
   }
 
@@ -467,8 +384,7 @@ export class SegmentStore {
     const found = [];
     try {
       for await (const [name, handle] of dir.entries()) {
-        if (handle.kind !== "file") continue;
-        if (!isDataKey(name)) continue;
+        if (handle.kind !== "file" || !isDataKey(name)) continue;
         let size = 0;
         try { size = (await handle.getFile()).size || 0; } catch {}
         if (size > 0) found.push([name, size]);
@@ -483,10 +399,8 @@ export class SegmentStore {
       const tx = db.transaction([NAMESPACE_STORE], "readonly");
       record = await idbRequest(tx.objectStore(NAMESPACE_STORE).get(this.namespace));
     } catch {}
-    if (record && Number(record.lastUsed)) {
-      this.lastUsed = Number(record.lastUsed);
-    }
-    if (record && record.entries && typeof record.entries === "object") {
+    if (Number(record?.lastUsed)) this.lastUsed = Number(record.lastUsed);
+    if (record?.entries && typeof record.entries === "object") {
       for (const [key, size] of Object.entries(record.entries)) {
         const bytes = Number(size) || 0;
         if (bytes > 0 && isDataKey(key)) this.setEntry(key, "idb", bytes);
@@ -505,14 +419,11 @@ export class SegmentStore {
         request.onerror = () => resolve();
         request.onsuccess = () => {
           const cursor = request.result;
-          if (!cursor) {
-            resolve();
-            return;
-          }
+          if (!cursor) return resolve();
           const primary = String(cursor.primaryKey || "");
           if (primary.startsWith(prefix)) {
             const key = primary.slice(prefix.length);
-            const size = cursor.value && Number(cursor.value.size) > 0 ? Number(cursor.value.size) : 1;
+            const size = Number(cursor.value?.size) > 0 ? Number(cursor.value.size) : 1;
             if (isDataKey(key)) found.push([key, size]);
           }
           cursor.continue();
@@ -533,48 +444,39 @@ export class SegmentStore {
   async computeDiskLimit(existing) {
     const cap = isMobileDevice() ? MOBILE_DISK_CAP : DESKTOP_DISK_CAP;
     const estimate = await storageEstimate();
-    let free = 0;
-    if (estimate) {
-      const quota = Number(estimate.quota) || 0;
-      const usage = Number(estimate.usage) || 0;
-      if (quota > 0) free = Math.max(0, quota - usage);
-    }
+    const quota = Number(estimate?.quota) || 0;
+    const usage = Number(estimate?.usage) || 0;
+    const free = quota > 0 ? Math.max(0, quota - usage) : 0;
     const share = Math.floor(free * DISK_SHARE);
     const base = share > 0 ? Math.min(cap, share) : FALLBACK_DISK;
     return Math.max(MIN_BUDGET, base + Math.max(0, Number(existing) || 0));
   }
 
-  backend() {
-    return this.kind;
-  }
-
-  onDisk() {
-    return this.backend() !== "memory";
-  }
-
+  backend() { return this.kind; }
+  onDisk() { return this.kind !== "memory"; }
   budget() {
     const limit = this.onDisk() ? this.diskLimit : this.memoryLimit;
     return Math.max(MIN_BUDGET, Math.max(0, Number(limit) || 0));
   }
-
-  has(track, segment) {
-    return this.entries.has(segmentKey(track, segment));
-  }
+  has(track, segment) { return this.entries.has(segmentKey(track, segment)); }
 
   run(key, job) {
     const previous = this.keyChains.get(key) || Promise.resolve();
-    const next = previous.then(() => job(), () => job());
+    const next = previous.then(job, job);
     const tail = next.then(() => {}, () => {});
     this.keyChains.set(key, tail);
-    tail.then(() => {
-      if (this.keyChains.get(key) === tail) this.keyChains.delete(key);
-    });
+    tail.then(() => { if (this.keyChains.get(key) === tail) this.keyChains.delete(key); });
     return next;
   }
 
-  put(track, segment, bytes) {
-    return this.write(segmentKey(track, segment), bytes);
-  }
+  put(track, segment, bytes) { return this.write(segmentKey(track, segment), bytes); }
+  get(track, segment) { return this.read(segmentKey(track, segment)); }
+  delete(track, segment) { return this.remove(segmentKey(track, segment)); }
+  putChunk(index, bytes) { return this.write(chunkKey(index), bytes); }
+  getChunk(index) { return this.read(chunkKey(index)); }
+  deleteChunk(index) { return this.remove(chunkKey(index)); }
+  putMeta(name, bytes) { return this.write(metaKey(name), bytes); }
+  getMeta(name) { return this.read(metaKey(name)); }
 
   write(key, bytes) {
     const size = bytes && Number(bytes.byteLength);
@@ -586,25 +488,23 @@ export class SegmentStore {
     return job.catch(() => false);
   }
 
-  writeNow(key, bytes, size) {
-    if (this.kind === "opfs" && this.dir) return this.writeOpfs(key, bytes, size);
-    if (this.kind === "idb" && this.db) return this.writeIdb(key, bytes, size);
-    return Promise.resolve(this.writeMemory(key, bytes, size));
+  async writeNow(key, bytes, size) {
+    if (this.kind === "opfs" && this.dir) {
+      return this.writeDisk(key, bytes, size, () => this.dir && this.storeOpfs(this.dir, key, bytes, size));
+    }
+    if (this.kind === "idb" && this.db) {
+      return this.writeDisk(key, bytes, size, () => this.db && this.storeIdb(this.db, key, bytes, size));
+    }
+    return this.writeMemory(key, bytes, size);
   }
 
-  async writeOpfs(key, bytes, size) {
-    const dir = this.dir;
-    if (!dir) return this.writeMemory(key, bytes, size);
+  async writeDisk(key, bytes, size, tryStore) {
     if (this.diskBytes + size <= this.diskLimit) {
-      try {
-        if (await this.storeOpfs(dir, key, bytes, size)) return true;
-      } catch {}
+      try { if (await tryStore()) return true; } catch {}
     }
     if (this.closed) return false;
-    if (await this.recoverQuota(size) && this.dir) {
-      try {
-        if (await this.storeOpfs(this.dir, key, bytes, size)) return true;
-      } catch {}
+    if (await this.recoverQuota(size)) {
+      try { if (await tryStore()) return true; } catch {}
     }
     return this.writeMemory(key, bytes, size);
   }
@@ -631,23 +531,6 @@ export class SegmentStore {
     return true;
   }
 
-  async writeIdb(key, bytes, size) {
-    const db = this.db;
-    if (!db) return this.writeMemory(key, bytes, size);
-    if (this.diskBytes + size <= this.diskLimit) {
-      try {
-        if (await this.storeIdb(db, key, bytes, size)) return true;
-      } catch {}
-    }
-    if (this.closed) return false;
-    if (await this.recoverQuota(size) && this.db) {
-      try {
-        if (await this.storeIdb(this.db, key, bytes, size)) return true;
-      } catch {}
-    }
-    return this.writeMemory(key, bytes, size);
-  }
-
   async storeIdb(db, key, bytes, size) {
     if (this.purging) return false;
     const previous = this.entries.get(key);
@@ -660,15 +543,8 @@ export class SegmentStore {
       && bytes.byteLength === bytes.buffer.byteLength
       ? bytes
       : new Uint8Array(bytes);
-    const record = {
-      ns: this.namespace,
-      key,
-      bytes: payload,
-      size,
-      ts: Date.now(),
-    };
     const tx = db.transaction([BLOB_STORE, NAMESPACE_STORE], "readwrite");
-    tx.objectStore(BLOB_STORE).put(record, `${this.namespace}/${key}`);
+    tx.objectStore(BLOB_STORE).put({ ns: this.namespace, key, bytes: payload, size, ts: Date.now() }, `${this.namespace}/${key}`);
     tx.objectStore(NAMESPACE_STORE).put({ ns: this.namespace, lastUsed: Date.now(), totalBytes, entries });
     await idbTransaction(tx);
     if (this.closed) return true;
@@ -679,9 +555,14 @@ export class SegmentStore {
 
   writeMemory(key, bytes, size) {
     if (this.closed) return false;
-    this.evictMemory(size);
-    const previous = this.entries.get(key);
-    if (previous) this.dropEntry(key);
+    for (const [k, v] of [...this.memory]) {
+      if (this.memoryBytes + size <= this.memoryLimit || this.memoryBytes <= 0) break;
+      this.memory.delete(k);
+      const entry = this.entries.get(k);
+      this.memoryBytes = Math.max(0, this.memoryBytes - (entry ? entry.size : v.byteLength || 0));
+      if (entry?.backend === "memory") this.entries.delete(k);
+    }
+    if (this.entries.has(key)) this.dropEntry(key);
     this.entries.set(key, { backend: "memory", size });
     this.memory.set(key, bytes);
     this.memoryBytes += size;
@@ -689,41 +570,21 @@ export class SegmentStore {
     return true;
   }
 
-  evictMemory(needed) {
-    for (const [key, value] of [...this.memory]) {
-      if (this.memoryBytes + needed <= this.memoryLimit) break;
-      if (this.memoryBytes <= 0) break;
-      this.memory.delete(key);
-      const entry = this.entries.get(key);
-      this.memoryBytes = Math.max(0, this.memoryBytes - (entry ? entry.size : value.byteLength || 0));
-      if (entry && entry.backend === "memory") this.entries.delete(key);
-    }
-  }
-
   async recoverQuota(needed) {
-    if (this.recovering) return false;
     const now = Date.now();
-    if (now < this.quotaCooldownUntil) return false;
+    if (this.recovering || now < this.quotaCooldownUntil) return false;
     this.recovering = true;
     try {
       let released = 0;
-      try {
-        released = await evictOtherNamespaces(this.namespace, Math.max(1, needed));
-      } catch {}
-      if (released > 0) {
-        this.diskLimit = Math.max(MIN_BUDGET, this.diskBytes + released);
-      } else {
-        this.diskLimit = Math.max(MIN_BUDGET, Math.floor(this.diskBytes * 0.85));
-      }
+      try { released = await evictOtherNamespaces(this.namespace, Math.max(1, needed)); } catch {}
+      this.diskLimit = released > 0
+        ? Math.max(MIN_BUDGET, this.diskBytes + released)
+        : Math.max(MIN_BUDGET, Math.floor(this.diskBytes * 0.85));
       this.quotaCooldownUntil = now + QUOTA_COOLDOWN_MS;
       return released > 0;
     } finally {
       this.recovering = false;
     }
-  }
-
-  get(track, segment) {
-    return this.read(segmentKey(track, segment));
   }
 
   read(key) {
@@ -737,20 +598,15 @@ export class SegmentStore {
     if (!entry) return null;
     if (entry.backend === "memory") {
       const value = this.memory.get(key);
-      if (!value) {
-        this.dropEntry(key);
-        return null;
-      }
+      if (!value) { this.dropEntry(key); return null; }
       this.memory.delete(key);
       this.memory.set(key, value);
       return value;
     }
     if (entry.backend === "opfs") {
-      const dir = this.dir;
-      if (!dir) return null;
+      if (!this.dir) return null;
       try {
-        const handle = await dir.getFileHandle(key);
-        const file = await handle.getFile();
+        const file = await (await this.dir.getFileHandle(key)).getFile();
         return new Uint8Array(await file.arrayBuffer());
       } catch {
         this.dropEntry(key);
@@ -758,27 +614,14 @@ export class SegmentStore {
       }
     }
     try {
-      const record = await this.readIdb(key);
-      if (!record || !record.bytes) {
-        this.dropEntry(key);
-        return null;
-      }
-      const bytes = record.bytes;
-      return bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+      if (!this.db) return null;
+      const tx = this.db.transaction([BLOB_STORE], "readonly");
+      const record = await idbRequest(tx.objectStore(BLOB_STORE).get(`${this.namespace}/${key}`));
+      if (!record?.bytes) { this.dropEntry(key); return null; }
+      return record.bytes instanceof Uint8Array ? record.bytes : new Uint8Array(record.bytes);
     } catch {
       return null;
     }
-  }
-
-  async readIdb(key) {
-    const db = this.db;
-    if (!db) return null;
-    const tx = db.transaction([BLOB_STORE], "readonly");
-    return (await idbRequest(tx.objectStore(BLOB_STORE).get(`${this.namespace}/${key}`))) || null;
-  }
-
-  delete(track, segment) {
-    return this.remove(segmentKey(track, segment));
   }
 
   remove(key) {
@@ -794,9 +637,7 @@ export class SegmentStore {
     if (this.closed) return;
     if (this.kind === "opfs" && this.dir) {
       try { await this.dir.removeEntry(key); } catch {}
-      return;
-    }
-    if (this.kind === "idb" && this.db) {
+    } else if (this.kind === "idb" && this.db) {
       try {
         const tx = this.db.transaction([BLOB_STORE, NAMESPACE_STORE], "readwrite");
         tx.objectStore(BLOB_STORE).delete(`${this.namespace}/${key}`);
@@ -823,51 +664,25 @@ export class SegmentStore {
     const out = [];
     for (const [key, entry] of this.entries) {
       const match = SEGMENT_KEY.exec(key);
-      if (!match) continue;
-      if (Number(match[1]) !== wanted) continue;
-      out.push({ segment: Number(match[2]), size: entry.size });
+      if (match && Number(match[1]) === wanted) out.push({ segment: Number(match[2]), size: entry.size });
     }
-    return out.sort((left, right) => left.segment - right.segment);
-  }
-
-  putChunk(index, bytes) {
-    return this.write(chunkKey(index), bytes);
-  }
-
-  getChunk(index) {
-    return this.read(chunkKey(index));
-  }
-
-  deleteChunk(index) {
-    return this.remove(chunkKey(index));
+    return out.sort((a, b) => a.segment - b.segment);
   }
 
   listChunks() {
     const out = [];
     for (const [key, entry] of this.entries) {
       const match = CHUNK_KEY.exec(key);
-      if (!match) continue;
-      out.push({ index: Number(match[1]), size: entry.size });
+      if (match) out.push({ index: Number(match[1]), size: entry.size });
     }
-    return out.sort((left, right) => left.index - right.index);
-  }
-
-  putMeta(name, bytes) {
-    return this.write(metaKey(name), bytes);
-  }
-
-  getMeta(name) {
-    return this.read(metaKey(name));
+    return out.sort((a, b) => a.index - b.index);
   }
 
   setEntry(key, backend, size) {
     if (this.entries.has(key)) this.dropEntry(key);
     this.entries.set(key, { backend, size });
-    if (backend === "memory") {
-      this.memoryBytes += size;
-    } else {
-      this.diskBytes += size;
-    }
+    if (backend === "memory") this.memoryBytes += size;
+    else this.diskBytes += size;
   }
 
   dropEntry(key) {
@@ -875,9 +690,8 @@ export class SegmentStore {
     if (!entry) return false;
     this.entries.delete(key);
     if (entry.backend === "memory") {
-      const value = this.memory.get(key);
-      this.memory.delete(key);
-      this.memoryBytes = Math.max(0, this.memoryBytes - (value ? entry.size : 0));
+      const had = this.memory.delete(key);
+      this.memoryBytes = Math.max(0, this.memoryBytes - (had ? entry.size : 0));
     } else {
       this.diskBytes = Math.max(0, this.diskBytes - entry.size);
     }
@@ -889,55 +703,37 @@ export class SegmentStore {
     if (this.kind === "memory") return;
     if (!force && this.lastUsed - this.metaSavedAt < META_THROTTLE_MS) return;
     this.metaSavedAt = this.lastUsed;
-    if (this.kind === "opfs") this.saveMetaOpfs();
-    else if (this.kind === "idb") this.saveMetaIdb();
+    this.saveMeta();
   }
 
-  async saveMetaOpfs() {
-    const dir = this.dir;
-    if (!dir) return;
-    try {
-      const handle = await dir.getFileHandle(META_FILE, { create: true });
-      const writable = await handle.createWritable();
-      await writable.write(JSON.stringify({
-        ns: this.namespace,
-        lastUsed: this.lastUsed,
-        totalBytes: this.diskBytes,
-      }));
-      await writable.close();
-    } catch {}
-  }
-
-  async saveMetaIdb() {
-    const db = this.db;
-    if (!db) return;
-    try {
-      const tx = db.transaction([NAMESPACE_STORE], "readwrite");
-      tx.objectStore(NAMESPACE_STORE).put({
-        ns: this.namespace,
-        lastUsed: this.lastUsed,
-        totalBytes: this.diskBytes,
-        entries: this.idbEntriesSnapshot(),
-      });
-      await idbTransaction(tx);
-    } catch {}
+  async saveMeta() {
+    if (this.kind === "opfs" && this.dir) {
+      try {
+        const writable = await (await this.dir.getFileHandle(META_FILE, { create: true })).createWritable();
+        await writable.write(JSON.stringify({ ns: this.namespace, lastUsed: this.lastUsed, totalBytes: this.diskBytes }));
+        await writable.close();
+      } catch {}
+    } else if (this.kind === "idb" && this.db) {
+      try {
+        const tx = this.db.transaction([NAMESPACE_STORE], "readwrite");
+        tx.objectStore(NAMESPACE_STORE).put({
+          ns: this.namespace,
+          lastUsed: this.lastUsed,
+          totalBytes: this.diskBytes,
+          entries: this.idbEntriesSnapshot(),
+        });
+        await idbTransaction(tx);
+      } catch {}
+    }
   }
 
   unlock() {
     const release = this.releaseLock;
     this.releaseLock = null;
-    if (release) {
-      try { release(); } catch {}
-    }
+    if (release) { try { release(); } catch {} }
   }
 
-  async close() {
-    if (this.closed) return;
-    this.closed = true;
-    await Promise.allSettled([...this.writes]);
-    await Promise.allSettled([...this.keyChains.values()]);
-    if (this.kind === "opfs") await this.saveMetaOpfs();
-    else if (this.kind === "idb") await this.saveMetaIdb();
+  clearState() {
     this.memory.clear();
     this.memoryBytes = 0;
     this.entries.clear();
@@ -946,10 +742,15 @@ export class SegmentStore {
     this.writes.clear();
     this.dir = null;
     this.base = null;
-    if (this.db) {
-      try { this.db.close(); } catch {}
-      this.db = null;
-    }
+  }
+
+  async close() {
+    if (this.closed) return;
+    this.closed = true;
+    await Promise.allSettled([...this.writes, ...this.keyChains.values()]);
+    await this.saveMeta();
+    this.clearState();
+    if (this.db) { try { this.db.close(); } catch {} this.db = null; }
     this.unlock();
   }
 
@@ -957,26 +758,16 @@ export class SegmentStore {
     if (this.closed) return;
     this.closed = true;
     this.purging = true;
-    await Promise.allSettled([...this.writes]);
-    await Promise.allSettled([...this.keyChains.values()]);
+    await Promise.allSettled([...this.writes, ...this.keyChains.values()]);
     const { kind, base, db, namespace } = this;
-    this.memory.clear();
-    this.memoryBytes = 0;
-    this.entries.clear();
-    this.diskBytes = 0;
-    this.keyChains.clear();
-    this.writes.clear();
-    this.dir = null;
-    this.base = null;
+    this.clearState();
     this.db = null;
     if (kind === "opfs" && base) {
       try { await base.removeEntry(namespace, { recursive: true }); } catch {}
     } else if (kind === "idb" && db) {
       await dropIdbNamespace(db, namespace);
     }
-    if (db) {
-      try { db.close(); } catch {}
-    }
+    if (db) { try { db.close(); } catch {} }
     this.unlock();
   }
 }

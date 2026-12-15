@@ -1,25 +1,11 @@
 import { WebStreamServer } from "./pkg/sync2gether_web.js";
 import { MseController } from "./mse.js";
+import { ICE_SERVERS, RTC_LABEL, waitIceGathered } from "./ui.js";
 
-const LABEL = "sync2gether-stream";
-const ICE_SERVERS = [{ urls: ["stun:stun.cloudflare.com:3478", "stun:stun.l.google.com:19302"] }];
 const GATHER_MS = 4000;
 const HIGH_WATER = 1024 * 1024;
 const LOW_WATER = 256 * 1024;
 const THROUGHPUT_MS = 500;
-
-function gathered(pc) {
-  if (pc.iceGatheringState === "complete") return Promise.resolve();
-  return new Promise((resolve) => {
-    const timer = setTimeout(resolve, GATHER_MS);
-    pc.addEventListener("icegatheringstatechange", () => {
-      if (pc.iceGatheringState === "complete") {
-        clearTimeout(timer);
-        resolve();
-      }
-    });
-  });
-}
 
 export class RemuxBridge {
   constructor() {
@@ -293,7 +279,7 @@ export class HostStreamController {
     this.pc = pc;
 
     pc.ondatachannel = (event) => {
-      if (this.sessionId !== sessionId || event.channel.label !== LABEL) return;
+      if (this.sessionId !== sessionId || event.channel.label !== RTC_LABEL) return;
       const dc = event.channel;
       dc.binaryType = "arraybuffer";
       dc.bufferedAmountLowThreshold = LOW_WATER;
@@ -338,7 +324,7 @@ export class HostStreamController {
     try {
       await pc.setRemoteDescription({ type: "offer", sdp });
       await pc.setLocalDescription(await pc.createAnswer());
-      await gathered(pc);
+      await waitIceGathered(pc, GATHER_MS);
       if (this.sessionId !== sessionId || !pc.localDescription) return;
       const duration = this.remux?.mse?.duration || this.getDuration() || 0;
       const answer = {

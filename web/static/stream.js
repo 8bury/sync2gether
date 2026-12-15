@@ -1,9 +1,8 @@
 import { WebStreamClient } from "./pkg/sync2gether_web.js";
 import { MseController, isMseSupported } from "./mse.js";
 import { SegmentStore, memoryBudget } from "./segment-store.js";
+import { ICE_SERVERS, RTC_LABEL as LABEL, waitIceGathered } from "./ui.js";
 
-const LABEL = "sync2gether-stream";
-const ICE_SERVERS = [{ urls: ["stun:stun.cloudflare.com:3478", "stun:stun.l.google.com:19302"] }];
 const GATHER_MS = 4000;
 const ANSWER_MS = 20000;
 const CONNECT_MS = 18000;
@@ -180,25 +179,7 @@ async function serviceWorker() {
   }
 }
 
-function gathered(pc, onAbort) {
-  if (pc.iceGatheringState === "complete" || pc.signalingState === "closed") return Promise.resolve();
-  return new Promise((resolve) => {
-    let done = false;
-    const finish = () => {
-      if (done) return;
-      done = true;
-      clearTimeout(timer);
-      try { pc.removeEventListener("icegatheringstatechange", onState); } catch {}
-      resolve();
-    };
-    const onState = () => {
-      if (pc.iceGatheringState === "complete" || pc.signalingState === "closed") finish();
-    };
-    const timer = setTimeout(finish, GATHER_MS);
-    pc.addEventListener("icegatheringstatechange", onState);
-    if (typeof onAbort === "function") onAbort(finish);
-  });
-}
+const gathered = (pc, onAbort) => waitIceGathered(pc, GATHER_MS, onAbort);
 
 class Stream {
   constructor({ guest, player, pump, now, onTracksChange, onSubtitleTracks }) {

@@ -1,5 +1,5 @@
 import { MseDownloadPlan } from "./pkg/sync2gether_web.js";
-import { SegmentStore } from "./segment-store.js";
+import { SegmentStore, isMobileDevice } from "./segment-store.js";
 
 const HEADER = 14;
 const STATUS_OK = 0;
@@ -34,14 +34,6 @@ export function mediaSourceCtor() {
 export function isMseSupported(mime) {
   const Ctor = mediaSourceCtor();
   return Boolean(Ctor && typeof Ctor.isTypeSupported === "function" && Ctor.isTypeSupported(mime));
-}
-
-function isMobileLike() {
-  if (typeof navigator === "undefined") return false;
-  const agent = String(navigator.userAgent || "");
-  if (/Mobi|Android|iPhone|iPad|iPod/.test(agent)) return true;
-  const memory = navigator.deviceMemory;
-  return typeof memory === "number" && memory > 0 && memory <= 4;
 }
 
 function clock() {
@@ -118,7 +110,7 @@ export class MseController {
     this.store = store || SegmentStore.memoryOnly(LOCAL_BUDGET);
     this.ownsStore = !store;
 
-    const mobile = isMobileLike();
+    const mobile = isMobileDevice();
     this.feedAhead = mobile ? MOBILE_FEED_AHEAD : DESKTOP_FEED_AHEAD;
     this.aheadSecs = mobile ? MOBILE_AHEAD_SECS : DESKTOP_AHEAD_SECS;
 

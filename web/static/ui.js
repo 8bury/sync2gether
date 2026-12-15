@@ -169,4 +169,36 @@ export function videoBannerState(view, appNotice, transientNotice) {
   return null;
 }
 
+export const RTC_LABEL = "sync2gether-stream";
+export const ICE_SERVERS = [{ urls: ["stun:stun.cloudflare.com:3478", "stun:stun.l.google.com:19302"] }];
+
+export function hex(bytes) {
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+export function unhex(text) {
+  const pairs = text.match(/[0-9a-f]{2}/gi) || [];
+  return new Uint8Array(pairs.map((p) => parseInt(p, 16)));
+}
+
+export function waitIceGathered(pc, timeoutMs, onAbort) {
+  if (pc.iceGatheringState === "complete" || pc.signalingState === "closed") return Promise.resolve();
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      try { pc.removeEventListener("icegatheringstatechange", onState); } catch {}
+      resolve();
+    };
+    const onState = () => {
+      if (pc.iceGatheringState === "complete" || pc.signalingState === "closed") finish();
+    };
+    const timer = setTimeout(finish, timeoutMs);
+    pc.addEventListener("icegatheringstatechange", onState);
+    if (typeof onAbort === "function") onAbort(finish);
+  });
+}
+
 export { SVG_NS };

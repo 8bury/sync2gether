@@ -1,19 +1,10 @@
 import { WebHost } from "./pkg/sync2gether_web.js";
 import { now } from "./player.js";
-import { setEmblem } from "./ui.js";
+import { hex, setEmblem, unhex } from "./ui.js";
 
 const $ = (id) => document.getElementById(id);
 const HOST_STORE = "sync2gether.host";
 const RISKY_FORMATS = /\.(mkv|avi|wmv|flv|ts|m2ts|vob|rmvb)$/i;
-
-function hex(bytes) {
-  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
-}
-
-function unhex(text) {
-  const pairs = text.match(/[0-9a-f]{2}/gi) || [];
-  return new Uint8Array(pairs.map((p) => parseInt(p, 16)));
-}
 
 export function loadSavedHost() {
   try {

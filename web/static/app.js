@@ -13,6 +13,7 @@ import {
   roomLink,
 } from "./host.js";
 import { HostLocalMse, HostStreamController, RemuxBridge } from "./host-stream.js";
+import { isMseSupported } from "./mse.js";
 import { sweepStaleCaches } from "./segment-store.js";
 import {
   ICON_ALERT,
@@ -25,9 +26,11 @@ import {
   centerLoadingState,
   centerNoticeState,
   formatTime,
+  hex,
   mediaTitle,
   peerPresence,
   setEmblem,
+  unhex,
   videoBannerState,
 } from "./ui.js";
 
@@ -324,13 +327,6 @@ function browserName() {
   return `Navegador (${name}${mobile})`;
 }
 
-function hex(bytes) {
-  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
-}
-function unhex(text) {
-  const pairs = text.match(/[0-9a-f]{2}/gi) || [];
-  return new Uint8Array(pairs.map((p) => parseInt(p, 16)));
-}
 function safeDecode(value) {
   try {
     return decodeURIComponent(value);
@@ -540,11 +536,6 @@ function closeHostMedia() {
   app.hostRemuxNotice = null;
 }
 
-function mseSupported(mime) {
-  const source = window.MediaSource || window.ManagedMediaSource;
-  return Boolean(source && source.isTypeSupported(mime));
-}
-
 function formatMkvError(error) {
   if (error && typeof error === "object") {
     if (error.kind === "unsupported_audio") {
@@ -664,7 +655,7 @@ function chooseFile(file) {
           hostCtrl.pump();
           return;
         }
-        if (!mseSupported(probe.mse.mime)) {
+        if (!isMseSupported(probe.mse.mime)) {
           remux.close();
           app.hostRemuxNotice = {
             kind: "unsupported",

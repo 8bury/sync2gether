@@ -186,6 +186,7 @@ pub(super) fn preparation_strip(
     }
     if view.role == Role::Guest
         && view.peer_web
+        && !view.can_stream
         && view.peer_verified
         && view.file.is_none()
         && !view.loading

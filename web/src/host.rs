@@ -1,7 +1,7 @@
 use crate::guest::{CORRECT_MS, HEARTBEAT_MS, PlayerStatus};
 use serde::Serialize;
 use sync2gether_core::{
-    host::{Host, HostNotice, HostOutput, PlayerCommand, PlayerStatus as CorePlayerStatus},
+    host::{Host, HostNotice, HostOutput, PlayerCommand},
     link::{HostEvent as LinkEvent, HostLink, SocketCommand},
     protocol::{Control, Media, Message, Side, StreamProgress, Verification, WebStreamAnswer},
 };
@@ -76,23 +76,6 @@ pub struct View {
     pub scheduled_start_ms: Option<f64>,
     pub drift_ms: Option<f64>,
     pub generation: u64,
-}
-
-fn to_core_player_status(status: &PlayerStatus) -> CorePlayerStatus {
-    CorePlayerStatus {
-        generation: status.generation,
-        measured_ms: status.measured_ms,
-        position: status.position,
-        duration: status.duration,
-        speed: status.speed,
-        paused: status.paused,
-        seeking: status.seeking,
-        loaded: status.loaded,
-        buffering: status.buffering,
-        blocked: status.blocked,
-        ended: status.ended,
-        cache_time: status.buffered_until,
-    }
 }
 
 pub struct BrowserHost {
@@ -391,7 +374,7 @@ impl BrowserHost {
 
     pub fn invite_stream(&mut self, invited: bool, now: f64) {
         self.now = now;
-        self.stream_invited = invited && self.web_stream && self.host.guest_is_web();
+        self.stream_invited = invited && self.web_stream && self.host.is_connected();
         self.sync_inputs();
         if self.host.is_connected() {
             self.host.publish(now);
@@ -440,7 +423,7 @@ impl BrowserHost {
             self.player = status.clone();
         }
         self.sync_inputs();
-        self.host.player_status(to_core_player_status(&status), now);
+        self.host.player_status(status, now);
         self.flush_host();
         self.drain_link_commands();
     }
@@ -551,7 +534,7 @@ impl BrowserHost {
             position: host_now
                 .filter(|_| connected)
                 .map_or(self.player.position, |now| state.position_at(now)),
-            buffered_until: self.player.buffered_until,
+            buffered_until: self.player.cache_time,
             loaded: self.player.loaded,
             watching: self.host.watching(),
             ready,
@@ -717,9 +700,7 @@ impl BrowserHost {
                         let _ = self.link.send(&reply);
                     }
                 }
-                HostOutput::WebGuestJoined
-                | HostOutput::StreamRequest
-                | HostOutput::StreamAnswer(_) => {}
+                HostOutput::WebGuestJoined => {}
             }
         }
     }

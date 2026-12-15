@@ -126,73 +126,68 @@ vídeo, GPU ou sincronização entre PCs.
   `Alive` e `Join`.
 - `core/` (crate `sync2gether-core`) reúne o que roda igual no app, no relay e
   no navegador, sem Tokio nem I/O: mensagens (`protocol.rs`), relógio e
-  correção (`sync.rs`), estado da sessão (`session.rs`), papel de anfitrião
-  sem I/O (`host.rs`, com aprovação, preparação, início agendado, respostas de
-  relógio, presença/snapshots, filtro de mensagens para convidado web e
-  correção de reprodução), máquinas de estado de conexão ao relay (`link.rs`,
-  usadas pelo app e pelo navegador), código da sala, tipos de controle do relay,
-  enquadramento, handshake SPAKE2/Noise em passos (`secure.rs`),
-  reempacotamento incremental MKV para fMP4 (`remux.rs` e `remux/parse.rs`, sob
-  a feature `remux`), hashes de blocos e o formato do canal de dados WebRTC. O
-  app reexporta `host`, `protocol`, `session` e `sync`; o relay usa o core sem
-  as features `crypto` e `remux`.
-- `web/` (crate `sync2gether-web`) compila para WebAssembly o convidado e o
-  anfitrião do navegador: `guest.rs` (presença, relógio, preparação, início
-  agendado e correção, como o convidado do runtime, sobre
-  `core::link::GuestLink`), `host.rs` (adaptador sem I/O sobre
-  `core::link::HostLink` e `core::host::Host`), `host_stream.rs` (servidor do protocolo do
-  canal de dados WebRTC sem I/O para tabela de hashes, blocos e segmentos MSE),
-  `remux.rs` (reexporta `core::remux`, que reempacota MKV com H.264/HEVC e
-  AAC/Opus/MP3 para fMP4 usando `matroska-demuxer` e `shiguredo_mp4`),
-  `stream.rs` (cache de blocos verificados em memória) e
-  `download.rs` (planejador do download MSE: até três segmentos pedidos ao
-  mesmo tempo, prioridade para a posição atual, limite de espaço e estimativa
-  de espera). `web/static/` tem a página em JavaScript simples (`app.js`,
-  `host.js`, `host-stream.js`, `mse.js`, `segment-store.js` com os segmentos
-  baixados no armazenamento privado da página, `remux-worker.js`, `ui.js`), o
-  adaptador do `<video>` e o Service Worker. Veja [Navegador](navegador.md).
-- `stream/webrtc.rs`, `stream/ffmpeg.rs`, `stream/remux.rs` e
-  `runtime/web_stream.rs` servem o streaming para o navegador com `str0m` (sem
-  OpenSSL): uma porta UDP por interface IPv4, candidatos STUN, oferta e resposta
-  pelo canal Noise, fragmentos de 16 KiB, preparo do próximo item enquanto o
-  atual é enviado, janela de envio ajustada à vazão medida (cerca de 0,75 s de
-  dados, entre 256 KiB e 8 MiB) e cancelamento quando o navegador pula para
-  outro trecho. Para arquivos nativos de faixa única, envia o arquivo
-  original em blocos verificados; para MKV, áudio AC-3/E-AC-3/DTS ou múltiplas
-  faixas de áudio, `stream/ffmpeg.rs` e `stream/remux.rs` invocam os
-  executáveis `ffmpeg` e `ffprobe` em subprocessos canceláveis (sem FFI
-  `unsafe`) e empacotam sob demanda segmentos fMP4 com `core::remux`, com cópia
-  direta de vídeo, conversão apenas do áudio incompatível para AAC e índice de
-  quadros-chave para busca rápida no MSE (`web/static/mse.js`). Também extraem
-  sob demanda faixas de legenda de texto embutidas (SRT/SubRip, ASS/SSA, WebVTT,
-  `text`, `mov_text`; legendas em bitmap como PGS/VobSub/DVB são ignoradas),
-  convertidas para WebVTT por `core/src/subtitle.rs` e enviadas pelo mesmo
-  caminho fatiado de `SubtitleChunk` (`runtime/subtitle.rs`) ao convidado do
-  navegador. Sem `ffmpeg`/`ffprobe` no anfitrião, cai de volta para o envio
-  direto.
+  correção (`sync.rs`), estado da sessão (`session.rs`), driver de reprodução e
+  buffer (`driver.rs`), papéis de anfitrião e convidado sem I/O (`host.rs` e
+  `guest.rs`, com aprovação, preparação, início agendado, respostas de relógio,
+  presença/snapshots, filtro de legendas para convidado web e correção de
+  reprodução), máquinas de estado de conexão ao relay (`link.rs`), código da
+  sala, tipos de controle do relay, enquadramento, handshake SPAKE2/Noise em
+  passos (`secure.rs`), reempacotamento incremental MKV para fMP4 (`remux.rs` e
+  `remux/parse.rs`, sob a feature `remux`), hashes de blocos e o formato do
+  canal de dados WebRTC. O app reexporta `host`, `protocol`, `session` e `sync`;
+  o relay usa o core sem as features `crypto` e `remux`.
+- `web/` (crate `sync2gether-web`) compila para WebAssembly os adaptadores do
+  convidado e do anfitrião do navegador sobre `sync2gether-core`: `guest.rs`
+  (envolve `core::link::GuestLink` e `core::guest::GuestCore`), `host.rs`
+  (envolve `core::link::HostLink` e `core::host::Host`), `host_stream.rs`
+  (servidor do protocolo do canal de dados WebRTC sem I/O para tabela de hashes,
+  blocos e segmentos MSE), `remux.rs` (reexporta `core::remux` com
+  `matroska-demuxer` e `shiguredo_mp4`), `stream.rs` (cache de blocos
+  verificados em memória) e `download.rs` (planejador do download MSE: até três
+  segmentos pedidos ao mesmo tempo, prioridade para a posição atual, limite de
+  espaço e estimativa de espera). `web/static/` tem a página em JavaScript
+  simples (`app.js`, `host.js`, `host-stream.js`, `mse.js`, `segment-store.js`
+  com os segmentos baixados no armazenamento privado da página,
+  `remux-worker.js`, `ui.js`), o adaptador do `<video>` e o Service Worker. Veja
+  [Navegador](navegador.md).
 - `network.rs` implementa TCP com mensagens enquadradas, limite de tamanho,
   autenticação da sala, timeout de heartbeat e reconexão.
-- `stream.rs` e `stream/` implementam o streaming P2P direto cifrado:
-  `stream/tls.rs` (TLS 1.3 mútuo sobre QUIC com certificados efêmeros fixados por
-  impressão digital BLAKE3 trocada no canal Noise), `stream/nat.rs` (coleta de
-  candidatos IPv4/IPv6, descoberta STUN RFC 5389 e UDP hole-punching),
-  `stream/wire.rs` (protocolo binário para tabela de hashes, blocos de 256 KiB e
-  sonda de largura de banda), `stream/cache.rs` (cache esparso persistente em
-  disco com verificação BLAKE3 por bloco e escalonador em três prioridades:
-  urgente, lookahead e pré-carregamento), `stream/http.rs` (proxy HTTP/1.1 Range
-  local em `127.0.0.1` com token aleatório para o libmpv), `stream/host.rs` e
-  `stream/guest.rs`. Nenhum byte de vídeo passa pelo relay. Em quedas transitórias
-  do túnel QUIC ou do canal de controle, o convidado mantém o cache em disco e o
+- `stream.rs` e `stream/` implementam o streaming P2P direto unificado por
+  WebRTC DataChannels (`str0m`, sem OpenSSL), atendendo tanto convidados no app
+  de desktop quanto no navegador (nenhum byte de vídeo passa pelo relay):
+  `stream/nat.rs` (descoberta STUN RFC 5389, coleta de candidatos IPv4/IPv6 e
+  helpers compartilhados de sockets UDP e encerramento `str0m`),
+  `stream/webrtc.rs` (lado do anfitrião: oferta/resposta SDP com impressões
+  digitais DTLS trocadas pelo canal Noise, fragmentos de 16 KiB, preparo do
+  próximo item enquanto o atual sai, janela de envio ajustada à vazão medida de
+  cerca de 0,75 s entre 256 KiB e 8 MiB e cancelamento imediato em seeks),
+  `stream/guest.rs` (cliente WebRTC do convidado no app de desktop),
+  `stream/cache.rs` (cache esparso persistente em disco com verificação BLAKE3
+  por bloco de 256 KiB e escalonador em três prioridades: urgente, lookahead e
+  pré-carregamento) e `stream/http.rs` (proxy HTTP/1.1 Range local em
+  `127.0.0.1` com token aleatório para o libmpv). Em quedas transitórias do
+  canal WebRTC ou do controle, o convidado no app mantém o cache em disco e o
   proxy HTTP local ativos enquanto reconecta o túnel automaticamente, evitando
-  interromper a reprodução do que já está em cache.
+  interromper a reprodução do que já está em cache. Para convidados no
+  navegador, arquivos nativos de faixa única seguem em blocos verificados; para
+  MKV, áudio AC-3/E-AC-3/DTS ou múltiplas faixas de áudio, `stream/ffmpeg.rs` e
+  `stream/remux.rs` invocam os executáveis `ffmpeg` e `ffprobe` em subprocessos
+  canceláveis (sem FFI `unsafe`) e empacotam os segmentos fMP4 com
+  `core::remux` (cópia direta de vídeo, conversão apenas do áudio incompatível
+  para AAC e índice de quadros-chave para busca rápida no MSE). Também extraem
+  sob demanda faixas de legenda de texto embutidas (SRT/SubRip, ASS/SSA, WebVTT,
+  `text`, `mov_text`; legendas em bitmap como PGS/VobSub/DVB são ignoradas),
+  convertidas para WebVTT por `core/src/subtitle.rs` e enviadas em pedaços de
+  `SubtitleChunk`. Sem `ffmpeg`/`ffprobe` no anfitrião, cai de volta para o
+  envio direto.
 - `runtime.rs` define a interface pública (`Runtime`, `Command`, `View`) e o
   loop principal do worker, dividido entre `runtime/rooms.rs` (salas, descoberta
   e eventos de rede), `runtime/files.rs` (seleção e verificação de arquivos),
-  `runtime/stream.rs` (negociação e telemetria do streaming P2P),
-  `runtime/sync.rs` (adaptador do anfitrião de `core/src/host.rs`, controle de
-  reprodução do convidado, snapshots e correção de desvio) e
-  `runtime/view.rs` (projeção do estado para a UI). A UI só apresenta os dados e
-  devolve ações.
+  `runtime/stream.rs` (negociação, ciclo de vida e telemetria do streaming P2P
+  unificado), `runtime/sync.rs` (adaptador do anfitrião de `core/src/host.rs`,
+  adaptador do convidado de `core/src/guest.rs`, driver de reprodução de
+  `core/src/driver.rs`, snapshots e correção de desvio) e `runtime/view.rs`
+  (projeção do estado para a UI). A UI só apresenta os dados e devolve ações.
 
 ### Salas pela internet
 
@@ -265,13 +260,14 @@ cada monitor ou dispositivo de áudio apresentou o conteúdo.
 O protocolo agora é versão 5, incluindo nomes, progresso de verificação, estado
 de buffer (`buffering`, `waiting_buffer`), telemetria compacta de cache P2P
 (`stream_progress`, com intervalos em cache em permille de bytes) e negociação
-de streaming P2P direto (`StreamRequest`, `StreamOffer`, `StreamAnswer`,
-`StreamStop`) dentro da sala. O streaming só começa com um pedido do convidado:
-o anfitrião anuncia um convite em `stream_invite` na presença, e uma oferta sem
+de streaming P2P direto por WebRTC (`WebStreamOffer`, `WebStreamAnswer`,
+`StreamStop`) dentro da sala, usada tanto para convidados no app de desktop
+quanto no navegador. O streaming só começa com um pedido do convidado: o
+anfitrião anuncia um convite em `stream_invite` na presença, e uma oferta sem
 pedido é recusada. `StreamStop` leva `ended` quando a pessoa parou de propósito;
 esse fim vale para qualquer identificador de sessão e não é seguido de
-reconexão, ao contrário das recusas e falhas de transporte. `web_host` na
-presença diz ao convidado no app que o anfitrião só transmite por WebRTC. Esses
-campos têm valor padrão, então versões anteriores do mesmo protocolo continuam
-compatíveis. Os dois aplicativos precisam usar a mesma versão;
-clientes da versão anterior são recusados no handshake.
+reconexão, ao contrário das recusas e falhas de transporte. `web_host` e
+`web_stream` na presença indicam quando o anfitrião está no navegador e pronto
+para enviar por WebRTC. Esses campos têm valor padrão, então versões anteriores
+do mesmo protocolo continuam compatíveis. Os dois aplicativos precisam usar a
+mesma versão; clientes da versão anterior são recusados no handshake.

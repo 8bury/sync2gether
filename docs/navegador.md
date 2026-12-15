@@ -49,8 +49,8 @@ pessoa está conectada e voltam à tela inicial.
    palavras sorteadas localmente) e exibe os botões **Copiar código** e
    **Copiar link**.
 2. Escolha a sua cópia local do filme. O convidado pode entrar pelo app de
-   desktop (com a própria cópia) ou pelo navegador (com a própria cópia ou por
-   **streaming P2P direto via WebRTC**).
+   desktop ou pelo navegador, tanto com a própria cópia quanto por **streaming
+   P2P direto via WebRTC**.
 3. Assim que as duas cópias forem conferidas (ou o streaming estiver conectado)
    e os relógios estiverem prontos, clique em **Começar a assistir** para
    preparar os dois players e agendar o início em conjunto.
@@ -69,11 +69,11 @@ pessoa está conectada e voltam à tela inicial.
      decodificador e não é suportado quando o anfitrião está no navegador (a
      página avisa claramente para usar o app de desktop como anfitrião ou um
      arquivo compatível).
-   - **Convidado no app de desktop**: o streaming P2P do app de desktop usa
-     QUIC, não WebRTC, então um convidado no app de desktop assiste com a
-     própria cópia quando o anfitrião está no navegador. O app não oferece o
-     botão de streaming nessa sala e as duas telas explicam que é preciso abrir
-     o link no navegador.
+   - **Convidado no app de desktop**: como o app de desktop também usa WebRTC
+     para o streaming P2P, um convidado no app pode assistir tanto com a própria
+     cópia quanto recebendo o arquivo por streaming direto do navegador
+     anfitrião em blocos verificados por BLAKE3 (desde que o navegador consiga
+     abrir o arquivo local para leitura e hash).
    - O servidor relay publicado precisa estar atualizado com suporte a `Host`,
      `Accept` e `Alive` por WebSocket.
 
@@ -270,19 +270,18 @@ e ignoram `?preview=`.
 
 O código fica em:
 
-- `core/`: mensagens, relógio, código da sala, máquinas de estado do link do
-  relay (`link.rs`), handshake SPAKE2/Noise sem I/O,
-  hashes dos blocos, formato do canal de dados, conversão/deslocamento de
-  legendas (`subtitle.rs`) e tokens de tema (`theme.rs`), compilados para o app,
-  o relay e o WebAssembly;
-- `web/src/`: o convidado sem I/O (`guest.rs`, sobre `core::link::GuestLink`),
-  o anfitrião sem I/O (`host.rs`, sobre `core::link::HostLink` e
-  `core::host::Host`), o
-  servidor do canal de dados do anfitrião (`host_stream.rs`), a reexportação
-  do remuxer MKV para fMP4 de `core::remux` (`remux.rs`), o cliente
-  de blocos do streaming (`stream.rs`) e o planejador do download MSE
-  (`download.rs`: pedidos simultâneos, prioridades, limite de espaço e
-  estimativa de espera), exportados para JavaScript em `bindings.rs`;
+- `core/`: mensagens, relógio, código da sala, máquinas de estado do anfitrião,
+  do convidado, do player e do link do relay (`host.rs`, `guest.rs`,
+  `driver.rs`, `link.rs`), handshake SPAKE2/Noise sem I/O (`secure.rs`),
+  remuxer MKV para fMP4 (`remux.rs` e `remux/parse.rs`), hashes dos blocos,
+  formato do canal de dados, conversão/deslocamento de legendas (`subtitle.rs`)
+  e tokens de tema (`theme.rs`), compilados para o app, o relay e o WebAssembly;
+- `web/src/`: os adaptadores sem I/O do convidado (`guest.rs`) e do anfitrião
+  (`host.rs`) sobre `sync2gether-core`, o servidor do canal de dados do
+  anfitrião (`host_stream.rs`), a reexportação do remuxer MKV para fMP4
+  (`remux.rs`), o cliente de blocos do streaming (`stream.rs`) e o planejador do
+  download MSE (`download.rs`: pedidos simultâneos, prioridades, limite de
+  espaço e estimativa de espera), exportados para JavaScript em `bindings.rs`;
 - `web/static/`: a página, os tokens CSS gerados a partir de `core/src/theme.rs`
   (`tokens.css`, verificados por teste em `tests/web.rs`), o controlador do
   anfitrião (`host.js`), o streaming WebRTC e MSE local do anfitrião
@@ -294,8 +293,8 @@ O código fica em:
   que responde aos pedidos de trecho do vídeo;
 - `web/preview/`: fixtures e ponto de entrada usados apenas com
   `scripts/build-web.sh --preview` para revisão visual e capturas em `.cache/`;
-- `src/stream/webrtc.rs`, `src/stream/ffmpeg.rs`, `src/stream/remux.rs` e
-  `src/runtime/web_stream.rs`: o lado do anfitrião, com `str0m`, CLI
+- `src/stream/` (`webrtc.rs`, `guest.rs`, `nat.rs`, `ffmpeg.rs`, `remux.rs`) e
+  `src/runtime/stream.rs`: o streaming P2P unificado no app com `str0m`, CLI
   `ffmpeg`/`ffprobe` e reempacotamento incremental em fMP4 via `core::remux`.
 
 Testes:

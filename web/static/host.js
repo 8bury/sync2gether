@@ -343,11 +343,9 @@ function renderStreamInvite(view, streamInfo) {
   if (!visible) return;
   const peer = view.peer || "a outra pessoa";
   const button = $("stream-invite-btn");
-  button.hidden = !view.guest_web;
+  button.hidden = false;
   button.textContent = view.stream_invite ? "Cancelar convite" : "Convidar para assistir por streaming";
-  $("stream-invite-text").textContent = !view.guest_web
-    ? `O streaming desta sala só funciona para quem entra pelo navegador. Para assistir sem cópia, ${peer} pode abrir o link da sala no navegador.`
-    : view.stream_invite
+  $("stream-invite-text").textContent = view.stream_invite
     ? `Convite enviado. O envio começa quando ${peer} aceitar.`
     : `Se ${peer} não tiver o arquivo, assista enviando o seu.`;
 }

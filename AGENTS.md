@@ -33,20 +33,22 @@ funcionalidades reais.
 - `relay/`: servidor intermediário, sem dependências da interface; publicado
   com `relay/Dockerfile`. `relay/src/ws.rs` recebe navegadores por WebSocket.
 - `core/`: mensagens, relógio, código da sala, sessão, máquinas de estado do
-  anfitrião e do link do relay (`session.rs`, `host.rs`, `link.rs`), handshake
-  SPAKE2/Noise (`secure.rs`), remux MKV para fMP4 (`remux.rs`, feature `remux`)
-  e formato do canal de dados sem I/O, compartilhados pelo app, pelo relay e
-  pelo WebAssembly.
+  anfitrião, do convidado, do driver do player e do link do relay (`session.rs`,
+  `host.rs`, `guest.rs`, `driver.rs`, `link.rs`), handshake SPAKE2/Noise
+  (`secure.rs`), remux MKV para fMP4 (`remux.rs`, feature `remux`) e formato do
+  canal de dados sem I/O, compartilhados pelo app, pelo relay e pelo WebAssembly.
 - `web/`: página no navegador (convidado e anfitrião com cópia própria ou
   streaming WebRTC). `web/src/` compila para WebAssembly (sem I/O: `guest.rs`,
-  `host.rs`, `host_stream.rs`, `remux.rs` reexportando `core::remux`, `stream.rs`, `download.rs` e `bindings.rs`) e
+  `host.rs`, `host_stream.rs`, `remux.rs` reexportando `core::remux`,
+  `stream.rs`, `download.rs` e `bindings.rs`) e
   `web/static/` tem a página em JavaScript simples (`app.js`, `host.js`,
   `host-stream.js`, `mse.js`, `segment-store.js`, `remux-worker.js`, `ui.js`,
   `player.js`, `subtitles.js`);
   `scripts/build-web.sh` gera `target/web` e `web/Dockerfile` publica a página.
-- `src/stream/webrtc.rs` e `src/runtime/web_stream.rs`: streaming WebRTC do
-  anfitrião para o navegador, com remux fMP4 via CLI `ffmpeg`/`ffprobe` e
-  `core::remux` (`src/stream/ffmpeg.rs` e `src/stream/remux.rs`).
+- `src/stream/` (`webrtc.rs`, `guest.rs`, `nat.rs`, `cache.rs`, `http.rs`,
+  `ffmpeg.rs`, `remux.rs`) e `src/runtime/stream.rs`: streaming P2P unificado
+  por WebRTC (`str0m`) entre app e navegador, com cache em disco/proxy HTTP no
+  app e remux fMP4 para navegador via CLI `ffmpeg`/`ffprobe` e `core::remux`.
 - `src/discovery.rs`: anúncios UDP na rede e confirmação TCP de salas em segundo plano.
 - `src/media.rs`: identidade dos arquivos locais.
 - `src/i18n.rs` e `src/i18n/`: idiomas e textos visíveis (português do Brasil e

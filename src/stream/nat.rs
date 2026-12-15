@@ -1,45 +1,33 @@
 use rand::Rng;
-use socket2::{Domain, Protocol, Socket, Type};
 use std::{
-    collections::HashSet,
-    io,
+    collections::HashMap,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6, UdpSocket},
-    time::Duration,
+    sync::Arc,
+    time::{Duration, Instant},
 };
-use tokio::net::lookup_host;
+use str0m::{Candidate, Event, IceConnectionState, Output, Rtc, channel::ChannelId};
+use sync2gether_core::datachannel;
+use tokio::{
+    net::{UdpSocket as AsyncUdpSocket, lookup_host},
+    sync::mpsc,
+    task::{JoinHandle, JoinSet},
+};
 
 pub const DEFAULT_STUN_SERVERS: &[&str] = &["stun.cloudflare.com:3478", "stun.l.google.com:19302"];
 pub const MAX_CANDIDATES: usize = 16;
+pub(crate) const MAX_WINDOW: usize = 8 * 1024 * 1024;
+const ICE_GRACE: Duration = Duration::from_secs(15);
 const STUN_MAGIC: u32 = 0x2112_A442;
 const STUN_BINDING_REQUEST: u16 = 0x0001;
 const STUN_BINDING_RESPONSE: u16 = 0x0101;
 const STUN_BINDING_ERROR: u16 = 0x0111;
 const ATTR_MAPPED_ADDRESS: u16 = 0x0001;
 const ATTR_XOR_MAPPED_ADDRESS: u16 = 0x0020;
-const PUNCH_PACKET: &[u8] = b"S2GPUNCH";
 const STUN_LOOKUP_MS: u64 = 1_000;
 const STUN_RETRY_MS: [u64; 4] = [0, 300, 700, 1_300];
 const STUN_BUDGET_MS: u64 = 2_200;
 
-pub fn bind_udp() -> io::Result<UdpSocket> {
-    if let Ok(socket) = bind_dual_stack() {
-        return Ok(socket);
-    }
-    let socket = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
-    socket.set_nonblocking(true)?;
-    socket.bind(&SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)).into())?;
-    Ok(socket.into())
-}
-
-fn bind_dual_stack() -> io::Result<UdpSocket> {
-    let socket = Socket::new(Domain::IPV6, Type::DGRAM, Some(Protocol::UDP))?;
-    socket.set_only_v6(false)?;
-    socket.set_nonblocking(true)?;
-    socket.bind(&SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0)).into())?;
-    Ok(socket.into())
-}
-
-pub fn normalize_for_socket(local: SocketAddr, remote: SocketAddr) -> Option<SocketAddr> {
+fn normalize_for_socket(local: SocketAddr, remote: SocketAddr) -> Option<SocketAddr> {
     match (local, remote) {
         (SocketAddr::V6(_), SocketAddr::V4(v4)) => Some(SocketAddr::V6(SocketAddrV6::new(
             v4.ip().to_ipv6_mapped(),
@@ -52,81 +40,6 @@ pub fn normalize_for_socket(local: SocketAddr, remote: SocketAddr) -> Option<Soc
             .to_ipv4_mapped()
             .map(|ip| SocketAddr::V4(SocketAddrV4::new(ip, v6.port()))),
         (_, other) => Some(other),
-    }
-}
-
-pub async fn gather_candidates(socket: &UdpSocket, stun_enabled: bool) -> Vec<SocketAddr> {
-    let Ok(local) = socket.local_addr() else {
-        return Vec::new();
-    };
-    let port = local.port();
-    let mut seen = HashSet::new();
-    let mut out = Vec::new();
-
-    let mut push = |addr: SocketAddr| {
-        if out.len() < MAX_CANDIDATES && crate::network::allowed_address(addr) && seen.insert(addr)
-        {
-            out.push(addr);
-        }
-    };
-
-    if stun_enabled && let Some(reflexive) = stun_discover(socket, DEFAULT_STUN_SERVERS).await {
-        push(reflexive);
-    }
-
-    if let Ok(interfaces) = if_addrs::get_if_addrs() {
-        for iface in interfaces {
-            let ip = iface.ip();
-            if ip.is_loopback() || ip.is_unspecified() || ip.is_multicast() {
-                continue;
-            }
-            if !fits_socket_family(local, ip) {
-                continue;
-            }
-            if let IpAddr::V6(v6) = ip
-                && (v6.segments()[0] & 0xffc0) == 0xfe80
-            {
-                continue;
-            }
-            push(SocketAddr::new(ip, port));
-        }
-    }
-
-    let loopback = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port);
-    if (!stun_enabled || out.is_empty())
-        && out.len() < MAX_CANDIDATES
-        && crate::network::allowed_address(loopback)
-        && seen.insert(loopback)
-    {
-        out.push(loopback);
-    }
-    out
-}
-
-fn fits_socket_family(local: SocketAddr, ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => !v4.is_link_local(),
-        IpAddr::V6(_) => local.is_ipv6(),
-    }
-}
-
-pub fn filter_remote_candidates(raw: &[String], allow_loopback: bool) -> Vec<SocketAddr> {
-    raw.iter()
-        .filter_map(|c| c.parse::<SocketAddr>().ok())
-        .filter(|a| {
-            crate::network::allowed_address(*a) && (allow_loopback || !a.ip().is_loopback())
-        })
-        .collect()
-}
-
-pub fn send_hole_punches(socket: &UdpSocket, candidates: &[SocketAddr]) {
-    let Ok(local) = socket.local_addr() else {
-        return;
-    };
-    for &candidate in candidates {
-        if let Some(target) = normalize_for_socket(local, candidate) {
-            let _ = socket.send_to(PUNCH_PACKET, target);
-        }
     }
 }
 
@@ -326,6 +239,237 @@ pub(crate) async fn stun_discover(socket: &UdpSocket, servers: &[&str]) -> Optio
     None
 }
 
+pub(crate) enum Happening {
+    Opened(ChannelId),
+    Data(ChannelId, Vec<u8>),
+    Closed(ChannelId),
+    PeerClosed,
+    Ice(IceConnectionState),
+}
+
+#[derive(Default)]
+pub(crate) struct IceWatch {
+    interrupted: Option<Instant>,
+}
+
+impl IceWatch {
+    pub(crate) fn observe(&mut self, state: IceConnectionState, now: Instant) {
+        match state {
+            IceConnectionState::Disconnected => {
+                self.interrupted.get_or_insert(now);
+            }
+            IceConnectionState::Connected | IceConnectionState::Completed => {
+                self.interrupted = None;
+            }
+            _ => {}
+        }
+    }
+
+    pub(crate) fn interrupted(&self) -> bool {
+        self.interrupted.is_some()
+    }
+
+    pub(crate) fn remaining(&self, now: Instant) -> Option<Duration> {
+        self.interrupted
+            .map(|at| ICE_GRACE.saturating_sub(now.duration_since(at)))
+    }
+
+    pub(crate) fn expired(&self, now: Instant) -> bool {
+        self.remaining(now) == Some(Duration::ZERO)
+    }
+}
+
+pub(crate) struct AbortOnDrop(Vec<JoinHandle<()>>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        for task in &self.0 {
+            task.abort();
+        }
+    }
+}
+
+fn usable_address(ip: &IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            !v4.is_loopback() && !v4.is_unspecified() && !v4.is_multicast() && !v4.is_link_local()
+        }
+        IpAddr::V6(v6) => {
+            !v6.is_loopback()
+                && !v6.is_unspecified()
+                && !v6.is_multicast()
+                && (v6.segments()[0] & 0xffc0) != 0xfe80
+        }
+    }
+}
+
+fn local_addresses(allow_loopback: bool) -> Vec<IpAddr> {
+    let mut out: Vec<IpAddr> = if_addrs::get_if_addrs()
+        .map(|interfaces| {
+            interfaces
+                .into_iter()
+                .map(|iface| iface.ip())
+                .filter(usable_address)
+                .collect()
+        })
+        .unwrap_or_default();
+    out.sort();
+    out.dedup();
+    let loopback = IpAddr::V4(Ipv4Addr::LOCALHOST);
+    if !allow_loopback && !out.is_empty() {
+        out.truncate(MAX_CANDIDATES);
+        return out;
+    }
+    out.retain(|ip| *ip != loopback);
+    out.truncate(MAX_CANDIDATES.saturating_sub(1));
+    out.push(loopback);
+    out
+}
+
+fn bind_sockets(allow_loopback: bool) -> Vec<(UdpSocket, SocketAddr)> {
+    let mut bound = Vec::new();
+    for ip in local_addresses(allow_loopback) {
+        let Ok(socket) = UdpSocket::bind(SocketAddr::new(ip, 0)) else {
+            continue;
+        };
+        if socket.set_nonblocking(true).is_err() {
+            continue;
+        }
+        let Ok(local) = socket.local_addr() else {
+            continue;
+        };
+        bound.push((socket, local));
+    }
+    bound
+}
+
+pub(crate) async fn bind_rtc(
+    stun: bool,
+    allow_loopback: bool,
+) -> Result<(Rtc, HashMap<SocketAddr, Arc<AsyncUdpSocket>>), String> {
+    let bound = bind_sockets(allow_loopback);
+    if bound.is_empty() {
+        return Err(crate::i18n::text().stream_errors.no_udp_port.into());
+    }
+    let mut discovery = JoinSet::new();
+    for (socket, local) in bound {
+        let asking = stun && !local.ip().is_loopback();
+        discovery.spawn(async move {
+            let reflexive = if asking {
+                stun_discover(&socket, DEFAULT_STUN_SERVERS).await
+            } else {
+                None
+            };
+            (socket, local, reflexive)
+        });
+    }
+    let mut rtc = Rtc::builder()
+        .set_sctp_max_buffered_amount(MAX_WINDOW)
+        .build(Instant::now());
+    let mut sockets = HashMap::new();
+    let mut ignored = Vec::new();
+    while let Some(joined) = discovery.join_next().await {
+        let Ok((socket, local, reflexive)) = joined else {
+            continue;
+        };
+        let socket = AsyncUdpSocket::from_std(socket).map_err(|e| e.to_string())?;
+        sockets.insert(local, Arc::new(socket));
+        if let Ok(candidate) = Candidate::host(local, "udp") {
+            rtc.add_local_candidate(candidate);
+            drain_rtc(&mut rtc, &sockets, &mut ignored)?;
+        }
+        if let Some(mapped) =
+            reflexive.filter(|mapped| *mapped != local && mapped.is_ipv4() == local.is_ipv4())
+            && let Ok(candidate) = Candidate::server_reflexive(mapped, local, "udp")
+        {
+            rtc.add_local_candidate(candidate);
+            drain_rtc(&mut rtc, &sockets, &mut ignored)?;
+        }
+    }
+    Ok((rtc, sockets))
+}
+
+pub(crate) fn drain_rtc(
+    rtc: &mut Rtc,
+    sockets: &HashMap<SocketAddr, Arc<AsyncUdpSocket>>,
+    happenings: &mut Vec<Happening>,
+) -> Result<Instant, String> {
+    loop {
+        match rtc.poll_output() {
+            Ok(Output::Timeout(at)) => return Ok(at),
+            Ok(Output::Transmit(transmit)) => {
+                if let Some(socket) = sockets.get(&transmit.source) {
+                    let _ = socket.try_send_to(&transmit.contents, transmit.destination);
+                }
+            }
+            Ok(Output::Event(event)) => match event {
+                Event::ChannelOpen(id, label) if label == datachannel::LABEL => {
+                    happenings.push(Happening::Opened(id))
+                }
+                Event::ChannelData(data) if data.binary => {
+                    happenings.push(Happening::Data(data.id, data.data))
+                }
+                Event::ChannelClose(id) => happenings.push(Happening::Closed(id)),
+                Event::Closed => happenings.push(Happening::PeerClosed),
+                Event::IceConnectionStateChange(state) => happenings.push(Happening::Ice(state)),
+                _ => {}
+            },
+            Err(_) => return Err("A conexão direta de streaming falhou.".into()),
+        }
+    }
+}
+
+pub(crate) fn close_rtc_channel(
+    rtc: &mut Rtc,
+    sockets: &HashMap<SocketAddr, Arc<AsyncUdpSocket>>,
+    channel: Option<ChannelId>,
+) {
+    if !rtc.is_alive() {
+        return;
+    }
+    if let Some(id) = channel {
+        rtc.direct_api().close_data_channel(id);
+    }
+    let _ = rtc.close();
+    while let Ok(output) = rtc.poll_output() {
+        match output {
+            Output::Transmit(transmit) => {
+                if let Some(socket) = sockets.get(&transmit.source) {
+                    let _ = socket.try_send_to(&transmit.contents, transmit.destination);
+                }
+            }
+            Output::Timeout(_) => break,
+            Output::Event(_) => {}
+        }
+    }
+}
+
+pub(crate) fn spawn_udp_readers(
+    sockets: &HashMap<SocketAddr, Arc<AsyncUdpSocket>>,
+) -> (
+    mpsc::Receiver<(SocketAddr, SocketAddr, Vec<u8>)>,
+    AbortOnDrop,
+) {
+    let (packets_tx, packets) = mpsc::channel::<(SocketAddr, SocketAddr, Vec<u8>)>(256);
+    let mut readers = Vec::new();
+    for (local, socket) in sockets {
+        let (local, socket, tx) = (*local, socket.clone(), packets_tx.clone());
+        readers.push(tokio::spawn(async move {
+            let mut buffer = vec![0; 2048];
+            while let Ok((n, source)) = socket.recv_from(&mut buffer).await {
+                if tx
+                    .send((local, source, buffer[..n].to_vec()))
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        }));
+    }
+    (packets, AbortOnDrop(readers))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -358,18 +502,6 @@ mod tests {
             Some(SocketAddr::V4(SocketAddrV4::new(ip, port)))
         );
         assert!(parse_stun_response(&packet, &[0u8; 12]).is_none());
-    }
-
-    #[tokio::test]
-    async fn binds_udp_and_gathers_local_candidates_offline() {
-        let sock = bind_udp().unwrap();
-        let candidates = gather_candidates(&sock, false).await;
-        assert!(!candidates.is_empty());
-        assert!(
-            candidates
-                .iter()
-                .all(|c| c.port() == sock.local_addr().unwrap().port())
-        );
     }
 
     fn stun_response(msg_type: u16, msg_len: u16, tx_id: &[u8; 12]) -> Vec<u8> {
@@ -422,26 +554,104 @@ mod tests {
     }
 
     #[test]
-    fn link_local_and_mismatched_families_never_become_candidates() {
-        let v4 = SocketAddr::from((Ipv4Addr::UNSPECIFIED, 1));
-        let v6 = SocketAddr::from((Ipv6Addr::UNSPECIFIED, 1));
-        assert!(!fits_socket_family(
-            v4,
-            IpAddr::V4(Ipv4Addr::new(169, 254, 3, 9))
-        ));
-        assert!(fits_socket_family(
-            v4,
-            IpAddr::V4(Ipv4Addr::new(192, 168, 0, 9))
-        ));
-        assert!(!fits_socket_family(v4, "fe80::1".parse().unwrap()));
-        assert!(!fits_socket_family(v4, "2001:db8::1".parse().unwrap()));
-        assert!(fits_socket_family(v6, "2001:db8::1".parse().unwrap()));
-        assert!(fits_socket_family(
-            v6,
-            IpAddr::V4(Ipv4Addr::new(192, 168, 0, 9))
-        ));
-        assert!(!stun_target_fits(v4, "[2001:db8::1]:3478".parse().unwrap()));
-        assert!(stun_target_fits(v4, "203.0.113.9:3478".parse().unwrap()));
-        assert!(stun_target_fits(v6, "[2001:db8::1]:3478".parse().unwrap()));
+    fn only_private_and_public_unicast_addresses_become_candidates() {
+        assert!(usable_address(&IpAddr::V4(Ipv4Addr::new(192, 168, 0, 10))));
+        assert!(usable_address(&IpAddr::V6("2001:db8::1".parse().unwrap())));
+        assert!(!usable_address(&IpAddr::V4(Ipv4Addr::LOCALHOST)));
+        assert!(!usable_address(&IpAddr::V4(Ipv4Addr::UNSPECIFIED)));
+        assert!(!usable_address(&IpAddr::V4(Ipv4Addr::new(224, 0, 0, 1))));
+        assert!(!usable_address(&IpAddr::V4(Ipv4Addr::new(169, 254, 3, 4))));
+        assert!(!usable_address(&IpAddr::V6("fe80::1".parse().unwrap())));
+        assert!(!usable_address(&IpAddr::V6("::1".parse().unwrap())));
+        assert!(!usable_address(&IpAddr::V6("ff02::1".parse().unwrap())));
+        assert!(!usable_address(&IpAddr::V6("::".parse().unwrap())));
+    }
+
+    #[test]
+    fn loopback_is_kept_when_the_offer_allows_it() {
+        let local = local_addresses(true);
+        assert_eq!(local.last(), Some(&IpAddr::V4(Ipv4Addr::LOCALHOST)));
+        assert!(local.len() <= MAX_CANDIDATES);
+        let strict = local_addresses(false);
+        assert_eq!(
+            strict.contains(&IpAddr::V4(Ipv4Addr::LOCALHOST)),
+            local.len() == 1
+        );
+    }
+
+    #[test]
+    fn a_short_ice_blip_does_not_end_the_stream() {
+        let start = Instant::now();
+        let mut ice = IceWatch::default();
+        assert!(!ice.expired(start));
+        assert_eq!(ice.remaining(start), None);
+
+        ice.observe(IceConnectionState::Disconnected, start);
+        assert!(!ice.expired(start + Duration::from_secs(1)));
+        assert_eq!(
+            ice.remaining(start + Duration::from_secs(1)),
+            Some(ICE_GRACE - Duration::from_secs(1))
+        );
+
+        ice.observe(
+            IceConnectionState::Disconnected,
+            start + Duration::from_secs(4),
+        );
+        assert_eq!(
+            ice.remaining(start + Duration::from_secs(4)),
+            Some(ICE_GRACE - Duration::from_secs(4)),
+            "a nova queda não reinicia a contagem"
+        );
+
+        ice.observe(
+            IceConnectionState::Connected,
+            start + Duration::from_secs(9),
+        );
+        assert!(!ice.expired(start + Duration::from_secs(60)));
+        assert_eq!(ice.remaining(start + Duration::from_secs(60)), None);
+
+        ice.observe(
+            IceConnectionState::Disconnected,
+            start + Duration::from_secs(60),
+        );
+        assert!(
+            !ice.expired(start + Duration::from_secs(60) + ICE_GRACE - Duration::from_millis(1))
+        );
+        assert!(ice.expired(start + Duration::from_secs(60) + ICE_GRACE));
+    }
+
+    #[test]
+    fn the_ice_watch_forgets_a_blip_once_the_connection_returns() {
+        let start = Instant::now();
+        let mut ice = IceWatch::default();
+        ice.observe(IceConnectionState::Disconnected, start);
+        ice.observe(IceConnectionState::Checking, start + Duration::from_secs(2));
+        assert_eq!(
+            ice.remaining(start + Duration::from_secs(2)),
+            Some(ICE_GRACE - Duration::from_secs(2)),
+            "verificar de novo não é recuperar a conexão"
+        );
+        assert!(ice.interrupted());
+        assert!(ice.expired(start + ICE_GRACE));
+        assert!(!ice.expired(start + ICE_GRACE - Duration::from_millis(1)));
+
+        let mut completed = IceWatch::default();
+        completed.observe(IceConnectionState::Disconnected, start);
+        completed.observe(
+            IceConnectionState::Completed,
+            start + Duration::from_secs(1),
+        );
+        assert!(!completed.interrupted());
+        assert_eq!(completed.remaining(start + Duration::from_secs(400)), None);
+        assert!(!completed.expired(start + Duration::from_secs(400)));
+
+        let mut connected = IceWatch::default();
+        connected.observe(IceConnectionState::Disconnected, start);
+        connected.observe(
+            IceConnectionState::Connected,
+            start + Duration::from_secs(1),
+        );
+        assert!(!connected.interrupted());
+        assert!(!connected.expired(start + Duration::from_secs(400)));
     }
 }

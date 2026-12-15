@@ -1,10 +1,10 @@
 use super::{Role, Worker};
 use crate::{
     player,
-    protocol::{Control, Media, Message, StreamAnswer, StreamOffer},
+    protocol::{Control, Media, Message, WebStreamAnswer, WebStreamOffer},
     stream::{
-        StreamEvent, StreamPhase, StreamTelemetry, cache::ChunkCache, guest, host,
-        http::LocalProxy, webrtc,
+        StreamEvent, StreamPhase, StreamTelemetry, cache::ChunkCache, guest, http::LocalProxy,
+        webrtc,
     },
 };
 use std::{
@@ -13,7 +13,7 @@ use std::{
 };
 
 const NEGOTIATION_TIMEOUT: Duration = Duration::from_secs(15);
-const STREAM_REQUEST_COOLDOWN: Duration = Duration::from_secs(2);
+const OFFER_COOLDOWN: Duration = Duration::from_millis(400);
 const MAX_STREAM_RECONNECTS: u32 = 5;
 const RECONNECT_BACKOFF_SECS: [u64; 5] = [1, 2, 4, 6, 8];
 
@@ -38,18 +38,14 @@ impl Drop for GuestSession {
 pub(super) enum StreamPrepResult {
     HostReady {
         id: u64,
-        offer: Box<StreamOffer>,
-        pending: Box<host::HostPending>,
+        for_browser: bool,
+        answer: Box<WebStreamAnswer>,
+        host: Box<webrtc::WebHost>,
     },
     GuestReady {
         id: u64,
-        answer: Box<StreamAnswer>,
+        offer: Box<WebStreamOffer>,
         pending: Box<guest::GuestPending>,
-    },
-    WebReady {
-        id: u64,
-        answer: Box<crate::protocol::WebStreamAnswer>,
-        host: Box<webrtc::WebHost>,
     },
     Failed {
         id: u64,
@@ -72,7 +68,6 @@ impl Worker {
         self.stream_pending = None;
         self.stream_waiting_since = None;
         self.stream_reconnect_at = None;
-        self.pending_stream_request = false;
         (active_id, was_active)
     }
 
@@ -103,9 +98,9 @@ impl Worker {
         *self.player.frames.lock().unwrap() = None;
         self.view.player = player::Status::default();
         self.view.file = None;
-        self.view.watching = false;
-        self.watching_media = None;
-        self.buffer_latch = super::sync::BufferLatch::Idle;
+        self.set_watching(false, None);
+        self.host.reset_buffer_latch();
+        self.guest.reset_buffer_latch();
         self.presence.file_name = None;
         self.presence.media = None;
         self.presence.ready = false;
@@ -117,7 +112,7 @@ impl Worker {
         let id = self.stream_id;
         let guest = self.view.role == Role::Guest;
         self.stop_stream(false);
-        if self.view.connected && (guest || self.host.guest_is_web()) {
+        if self.view.connected {
             self.send(Message::StreamStop { id, ended: guest });
         }
         self.view.stream.phase = StreamPhase::Error(error.clone());
@@ -127,7 +122,6 @@ impl Worker {
     pub(super) fn on_control_disconnected(&mut self) {
         self.stream_waiting_since = None;
         self.stream_reconnect_at = None;
-        self.pending_stream_request = false;
         if self.stream_pending.take().is_some() {
             self.stream_id = next_stream_id();
             if self.guest_stream.is_none() {
@@ -203,9 +197,27 @@ impl Worker {
         self.sync_guest_cache_telemetry(StreamPhase::Reconnecting);
         self.presence.streaming = true;
         if self.view.connected {
-            self.stream_waiting_since = Some(Instant::now());
-            self.send(Message::StreamRequest);
+            let existing = self.guest_stream.as_ref().map(|s| s.cache.clone());
+            self.begin_guest_offer(existing);
         }
+    }
+
+    fn begin_guest_offer(&mut self, existing_cache: Option<Arc<ChunkCache>>) {
+        let id = self.stream_id;
+        let stun = self.view.internet;
+        self.stream_waiting_since = Some(Instant::now());
+        let prep_tx = self.stream_prep_tx.clone();
+        self.stream_prep_task = Some(tokio::spawn(async move {
+            let result = match guest::prepare_offer(id, stun, !stun, None, existing_cache).await {
+                Ok((offer, pending)) => StreamPrepResult::GuestReady {
+                    id,
+                    offer: Box::new(offer),
+                    pending: Box::new(pending),
+                },
+                Err(error) => StreamPrepResult::Failed { id, error },
+            };
+            let _ = prep_tx.send(result).await;
+        }));
     }
 
     fn schedule_stream_reconnect(&mut self, reason: String) {
@@ -246,184 +258,146 @@ impl Worker {
                 self.view.stream = StreamTelemetry::default();
                 self.stream_invited = true;
             }
-        } else {
-            self.start_stream();
-        }
-    }
-
-    fn start_stream(&mut self) {
-        if !self.view.connected {
-            return;
-        }
-        match self.view.role {
-            Role::Host => {
-                let (Some((path, index)), Some(media), Some(file_name)) = (
-                    self.local_media.clone(),
-                    self.presence.media.clone(),
-                    self.presence.file_name.clone(),
-                ) else {
-                    return;
-                };
-                let _ = self.stop_stream_transport();
-                self.stream_invited = false;
-                let id = self.stream_id;
-                let duration = self.presence.duration;
-                let stun = self.view.internet;
-                self.stream_waiting_since = Some(Instant::now());
+        } else if self.view.role == Role::Guest && self.view.connected {
+            if self.guest_stream.is_some() {
+                self.stream_reconnect_attempts = 0;
+                self.view.notice = None;
+                self.request_stream_reconnect();
+            } else {
+                self.stop_stream(false);
                 self.view.stream = StreamTelemetry {
                     active: true,
-                    is_sender: true,
-                    phase: StreamPhase::Offering,
-                    total_bytes: media.bytes,
-                    chunks_total: index.hashes.len() as u64,
+                    is_sender: false,
+                    phase: StreamPhase::Connecting,
                     ..Default::default()
                 };
-                self.presence.streaming = true;
-                let tx = self.stream_prep_tx.clone();
-                self.stream_prep_task = Some(tokio::spawn(async move {
-                    match host::prepare(id, path, media, file_name, duration, index, stun).await {
-                        Ok((offer, pending)) => {
-                            let _ = tx
-                                .send(StreamPrepResult::HostReady {
-                                    id,
-                                    offer: Box::new(offer),
-                                    pending: Box::new(pending),
-                                })
-                                .await;
-                        }
-                        Err(err) => {
-                            let _ = tx
-                                .send(StreamPrepResult::Failed {
-                                    id,
-                                    error: (crate::i18n::text().stream_errors.start_failed)(
-                                        &err.to_string(),
-                                    ),
-                                })
-                                .await;
-                        }
-                    }
-                }));
+                self.begin_guest_offer(None);
             }
-            Role::Guest => {
-                if self.guest_stream.is_some() {
-                    self.stream_reconnect_attempts = 0;
-                    self.view.notice = None;
-                    self.request_stream_reconnect();
-                } else {
-                    self.stop_stream(false);
-                    self.stream_waiting_since = Some(Instant::now());
-                    self.view.stream = StreamTelemetry {
-                        active: true,
-                        is_sender: false,
-                        phase: StreamPhase::Connecting,
-                        ..Default::default()
-                    };
-                    self.send(Message::StreamRequest);
-                }
-            }
-            Role::Local => {}
         }
     }
 
-    pub(super) fn handle_stream_request(&mut self) {
-        if self.view.role != Role::Host || self.local_media.is_none() {
+    pub(super) fn handle_web_stream_offer(&mut self, offer: WebStreamOffer) {
+        if self.view.role != Role::Host || !offer.valid() {
             return;
         }
-        let offering =
-            self.view.stream.active && matches!(self.view.stream.phase, StreamPhase::Offering);
+        let (Some((path, index)), Some(media), Some(file_name)) = (
+            self.local_media.clone(),
+            self.presence.media.clone(),
+            self.presence.file_name.clone(),
+        ) else {
+            self.send(Message::StreamStop {
+                id: offer.id,
+                ended: false,
+            });
+            return;
+        };
+        let busy = self.stream_task.is_some()
+            || self
+                .stream_prep_task
+                .as_ref()
+                .is_some_and(|task| !task.is_finished());
         let cooling = self
-            .last_stream_request
-            .is_some_and(|at| at.elapsed() < STREAM_REQUEST_COOLDOWN);
-        if offering || cooling {
-            self.pending_stream_request = true;
+            .last_web_offer
+            .is_some_and(|at| at.elapsed() < OFFER_COOLDOWN);
+        if busy && cooling {
+            self.send(Message::StreamStop {
+                id: offer.id,
+                ended: false,
+            });
             return;
         }
-        self.pending_stream_request = false;
-        self.last_stream_request = Some(Instant::now());
-        self.start_stream();
+        self.stream_invited = false;
+        self.last_web_offer = Some(Instant::now());
+        let _ = self.stop_stream_transport();
+        let id = offer.id;
+        self.stream_id = id;
+        self.stream_waiting_since = Some(Instant::now());
+        self.view.stream = StreamTelemetry {
+            active: true,
+            is_sender: true,
+            phase: StreamPhase::Offering,
+            total_bytes: media.bytes,
+            chunks_total: index.hashes.len() as u64,
+            ..Default::default()
+        };
+        self.presence.streaming = true;
+        let duration = self.presence.duration;
+        let stun = self.view.internet;
+        let for_browser = self.host.guest_is_web();
+        let cached = for_browser
+            .then(|| {
+                self.web_remux_cache
+                    .as_ref()
+                    .filter(|(cached, _)| *cached == path)
+                    .map(|(_, media)| media.clone())
+            })
+            .flatten();
+        let tx = self.stream_prep_tx.clone();
+        self.stream_prep_task = Some(tokio::spawn(async move {
+            let prepared = if for_browser {
+                webrtc::prepare_with_cache(&offer.sdp, path, index, duration, stun, !stun, cached)
+                    .await
+            } else {
+                webrtc::prepare_raw(&offer.sdp, path, index, duration, stun, !stun).await
+            };
+            let result = match prepared {
+                Ok((sdp, host)) => StreamPrepResult::HostReady {
+                    id,
+                    for_browser,
+                    answer: Box::new(WebStreamAnswer {
+                        id,
+                        sdp,
+                        media,
+                        file_name,
+                        duration,
+                        chunk_size: host.chunk_size(),
+                        hash_table_digest: host.digest().to_owned(),
+                        mse: host.mse_info(),
+                        subtitle_tracks: host.subtitle_tracks(),
+                    }),
+                    host: Box::new(host),
+                },
+                Err(error) => StreamPrepResult::Failed { id, error },
+            };
+            let _ = tx.send(result).await;
+        }));
     }
 
-    pub(super) fn handle_stream_offer(&mut self, offer: StreamOffer) {
-        if self.view.role != Role::Guest || !offer.valid() {
+    pub(super) fn handle_web_stream_answer(&mut self, answer: WebStreamAnswer) {
+        if self.view.role != Role::Guest || !answer.valid() {
             return;
         }
         if !self.view.stream.active {
             self.send(Message::StreamStop {
-                id: offer.id,
+                id: answer.id,
                 ended: true,
             });
             return;
         }
-        let existing_cache = self
-            .guest_stream
-            .as_ref()
-            .filter(|session| {
-                session.media == offer.media
+        if let Some(mut pending) = self.stream_pending.take() {
+            if pending.id != answer.id {
+                self.stream_pending = Some(pending);
+                return;
+            }
+            let reuse_ok = self.guest_stream.as_ref().is_some_and(|session| {
+                session.media == answer.media
                     && session
                         .hash_table_digest
-                        .eq_ignore_ascii_case(&offer.hash_table_digest)
+                        .eq_ignore_ascii_case(&answer.hash_table_digest)
                     && session.cache.matches_offer(
-                        &offer.media.hash,
-                        offer.media.bytes,
-                        offer.chunk_size,
+                        &answer.media.hash,
+                        answer.media.bytes,
+                        answer.chunk_size,
                     )
-            })
-            .map(|session| session.cache.clone());
-        let id = offer.id;
-        let stun = self.view.internet;
-        if existing_cache.is_some() {
-            let _ = self.stop_stream_transport();
-            self.stream_id = id;
-            self.sync_guest_cache_telemetry(StreamPhase::Reconnecting);
-        } else {
-            self.stop_stream(false);
-            self.stream_id = id;
-            self.view.stream = StreamTelemetry {
-                active: true,
-                is_sender: false,
-                phase: StreamPhase::Connecting,
-                total_bytes: offer.media.bytes,
-                ..Default::default()
-            };
-        }
-        let prep_tx = self.stream_prep_tx.clone();
-        self.stream_prep_task = Some(tokio::spawn(async move {
-            match guest::prepare_with_cache(offer, stun, None, existing_cache).await {
-                Ok((answer, pending)) => {
-                    let _ = prep_tx
-                        .send(StreamPrepResult::GuestReady {
-                            id,
-                            answer: Box::new(answer),
-                            pending: Box::new(pending),
-                        })
-                        .await;
-                }
-                Err(err) => {
-                    let _ = prep_tx
-                        .send(StreamPrepResult::Failed {
-                            id,
-                            error: (crate::i18n::text().stream_errors.accept_failed)(
-                                &err.to_string(),
-                            ),
-                        })
-                        .await;
+            });
+            if !reuse_ok {
+                pending.clear_existing_cache();
+                if self.guest_stream.take().is_some() {
+                    self.unload_movie();
                 }
             }
-        }));
-    }
-
-    pub(super) fn handle_stream_answer(&mut self, answer: StreamAnswer) {
-        if self.view.role != Role::Host || !answer.valid() {
-            return;
-        }
-        if let Some(pending) = self.stream_pending.take() {
-            if pending.id == answer.id {
-                self.stream_waiting_since = None;
-                let task = pending.accept(answer, self.stream_tx.clone());
-                self.stream_task = Some(task);
-            } else {
-                self.stream_pending = Some(pending);
-            }
+            self.stream_waiting_since = None;
+            self.stream_task = Some(pending.connect(answer, self.stream_tx.clone()));
         }
     }
 
@@ -444,19 +418,6 @@ impl Worker {
     }
 
     pub(super) fn check_stream_timeout(&mut self) {
-        if self.pending_stream_request
-            && self.view.role == Role::Host
-            && self.view.connected
-            && self.local_media.is_some()
-            && !(self.view.stream.active && matches!(self.view.stream.phase, StreamPhase::Offering))
-            && self
-                .last_stream_request
-                .is_none_or(|at| at.elapsed() >= STREAM_REQUEST_COOLDOWN)
-        {
-            self.pending_stream_request = false;
-            self.last_stream_request = Some(Instant::now());
-            self.start_stream();
-        }
         if let Some(at) = self.stream_reconnect_at
             && Instant::now() >= at
         {
@@ -485,20 +446,28 @@ impl Worker {
 
     pub(super) fn stream_prep_event(&mut self, result: StreamPrepResult) {
         match result {
-            StreamPrepResult::HostReady { id, offer, pending } if id == self.stream_id => {
-                self.stream_pending = Some(*pending);
-                self.send(Message::StreamOffer(offer));
-            }
-            StreamPrepResult::GuestReady {
+            StreamPrepResult::HostReady {
                 id,
+                for_browser,
                 answer,
-                pending,
+                host,
             } if id == self.stream_id => {
-                self.send(Message::StreamAnswer(answer));
-                self.stream_task = Some(pending.connect(self.stream_tx.clone()));
+                self.stream_prep_task = None;
+                self.stream_waiting_since = None;
+                self.view.stream.phase = StreamPhase::Connecting;
+                if for_browser {
+                    self.web_remux_cache =
+                        Some((host.media_path().to_path_buf(), host.cached_media()));
+                    self.embedded_subtitles = Some(host.embedded_subtitles());
+                    self.embedded_subtitle_cache.clear();
+                }
+                self.send(Message::WebStreamAnswer(answer));
+                self.stream_task = Some(host.run(id, self.stream_tx.clone()));
             }
-            StreamPrepResult::WebReady { id, answer, host } if id == self.stream_id => {
-                self.web_stream_ready(*answer, *host);
+            StreamPrepResult::GuestReady { id, offer, pending } if id == self.stream_id => {
+                self.stream_prep_task = None;
+                self.stream_pending = Some(*pending);
+                self.send(Message::WebStreamOffer(offer));
             }
             StreamPrepResult::Failed { id, error } if id == self.stream_id => {
                 if self.view.role == Role::Guest && self.guest_stream.is_some() {
@@ -654,10 +623,11 @@ mod tests {
     }
 
     #[test]
-    fn an_offer_that_arrives_after_the_guest_stopped_is_refused() {
+    fn an_answer_that_arrives_after_the_guest_stopped_is_refused() {
         let (mut worker, mut rx) = connected_worker(Role::Guest);
-        worker.handle_stream_offer(StreamOffer {
+        worker.handle_web_stream_answer(WebStreamAnswer {
             id: 9,
+            sdp: "v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\na=fingerprint:sha-256 AA:BB\r\n".into(),
             media: Media {
                 hash: "a".repeat(64),
                 bytes: 4096,
@@ -666,8 +636,8 @@ mod tests {
             duration: 60.0,
             chunk_size: 4096,
             hash_table_digest: "b".repeat(64),
-            cert_fingerprint: "c".repeat(64),
-            candidates: vec!["127.0.0.1:4000".into()],
+            mse: None,
+            subtitle_tracks: Vec::new(),
         });
         assert!(!worker.view.stream.active);
         assert!(matches!(

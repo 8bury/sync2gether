@@ -18,12 +18,12 @@ mostram a interface; não demonstram reprodução ou sincronização real.*
 O sync2gether é um aplicativo de desktop para duas pessoas. Cada PC reproduz o
 filme com libmpv. Quando ambos têm a cópia local, a conexão envia apenas
 comandos e informações de sincronização; quando apenas o anfitrião tem o
-arquivo, o convidado pode assistir por **streaming P2P direto (QUIC cifrado)**
+arquivo, o convidado pode assistir por **streaming P2P direto (WebRTC cifrado)**
 sem passar vídeo pelo servidor relay.
 
 1. Uma pessoa clica em **Criar sala** e recebe um código como `4821-gato-lua`.
 2. Ela envia o código para a outra pessoa, que abre **Entrar com código**, digita e clica em **Entrar**.
-3. Cada pessoa escolhe sua cópia do filme — ou o convidado clica em **Assistir por streaming P2P**
+3. Cada pessoa escolhe sua cópia do filme, ou o convidado clica em **Assistir por streaming P2P**
    para receber o arquivo direto do anfitrião com cache progressivo em disco. Quando ambos estão prontos, qualquer participante pode clicar em
    **Começar a assistir** e os dois entram no player juntos.
 4. Play, pause e mudanças de posição acompanham os dois players. Volume,
@@ -42,10 +42,11 @@ que o anfitrião copia na sala: com a própria cópia do filme ou por streaming
 P2P direto (WebRTC). Também é possível **criar uma sala pelo navegador** para
 assistir com a própria cópia em ambos os lados (com convidado no app ou no
 navegador) ou **enviar o filme por streaming P2P (WebRTC)** direto da aba do
-navegador anfitrião para um convidado no navegador (incluindo MP4/WebM e MKV
-com vídeo H.264/HEVC e áudio AAC/Opus/MP3 reempacotado em WebAssembly). Para
-MKV com áudio AC-3/E-AC-3/DTS ou streaming para o app de desktop, use o app de
-desktop como anfitrião; veja [Navegador](docs/navegador.md).
+navegador anfitrião para um convidado no navegador ou no app de desktop
+(incluindo MP4/WebM e MKV com vídeo H.264/HEVC e áudio AAC/Opus/MP3
+reempacotado em WebAssembly para convidados no navegador). Para MKV com áudio
+AC-3/E-AC-3/DTS assistido no navegador, use o app de desktop como anfitrião;
+veja [Navegador](docs/navegador.md).
 
 A interface está disponível em português (Brasil) e inglês. Na primeira
 abertura, o app segue o idioma do sistema (inglês quando ele não é português);

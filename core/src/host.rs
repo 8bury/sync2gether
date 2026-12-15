@@ -1,65 +1,14 @@
+pub use crate::driver::{
+    BUFFER_MIN_CLEAR_MS, BUFFER_RESUME_SECS, CORRECT_FRESH_MS, MIN_SCHEDULE_LEAD_MS, PlayerCommand,
+    PlayerStatus, STATUS_FRESH_MS,
+};
 use crate::{
-    protocol::{
-        Control, Media, Message, Playback, Presence, Side, Snapshot, StreamAnswer, WebStreamOffer,
-    },
+    driver::{BufferHint, BufferLatch, PlayerDriver, WatchingTracker},
+    protocol::{Control, Media, Message, Playback, Presence, Side, Snapshot, WebStreamOffer},
     session::Session,
-    sync::{Clock, Controller, Correction},
+    sync::Clock,
 };
 use serde::{Deserialize, Serialize};
-
-pub const STATUS_FRESH_MS: f64 = 1500.0;
-pub const CORRECT_FRESH_MS: f64 = 350.0;
-pub const BUFFER_RESUME_SECS: f64 = 3.0;
-pub const BUFFER_MIN_CLEAR_MS: f64 = 1200.0;
-pub const MIN_SCHEDULE_LEAD_MS: f64 = 50.0;
-
-#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
-#[serde(default)]
-pub struct PlayerStatus {
-    pub generation: u64,
-    pub measured_ms: f64,
-    pub position: f64,
-    pub duration: f64,
-    pub speed: f64,
-    pub paused: bool,
-    pub seeking: bool,
-    pub loaded: bool,
-    pub buffering: bool,
-    pub blocked: bool,
-    pub ended: bool,
-    pub cache_time: f64,
-}
-
-impl Default for PlayerStatus {
-    fn default() -> Self {
-        Self {
-            generation: 0,
-            measured_ms: 0.0,
-            position: 0.0,
-            duration: 0.0,
-            speed: 1.0,
-            paused: true,
-            seeking: false,
-            loaded: false,
-            buffering: false,
-            blocked: false,
-            ended: false,
-            cache_time: 0.0,
-        }
-    }
-}
-
-impl PlayerStatus {
-    pub fn position_at(&self, now: f64) -> f64 {
-        (self.position
-            + if self.paused || self.seeking || self.blocked {
-                0.0
-            } else {
-                ((now - self.measured_ms) / 1000.0).max(0.0) * self.speed
-            })
-        .min(self.duration)
-    }
-}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PendingApproval {
@@ -72,16 +21,6 @@ pub struct ApprovalDecision {
     pub id: u64,
     pub name: String,
     pub accepted: bool,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum PlayerCommand {
-    Prepare { token: u64, position: f64 },
-    Schedule { token: u64, at_ms: f64 },
-    Pause { paused: bool },
-    Seek { position: f64 },
-    Speed { speed: f64 },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -100,49 +39,26 @@ pub enum HostOutput {
     ClearNotice,
     Disconnect,
     WebGuestJoined,
-    StreamRequest,
-    StreamAnswer(Box<StreamAnswer>),
     WebStreamOffer(Box<WebStreamOffer>),
     StreamStop { id: u64, ended: bool },
     SubtitleRequest { track: u8 },
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-enum BufferLatch {
-    #[default]
-    Idle,
-    Active,
-    Recovering(f64),
-}
-
 pub struct Host {
     session: Session,
     clock: Clock,
-    controller: Controller,
+    driver: PlayerDriver,
     snapshot: Option<Snapshot>,
     presence: Presence,
     player: PlayerStatus,
     generation: u64,
-    speed: f64,
-    requested: Option<u64>,
-    player_token: u64,
-    player_operation: Option<(u64, u64)>,
-    prepared: Option<u64>,
-    scheduled: Option<u64>,
-    starting: Option<u64>,
-    last_pause: Option<u64>,
-    failed: Option<u64>,
     recover: bool,
-    watching: bool,
-    watching_media: Option<Media>,
+    watching: WatchingTracker,
     buffer_latch: BufferLatch,
     fatal_error: bool,
     player_failed: bool,
     stream_errored: bool,
     peer_left: bool,
-    scheduled_start_ms: Option<f64>,
-    last_start_ms: Option<f64>,
-    last_start_id: Option<u64>,
     pending_approval: Option<PendingApproval>,
     outputs: Vec<HostOutput>,
 }
@@ -161,31 +77,18 @@ impl Host {
         Self {
             session,
             clock: Clock::host(),
-            controller: Controller::default(),
+            driver: PlayerDriver::default(),
             snapshot: None,
             presence: Presence::default(),
             player: PlayerStatus::default(),
             generation: 0,
-            speed: 1.0,
-            requested: None,
-            player_token: 0,
-            player_operation: None,
-            prepared: None,
-            scheduled: None,
-            starting: None,
-            last_pause: None,
-            failed: None,
             recover: false,
-            watching: false,
-            watching_media: None,
+            watching: WatchingTracker::default(),
             buffer_latch: BufferLatch::Idle,
             fatal_error: false,
             player_failed: false,
             stream_errored: false,
             peer_left: false,
-            scheduled_start_ms: None,
-            last_start_ms: None,
-            last_start_id: None,
             pending_approval: None,
             outputs: Vec::new(),
         }
@@ -229,10 +132,7 @@ impl Host {
         }
         if matches!(
             message,
-            Message::SubtitleChunk(_)
-                | Message::SubtitleClear
-                | Message::SubtitleFailed { .. }
-                | Message::WebStreamAnswer(_)
+            Message::SubtitleChunk(_) | Message::SubtitleClear | Message::SubtitleFailed { .. }
         ) {
             return self.session.state.guest.web_guest;
         }
@@ -240,7 +140,16 @@ impl Host {
     }
 
     pub fn watching(&self) -> bool {
-        self.watching
+        self.watching.watching
+    }
+
+    pub fn watching_media(&self) -> Option<&Media> {
+        self.watching.media.as_ref()
+    }
+
+    pub fn set_watching(&mut self, watching: bool, media: Option<Media>) {
+        self.watching.watching = watching;
+        self.watching.media = media;
     }
 
     pub fn peer_left(&self) -> bool {
@@ -248,15 +157,15 @@ impl Host {
     }
 
     pub fn scheduled_start_ms(&self) -> Option<f64> {
-        self.scheduled_start_ms
+        self.driver.scheduled_start_ms
     }
 
     pub fn last_start_ms(&self) -> Option<f64> {
-        self.last_start_ms
+        self.driver.last_start_ms
     }
 
     pub fn last_start_id(&self) -> Option<u64> {
-        self.last_start_id
+        self.driver.last_start_id
     }
 
     pub fn pending_approval(&self) -> Option<&PendingApproval> {
@@ -293,8 +202,7 @@ impl Host {
     pub fn begin_loading(&mut self, generation: u64, now: f64) {
         self.generation = generation;
         self.player_failed = false;
-        self.watching = false;
-        self.watching_media = None;
+        self.watching.reset();
         self.buffer_latch = BufferLatch::Idle;
         self.control(Control::Pause, Side::Host, now);
         self.reset_operation(now);
@@ -337,8 +245,7 @@ impl Host {
             && let Some(pending) = self.pending_approval.take()
         {
             if accept {
-                self.watching = false;
-                self.watching_media = None;
+                self.watching.reset();
             }
             Some(ApprovalDecision {
                 id: pending.id,
@@ -351,7 +258,7 @@ impl Host {
     }
 
     pub fn on_connected(&mut self, now: f64) {
-        if self.watching {
+        if self.watching.watching {
             self.outputs
                 .push(HostOutput::Notice(HostNotice::Reconnected));
         }
@@ -366,11 +273,9 @@ impl Host {
     pub fn on_disconnected(&mut self, now: f64) {
         self.snapshot = None;
         self.session.disconnect(now);
-        self.reset_operation(now);
-        self.last_start_ms = None;
-        self.last_start_id = None;
-        self.failed = None;
-        self.scheduled_start_ms = None;
+        let outputs = &mut self.outputs;
+        self.driver
+            .on_disconnected(now, &mut |cmd| outputs.push(HostOutput::Player(cmd)));
     }
 
     pub fn on_peer_left(&mut self, now: f64) {
@@ -411,22 +316,16 @@ impl Host {
                     sent_host_ms: now,
                 });
             }
-            Message::StreamRequest => {
-                self.outputs.push(HostOutput::StreamRequest);
-            }
-            Message::WebStreamOffer(offer) => {
-                if offer.valid() && self.session.state.guest.web_guest {
-                    self.outputs.push(HostOutput::WebStreamOffer(offer));
-                }
+            Message::StreamRequest => {}
+            Message::WebStreamOffer(offer) if offer.valid() => {
+                self.outputs.push(HostOutput::WebStreamOffer(offer));
             }
             Message::SubtitleRequest { track } => {
                 if self.session.connected && self.session.state.guest.web_guest {
                     self.outputs.push(HostOutput::SubtitleRequest { track });
                 }
             }
-            Message::StreamAnswer(answer) if answer.valid() => {
-                self.outputs.push(HostOutput::StreamAnswer(answer));
-            }
+            Message::StreamAnswer(answer) if answer.valid() => {}
             Message::StreamStop { id, ended } => {
                 self.outputs.push(HostOutput::StreamStop { id, ended });
             }
@@ -442,17 +341,14 @@ impl Host {
             return;
         }
         self.outputs.push(HostOutput::ClearNotice);
-        if matches!(control, Control::Play)
-            && !self.player.buffering
-            && matches!(self.buffer_latch, BufferLatch::Recovering(_))
-        {
-            self.buffer_latch = BufferLatch::Idle;
+        if matches!(control, Control::Play) {
+            self.buffer_latch.clear_on_play(self.player.buffering);
         }
         self.refresh_presence(now);
         if self.session.request(control, by, now) {
             if matches!(control, Control::Play) {
-                self.watching = true;
-                self.watching_media = self.presence.media.clone();
+                self.watching.watching = true;
+                self.watching.media = self.presence.media.clone();
             }
             self.publish(now);
         }
@@ -469,7 +365,7 @@ impl Host {
         self.player = status;
         self.refresh_presence(now);
         if self.presence.blocked
-            && let Some(id) = self.starting
+            && let Some(id) = self.driver.starting
         {
             self.operation_failed(id, now);
         }
@@ -477,12 +373,7 @@ impl Host {
     }
 
     pub fn player_prepared(&mut self, token: u64, now: f64) {
-        if self
-            .player_operation
-            .is_some_and(|(current, wire)| current == token && self.requested == Some(wire))
-        {
-            let id = self.player_operation.unwrap().1;
-            self.prepared = Some(id);
+        if let Some(id) = self.driver.player_prepared(token) {
             self.session.prepared(id, false, now);
             self.publish(now);
         }
@@ -490,23 +381,12 @@ impl Host {
     }
 
     pub fn player_started(&mut self, token: u64, at_ms: f64, now: f64) {
-        if self
-            .player_operation
-            .is_some_and(|(current, wire)| current == token && self.scheduled == Some(wire))
-        {
-            let id = self.player_operation.unwrap().1;
-            self.last_start_ms = self.clock.host_now(at_ms);
-            self.last_start_id = Some(id);
-            self.starting = None;
-            self.controller.reset(now);
-        }
+        self.driver.player_started(token, at_ms, &self.clock, now);
         self.progress(now);
     }
 
     pub fn player_missed(&mut self, token: u64, now: f64) {
-        if let Some((current, wire)) = self.player_operation
-            && current == token
-        {
+        if let Some(wire) = self.driver.player_missed(token) {
             self.operation_failed(wire, now);
         }
         self.progress(now);
@@ -531,29 +411,11 @@ impl Host {
 
     pub fn refresh_presence(&mut self, now: f64) {
         let p = &self.player;
-        if !p.loaded || p.ended || (self.stream_errored && !p.buffering) {
-            self.buffer_latch = BufferLatch::Idle;
-        } else if p.buffering {
-            self.buffer_latch = BufferLatch::Active;
-        } else {
-            if matches!(self.buffer_latch, BufferLatch::Active) {
-                self.buffer_latch = BufferLatch::Recovering(now);
-            }
-            if let BufferLatch::Recovering(cleared_at) = self.buffer_latch {
-                let demux_ahead = (p.cache_time - p.position).max(0.0);
-                let remaining_media = if p.duration > 0.0 {
-                    (p.duration - p.position - 0.5).max(0.0)
-                } else {
-                    BUFFER_RESUME_SECS
-                };
-                let target_secs = BUFFER_RESUME_SECS.min(remaining_media.max(0.5));
-                if demux_ahead >= target_secs.min(2.0) || now - cleared_at >= BUFFER_MIN_CLEAR_MS {
-                    self.buffer_latch = BufferLatch::Idle;
-                }
-            }
-        }
-        self.presence.buffering =
-            p.loaded && !p.ended && !matches!(self.buffer_latch, BufferLatch::Idle);
+        let hint = BufferHint {
+            stream_errored: self.stream_errored,
+            ..BufferHint::default()
+        };
+        self.presence.buffering = self.buffer_latch.update(p, hint, now);
         self.presence.ready = p.loaded
             && p.generation == self.generation
             && self.presence.media.is_some()
@@ -590,55 +452,28 @@ impl Host {
     }
 
     pub fn apply_snapshot(&mut self, state: Snapshot, now: f64) {
-        let media_changed = self.snapshot.as_ref().is_some_and(|old| {
-            let host_changed = old.host.media != state.host.media
-                && !(old.host.media.is_none()
-                    && state.host.media.is_some()
-                    && state.host.media == self.watching_media);
-            let guest_changed = old.guest.media != state.guest.media
-                && !(old.guest.media.is_none()
-                    && state.guest.media.is_some()
-                    && state.guest.media == self.watching_media);
-            host_changed || guest_changed
-        });
-        let switched_away = self.watching_media.as_ref().is_some_and(|watching| {
-            state.host.media.as_ref().is_some_and(|m| m != watching)
-                || state.guest.media.as_ref().is_some_and(|m| m != watching)
-        });
-        if media_changed
-            || switched_away
-            || (self.watching && (state.host.loading || state.guest.loading))
-        {
-            self.watching = false;
-            self.watching_media = None;
-        }
-        if !state.paused || state.transition.as_ref().is_some_and(|t| t.resume) {
-            self.watching = true;
-            self.watching_media = state.host.media.clone();
-        }
+        self.watching.update(self.snapshot.as_ref(), &state);
         self.snapshot = Some(state.clone());
         if let Some(t) = &state.transition {
-            if self.failed == Some(t.id) {
+            if self.driver.failed == Some(t.id) {
                 return;
             }
-            if self.requested != Some(t.id) {
-                self.reset_operation(now);
-                self.requested = Some(t.id);
-                self.player_token += 1;
-                self.player_operation = Some((self.player_token, t.id));
+            let began = {
+                let outputs = &mut self.outputs;
+                self.driver
+                    .begin_prepare(t.id, t.position, now, &mut |cmd| {
+                        outputs.push(HostOutput::Player(cmd))
+                    })
+            };
+            if began {
                 self.outputs.push(HostOutput::ClearNotice);
-                self.player_cmd(PlayerCommand::Prepare {
-                    token: self.player_token,
-                    position: t.position,
-                });
-                self.speed = 1.0;
             }
             if let Some(start) = t.start_at_ms {
-                if self.prepared != Some(t.id) {
+                if self.driver.prepared != Some(t.id) {
                     self.operation_failed(t.id, now);
                     return;
                 }
-                if self.scheduled != Some(t.id) && self.session.host_can_arm() {
+                if self.driver.scheduled != Some(t.id) && self.session.host_can_arm() {
                     let Some(host_now) = self.clock.host_now(now) else {
                         self.operation_failed(t.id, now);
                         return;
@@ -647,23 +482,20 @@ impl Host {
                         self.operation_failed(t.id, now);
                         return;
                     }
-                    let token = self.player_operation.unwrap().0;
-                    self.scheduled = Some(t.id);
-                    self.starting = Some(t.id);
-                    self.scheduled_start_ms = Some(start);
-                    self.player_cmd(PlayerCommand::Schedule {
-                        token,
-                        at_ms: now + (start - host_now),
-                    });
+                    let outputs = &mut self.outputs;
+                    self.driver
+                        .arm_schedule(t.id, start, now + (start - host_now), &mut |cmd| {
+                            outputs.push(HostOutput::Player(cmd))
+                        });
                 }
             }
         } else if state.paused {
-            if self.last_pause != Some(state.revision) {
-                self.reset_operation(now);
-                self.last_pause = Some(state.revision);
-            }
+            let outputs = &mut self.outputs;
+            self.driver.on_paused(state.revision, now, &mut |cmd| {
+                outputs.push(HostOutput::Player(cmd))
+            });
         } else {
-            self.clear_operation();
+            self.driver.clear_operation();
         }
     }
 
@@ -685,84 +517,40 @@ impl Host {
     }
 
     pub fn correct(&mut self, now: f64) {
-        let Some(state) = self.snapshot.clone() else {
-            return;
-        };
-        if state.transition.is_some()
-            || !self.presence.ready
-            || self.player.seeking
-            || now - self.player.measured_ms > CORRECT_FRESH_MS
-        {
-            self.set_speed(1.0);
-            return;
-        }
-        let Some(host_now) = self.clock.host_now(now) else {
-            self.set_speed(1.0);
-            return;
-        };
-        let matched = state.host.media.is_some() && state.host.media == state.guest.media;
-        if !matched {
-            self.set_speed(1.0);
-            return;
-        }
-        let actual = self.player.position_at(now);
-        let target = state.position_at(host_now);
-        match self.controller.update(actual, target, state.paused, now) {
-            Correction::Seek(p) => {
-                self.player_cmd(PlayerCommand::Seek {
-                    position: p.min(self.player.duration),
-                });
-                self.set_speed(1.0);
-            }
-            Correction::Speed(speed) => self.set_speed(speed),
-            Correction::None => self.set_speed(1.0),
-        }
+        let outputs = &mut self.outputs;
+        self.driver.correct(
+            self.snapshot.as_ref(),
+            &self.player,
+            self.presence.ready,
+            &self.clock,
+            now,
+            &mut |cmd| outputs.push(HostOutput::Player(cmd)),
+        );
     }
 
     pub fn reset_operation(&mut self, now: f64) {
-        self.requested = None;
-        self.player_operation = None;
-        self.prepared = None;
-        self.scheduled = None;
-        self.starting = None;
-        self.last_pause = None;
-        self.controller.reset(now);
-        self.player_cmd(PlayerCommand::Pause { paused: true });
-        self.set_speed(1.0);
-    }
-
-    fn clear_operation(&mut self) {
-        self.requested = None;
-        self.prepared = None;
-        self.starting = None;
+        let outputs = &mut self.outputs;
+        self.driver
+            .reset_operation(now, &mut |cmd| outputs.push(HostOutput::Player(cmd)));
     }
 
     fn operation_failed(&mut self, id: u64, now: f64) {
-        if self.requested != Some(id) && self.scheduled != Some(id) {
-            return;
+        let failed = {
+            let outputs = &mut self.outputs;
+            self.driver
+                .fail_operation(id, now, &mut |cmd| outputs.push(HostOutput::Player(cmd)))
+        };
+        if failed {
+            self.outputs
+                .push(HostOutput::Notice(HostNotice::StartCancelled));
+            self.session.fail(id, now);
+            self.publish(now);
         }
-        self.reset_operation(now);
-        self.failed = Some(id);
-        self.outputs
-            .push(HostOutput::Notice(HostNotice::StartCancelled));
-        self.session.fail(id, now);
-        self.publish(now);
     }
 
     fn send(&mut self, message: Message) {
         if self.can_send(&message) {
             self.outputs.push(HostOutput::Send(message));
-        }
-    }
-
-    fn player_cmd(&mut self, command: PlayerCommand) {
-        self.outputs.push(HostOutput::Player(command));
-    }
-
-    fn set_speed(&mut self, speed: f64) {
-        if (self.speed - speed).abs() > 0.0001 {
-            self.player_cmd(PlayerCommand::Speed { speed });
-            self.speed = speed;
         }
     }
 }
@@ -1263,7 +1051,7 @@ mod tests {
         assert!(!host.can_send(&Message::SubtitleChunk(Box::new(chunk.clone()))));
         assert!(!host.can_send(&Message::SubtitleClear));
         assert!(!host.can_send(&Message::SubtitleFailed { track: 0 }));
-        assert!(!host.can_send(&Message::WebStreamAnswer(Box::new(answer.clone()))));
+        assert!(host.can_send(&Message::WebStreamAnswer(Box::new(answer.clone()))));
         assert!(host.can_send(&Message::StreamRequest));
 
         host.receive_message(Message::SubtitleRequest { track: 0 }, 100.0, 100.0);
@@ -1277,10 +1065,16 @@ mod tests {
         );
         let outputs = host.take_outputs();
         assert!(host.is_connected());
-        assert!(!outputs.iter().any(|o| matches!(
-            o,
-            HostOutput::SubtitleRequest { .. } | HostOutput::WebStreamOffer(_)
-        )));
+        assert!(
+            !outputs
+                .iter()
+                .any(|o| matches!(o, HostOutput::SubtitleRequest { .. }))
+        );
+        assert!(
+            outputs
+                .iter()
+                .any(|o| matches!(o, HostOutput::WebStreamOffer(o) if o.id == 7))
+        );
 
         host.receive_message(
             Message::Presence(Box::new(guest_presence(true))),

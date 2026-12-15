@@ -28,7 +28,12 @@ impl Worker {
         self.view.preparing = false;
         self.view.scheduled = false;
         self.view.peer_drift = None;
-        self.view.rtt_ms = self.clock.rtt_ms;
+        let clock = if self.view.role == Role::Host {
+            self.host.clock()
+        } else {
+            self.guest.clock()
+        };
+        self.view.rtt_ms = clock.rtt_ms;
         if let Some(state) = &self.snapshot {
             if self.view.connected {
                 let peer = if self.view.role == Role::Host {
@@ -59,7 +64,9 @@ impl Worker {
                             && !self.view.loading
                     }
                     Role::Guest => {
-                        state.host.media.is_some() && !state.host.loading && !state.host.web_host
+                        state.host.media.is_some()
+                            && !state.host.loading
+                            && (!state.host.web_host || state.host.web_stream)
                     }
                     Role::Local => false,
                 };
@@ -85,7 +92,7 @@ impl Worker {
                 && !state.guest.blocked
                 && !state.host.buffering
                 && !state.guest.buffering
-                && self.clock.ready(self.now());
+                && clock.ready(self.now());
             self.view.preparing = state
                 .transition
                 .as_ref()
@@ -94,7 +101,7 @@ impl Worker {
                 .transition
                 .as_ref()
                 .is_some_and(|t| t.start_at_ms.is_some());
-            if let Some(now) = self.clock.host_now(self.now()) {
+            if let Some(now) = clock.host_now(self.now()) {
                 self.view.drift = state.position_at(now) - self.view.player.position_at(self.now());
                 let peer = if self.view.role == Role::Host {
                     &state.guest
@@ -235,7 +242,8 @@ mod tests {
         playing.paused = false;
         playing.host.media = Some(movie.clone());
         playing.guest.media = Some(movie.clone());
-        worker.apply_snapshot(playing.clone());
+        worker.host.apply_snapshot(playing.clone(), worker.now());
+        worker.flush_host();
         assert!(worker.view.watching);
 
         worker.disconnected();
@@ -247,7 +255,8 @@ mod tests {
         reconnect_initial.host.media = Some(movie.clone());
         reconnect_initial.guest.media = None;
         worker.view.connected = true;
-        worker.apply_snapshot(reconnect_initial);
+        worker.host.apply_snapshot(reconnect_initial, worker.now());
+        worker.flush_host();
         assert!(worker.view.watching);
 
         let mut reconnect_restored = Session::default().state;
@@ -267,7 +276,8 @@ mod tests {
             complete: false,
             cached_ranges: vec![(0, 250)],
         });
-        worker.apply_snapshot(reconnect_restored);
+        worker.host.apply_snapshot(reconnect_restored, worker.now());
+        worker.flush_host();
         assert!(worker.view.watching);
         worker.update_view();
         assert!(worker.view.peer_buffering);
@@ -282,7 +292,8 @@ mod tests {
         switched.paused = true;
         switched.host.media = Some(movie);
         switched.guest.media = Some(other);
-        worker.apply_snapshot(switched);
+        worker.host.apply_snapshot(switched, worker.now());
+        worker.flush_host();
         assert!(!worker.view.watching);
     }
 
@@ -350,9 +361,9 @@ mod tests {
     }
 
     #[test]
-    fn host_transient_stream_timeout_does_not_send_stream_stop_and_queues_cooldown_requests() {
+    fn host_transient_stream_timeout_does_not_send_stream_stop_and_rate_limits_offers() {
         use crate::{
-            protocol::{Media, Message},
+            protocol::{Media, Message, WebStreamOffer},
             stream::{ChunkIndex, StreamPhase},
         };
         let (player, _commands) = player::Player::test_channel();
@@ -383,14 +394,23 @@ mod tests {
             bytes: 4096,
         });
         worker.presence.file_name = Some("movie.mkv".into());
-        worker.last_stream_request = Some(Instant::now());
-        worker.handle_stream_request();
-        assert!(worker.pending_stream_request);
+        worker.last_web_offer = Some(Instant::now());
+        worker.stream_task = Some(
+            tokio::runtime::Runtime::new()
+                .unwrap()
+                .spawn(std::future::pending()),
+        );
+        worker.handle_web_stream_offer(WebStreamOffer {
+            id: 99,
+            sdp: "v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\na=fingerprint:sha-256 AA:BB\r\n".into(),
+        });
         assert!(matches!(
             rx.try_recv(),
-            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+            Ok(Message::StreamStop {
+                id: 99,
+                ended: false
+            })
         ));
-        let _ = Message::StreamRequest;
     }
 
     #[test]

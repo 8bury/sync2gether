@@ -474,20 +474,38 @@ impl ChunkCache {
         }
     }
 
+    pub fn try_next_chunk(&self) -> Option<(u32, bool)> {
+        let mut state = self.state.lock().unwrap();
+        if state.closed.is_some() || state.chunks_cached >= u64::from(self.chunks_total) {
+            return None;
+        }
+        let (idx, urgent) = pick_next_with_kind(&mut state, self.chunks_total)?;
+        state.in_flight.insert(idx);
+        Some((idx, urgent))
+    }
+
+    pub fn has_pending_urgent(&self) -> bool {
+        let state = self.state.lock().unwrap();
+        state.closed.is_none()
+            && state.urgent.iter().any(|&idx| {
+                idx < self.chunks_total
+                    && !bit_get(&state.bitmap, idx)
+                    && !state.in_flight.contains(&idx)
+            })
+    }
+
+    pub fn work_notified(&self) -> tokio::sync::futures::Notified<'_> {
+        self.work_available.notified()
+    }
+
     pub async fn next_chunk_to_fetch(&self) -> Option<u32> {
         loop {
             let notified = self.work_available.notified();
-            {
-                let mut state = self.state.lock().unwrap();
-                if state.closed.is_some() {
-                    return None;
-                }
-                if state.chunks_cached < u64::from(self.chunks_total)
-                    && let Some(idx) = pick_next(&mut state, self.chunks_total)
-                {
-                    state.in_flight.insert(idx);
-                    return Some(idx);
-                }
+            if let Some((idx, _)) = self.try_next_chunk() {
+                return Some(idx);
+            }
+            if self.state.lock().unwrap().closed.is_some() {
+                return None;
             }
             notified.await;
         }
@@ -672,10 +690,10 @@ pub fn summarize_bitmap(bitmap: &[u8], chunks_total: u32) -> Vec<(u16, u16)> {
     ranges
 }
 
-fn pick_next(state: &mut State, total: u32) -> Option<u32> {
+fn pick_next_with_kind(state: &mut State, total: u32) -> Option<(u32, bool)> {
     while let Some(idx) = state.urgent.pop_front() {
         if idx < total && !bit_get(&state.bitmap, idx) && !state.in_flight.contains(&idx) {
-            return Some(idx);
+            return Some((idx, true));
         }
     }
     let lookahead_end = state
@@ -684,13 +702,13 @@ fn pick_next(state: &mut State, total: u32) -> Option<u32> {
         .min(total);
     for idx in state.cursor_chunk..lookahead_end {
         if !bit_get(&state.bitmap, idx) && !state.in_flight.contains(&idx) {
-            return Some(idx);
+            return Some((idx, false));
         }
     }
     for offset in 0..total {
         let idx = (lookahead_end + offset) % total;
         if !bit_get(&state.bitmap, idx) && !state.in_flight.contains(&idx) {
-            return Some(idx);
+            return Some((idx, false));
         }
     }
     None

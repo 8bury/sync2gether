@@ -1,5 +1,8 @@
 use std::{fs, path::PathBuf, sync::Arc, time::Duration};
-use sync2gether::stream::{CHUNK_SIZE, ChunkIndex, StreamEvent, StreamPhase, guest, host};
+use sync2gether::{
+    protocol::{Media, WebStreamAnswer},
+    stream::{CHUNK_SIZE, ChunkIndex, StreamEvent, StreamPhase, guest, webrtc},
+};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpStream,
@@ -34,8 +37,51 @@ async fn http_range(url: &str, start: u64, end: u64) -> Vec<u8> {
     resp[split + 4..].to_vec()
 }
 
+fn make_answer(
+    id: u64,
+    sdp: String,
+    media: Media,
+    file_name: &str,
+    duration: f64,
+    host: &webrtc::WebHost,
+) -> WebStreamAnswer {
+    WebStreamAnswer {
+        id,
+        sdp,
+        media,
+        file_name: file_name.into(),
+        duration,
+        chunk_size: host.chunk_size(),
+        hash_table_digest: host.digest().to_owned(),
+        mse: host.mse_info(),
+        subtitle_tracks: host.subtitle_tracks(),
+    }
+}
+
+fn tamper_sdp_fingerprint(sdp: &str) -> String {
+    sdp.lines()
+        .map(|line| {
+            if let Some(prefix) = line.strip_prefix("a=fingerprint:sha-256 ") {
+                let mut bytes: Vec<String> = prefix.split(':').map(str::to_owned).collect();
+                if let Some(first) = bytes.first_mut() {
+                    *first = if first == "00" {
+                        "FF".into()
+                    } else {
+                        "00".into()
+                    };
+                }
+                format!("a=fingerprint:sha-256 {}", bytes.join(":"))
+            } else {
+                line.to_owned()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\r\n")
+        + "\r\n"
+}
+
 #[tokio::test]
-async fn quic_p2p_streams_random_ranges_survives_host_disconnect_when_complete() {
+async fn webrtc_p2p_streams_random_ranges_survives_host_disconnect_when_complete() {
     let size = (CHUNK_SIZE as usize) * 6 + 13_371;
     let (path, original) = write_fixture("movie.mkv", size);
     let (media, index) = ChunkIndex::compute_file(&path, CHUNK_SIZE).unwrap();
@@ -44,28 +90,24 @@ async fn quic_p2p_streams_random_ranges_survives_host_disconnect_when_complete()
     let (host_tx, mut host_rx) = mpsc::channel(32);
     let (guest_tx, mut guest_rx) = mpsc::channel(32);
 
-    let (offer, host_pending) = host::prepare(
-        1,
-        path.clone(),
-        media.clone(),
-        "movie.mkv".into(),
-        120.0,
-        index.clone(),
-        false,
-    )
-    .await
-    .unwrap();
-    assert!(offer.valid());
-
     let cache_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".cache/stream-e2e-cache");
     let _ = fs::remove_dir_all(&cache_dir);
 
-    let (answer, guest_pending) = guest::prepare(offer, false, Some(cache_dir.clone()))
-        .await
-        .unwrap();
+    let (offer, guest_pending) =
+        guest::prepare_offer(1, false, true, Some(cache_dir.clone()), None)
+            .await
+            .unwrap();
+    assert!(offer.valid());
+
+    let (sdp, host) =
+        webrtc::prepare_raw(&offer.sdp, path.clone(), index.clone(), 120.0, false, true)
+            .await
+            .unwrap();
+    let answer = make_answer(1, sdp, media.clone(), "movie.mkv", 120.0, &host);
     assert!(answer.valid());
-    let host_task = host_pending.accept(answer, host_tx);
-    let guest_task = guest_pending.connect(guest_tx);
+
+    let host_task = host.run(1, host_tx);
+    let guest_task = guest_pending.connect(answer, guest_tx);
 
     let ready_url = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
@@ -161,26 +203,21 @@ async fn mismatched_full_file_hash_wipes_poisoned_cache_and_fails() {
     let (host_tx, _host_rx) = mpsc::channel(16);
     let (guest_tx, mut guest_rx) = mpsc::channel(16);
 
-    let (offer, host_pending) = host::prepare(
-        10,
-        path.clone(),
-        media,
-        "poison.mkv".into(),
-        30.0,
-        Arc::new(index),
-        false,
-    )
-    .await
-    .unwrap();
-
     let cache_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".cache/stream-poison-cache");
     let _ = fs::remove_dir_all(&cache_dir);
 
-    let (answer, guest_pending) = guest::prepare(offer, false, Some(cache_dir.clone()))
-        .await
-        .unwrap();
-    let host_task = host_pending.accept(answer, host_tx);
-    let guest_task = guest_pending.connect(guest_tx);
+    let (offer, guest_pending) =
+        guest::prepare_offer(10, false, true, Some(cache_dir.clone()), None)
+            .await
+            .unwrap();
+    let (sdp, host) =
+        webrtc::prepare_raw(&offer.sdp, path.clone(), Arc::new(index), 30.0, false, true)
+            .await
+            .unwrap();
+    let answer = make_answer(10, sdp, media, "poison.mkv", 30.0, &host);
+
+    let host_task = host.run(10, host_tx);
+    let guest_task = guest_pending.connect(answer, guest_tx);
 
     let failed = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
@@ -218,26 +255,21 @@ async fn aborting_guest_stops_transfer_and_notifies_host() {
     let (host_tx, mut host_rx) = mpsc::channel(32);
     let (guest_tx, mut guest_rx) = mpsc::channel(32);
 
-    let (offer, host_pending) = host::prepare(
-        11,
-        path.clone(),
-        media,
-        "abort.mkv".into(),
-        60.0,
-        Arc::new(index),
-        false,
-    )
-    .await
-    .unwrap();
-
     let cache_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".cache/stream-abort-cache");
     let _ = fs::remove_dir_all(&cache_dir);
 
-    let (answer, guest_pending) = guest::prepare(offer, false, Some(cache_dir.clone()))
-        .await
-        .unwrap();
-    let host_task = host_pending.accept(answer, host_tx);
-    let guest_task = guest_pending.connect(guest_tx);
+    let (offer, guest_pending) =
+        guest::prepare_offer(11, false, true, Some(cache_dir.clone()), None)
+            .await
+            .unwrap();
+    let (sdp, host) =
+        webrtc::prepare_raw(&offer.sdp, path.clone(), Arc::new(index), 60.0, false, true)
+            .await
+            .unwrap();
+    let answer = make_answer(11, sdp, media, "abort.mkv", 60.0, &host);
+
+    let host_task = host.run(11, host_tx);
+    let guest_task = guest_pending.connect(answer, guest_tx);
 
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
@@ -268,28 +300,24 @@ async fn aborting_guest_stops_transfer_and_notifies_host() {
 }
 
 #[tokio::test]
-async fn mismatched_tls_fingerprint_rejects_p2p_connection() {
+async fn mismatched_dtls_fingerprint_rejects_p2p_connection() {
     let (path, _) = write_fixture("reject.mkv", 64 * 1024);
     let (media, index) = ChunkIndex::compute_file(&path, CHUNK_SIZE).unwrap();
     let (host_tx, _host_rx) = mpsc::channel(16);
     let (guest_tx, mut guest_rx) = mpsc::channel(16);
 
-    let (mut offer, host_pending) = host::prepare(
-        2,
-        path.clone(),
-        media,
-        "reject.mkv".into(),
-        10.0,
-        Arc::new(index),
-        false,
-    )
-    .await
-    .unwrap();
+    let (offer, guest_pending) = guest::prepare_offer(2, false, true, None, None)
+        .await
+        .unwrap();
+    let (sdp, host) =
+        webrtc::prepare_raw(&offer.sdp, path.clone(), Arc::new(index), 10.0, false, true)
+            .await
+            .unwrap();
+    let mut answer = make_answer(2, sdp, media, "reject.mkv", 10.0, &host);
+    answer.sdp = tamper_sdp_fingerprint(&answer.sdp);
 
-    offer.cert_fingerprint = "0".repeat(64);
-    let (answer, guest_pending) = guest::prepare(offer, false, None).await.unwrap();
-    let host_task = host_pending.accept(answer, host_tx);
-    let guest_task = guest_pending.connect(guest_tx);
+    let host_task = host.run(2, host_tx);
+    let guest_task = guest_pending.connect(answer, guest_tx);
 
     let failed = tokio::time::timeout(Duration::from_secs(15), async {
         loop {
@@ -324,22 +352,17 @@ async fn guest_reconnects_reusing_live_cache_and_http_proxy_after_host_drop() {
 
     let (host_tx_1, _host_rx_1) = mpsc::channel(32);
     let (guest_tx_1, mut guest_rx_1) = mpsc::channel(32);
-    let (offer_1, host_pending_1) = host::prepare(
-        21,
-        path.clone(),
-        media.clone(),
-        "reconnect.mkv".into(),
-        60.0,
-        index.clone(),
-        false,
-    )
-    .await
-    .unwrap();
-    let (answer_1, guest_pending_1) = guest::prepare(offer_1, false, Some(cache_dir.clone()))
-        .await
-        .unwrap();
-    let host_task_1 = host_pending_1.accept(answer_1, host_tx_1);
-    let guest_task_1 = guest_pending_1.connect(guest_tx_1);
+    let (offer_1, guest_pending_1) =
+        guest::prepare_offer(21, false, true, Some(cache_dir.clone()), None)
+            .await
+            .unwrap();
+    let (sdp_1, host_1) =
+        webrtc::prepare_raw(&offer_1.sdp, path.clone(), index.clone(), 60.0, false, true)
+            .await
+            .unwrap();
+    let answer_1 = make_answer(21, sdp_1, media.clone(), "reconnect.mkv", 60.0, &host_1);
+    let host_task_1 = host_1.run(21, host_tx_1);
+    let guest_task_1 = guest_pending_1.connect(answer_1, guest_tx_1);
 
     let (url, cache, _proxy) = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
@@ -361,23 +384,22 @@ async fn guest_reconnects_reusing_live_cache_and_http_proxy_after_host_drop() {
 
     let (host_tx_2, _host_rx_2) = mpsc::channel(32);
     let (guest_tx_2, mut guest_rx_2) = mpsc::channel(32);
-    let (offer_2, host_pending_2) = host::prepare(
+    let (offer_2, guest_pending_2) = guest::prepare_offer(
         22,
-        path.clone(),
-        media.clone(),
-        "reconnect.mkv".into(),
-        60.0,
-        index.clone(),
         false,
+        true,
+        Some(cache_dir.clone()),
+        Some(cache.clone()),
     )
     .await
     .unwrap();
-    let (answer_2, guest_pending_2) =
-        guest::prepare_with_cache(offer_2, false, Some(cache_dir.clone()), Some(cache.clone()))
+    let (sdp_2, host_2) =
+        webrtc::prepare_raw(&offer_2.sdp, path.clone(), index.clone(), 60.0, false, true)
             .await
             .unwrap();
-    let host_task_2 = host_pending_2.accept(answer_2, host_tx_2);
-    let guest_task_2 = guest_pending_2.connect(guest_tx_2);
+    let answer_2 = make_answer(22, sdp_2, media.clone(), "reconnect.mkv", 60.0, &host_2);
+    let host_task_2 = host_2.run(22, host_tx_2);
+    let guest_task_2 = guest_pending_2.connect(answer_2, guest_tx_2);
 
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {

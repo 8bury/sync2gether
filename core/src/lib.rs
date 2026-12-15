@@ -2,7 +2,9 @@
 pub mod chunks;
 pub mod code;
 pub mod datachannel;
+pub mod driver;
 pub mod frame;
+pub mod guest;
 pub mod host;
 #[cfg(feature = "crypto")]
 pub mod link;

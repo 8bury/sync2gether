@@ -1,6 +1,7 @@
 use super::{JoinRequest, Role, Worker, parse_address, sync::to_host_player_status};
-use crate::{discovery, host::Host, network, protocol::Message, sync::Clock};
+use crate::{discovery, host::Host, network, protocol::Message};
 use std::future::Future;
+use sync2gether_core::guest::GuestCore;
 use tokio::sync::mpsc;
 
 pub(super) enum BackgroundResult {
@@ -95,9 +96,8 @@ impl Worker {
         self.clear_embedded_subtitles();
         self.disconnected();
         self.host = Host::default();
+        self.guest = GuestCore::new(false);
         self.view.watching = false;
-        self.watching_media = None;
-        self.buffer_latch = super::sync::BufferLatch::Idle;
         self.view.role = Role::Local;
         self.view.room_key.clear();
         self.view.internet = false;
@@ -135,6 +135,7 @@ impl Worker {
         } else {
             self.stream_invited = false;
             self.disconnected();
+            self.sync_host_inputs();
             self.host.on_peer_left(self.now());
             self.flush_host();
         }
@@ -160,7 +161,6 @@ impl Worker {
         self.drop_leftover_movie();
         let now = self.now();
         self.view.role = Role::Host;
-        self.clock = Clock::host();
         self.host = Host::new(self.view.player.position, now);
         self.sync_host_inputs();
         if self.view.player.loaded {
@@ -355,24 +355,21 @@ impl Worker {
                     self.outgoing = Some(tx);
                     self.view.connected = true;
                     self.view.error = None;
-                    self.clock = Clock::host();
                     self.sync_host_inputs();
                     self.host.on_connected(self.now());
                     self.flush_host();
                     return;
                 }
                 self.drop_leftover_movie();
-                if self.view.watching {
-                    self.view.notice = Some(crate::i18n::text().errors.reconnected.into());
-                }
-                self.disconnected();
+                self.on_control_disconnected();
+                self.subtitle_outbox.clear();
                 self.outgoing = Some(tx);
                 self.view.connected = true;
-                self.view.peer_left = false;
                 self.view.error = None;
                 self.on_control_reconnected();
-                self.refresh_presence();
-                self.send(Message::Presence(Box::new(self.presence.clone())));
+                self.sync_guest_inputs();
+                self.guest.on_connected(self.now());
+                self.flush_guest();
             }
             network::Event::Disconnected => self.disconnected(),
             network::Event::PeerLeft => self.peer_left(),
@@ -383,47 +380,19 @@ impl Worker {
             }
             network::Event::Message(message, received_at) => {
                 let received_ms = received_at.duration_since(self.origin).as_secs_f64() * 1000.0;
-                if self.view.role == Role::Host {
-                    self.sync_host_inputs();
-                    self.host.receive_message(*message, received_ms, self.now());
-                    self.flush_host();
-                    return;
-                }
-                match (self.view.role, *message) {
-                    (Role::Guest, Message::WebStreamAnswer(_)) => {}
-                    (Role::Guest, Message::SubtitleChunk(_)) => {}
-                    (Role::Guest, Message::SubtitleClear) => {}
-                    (Role::Guest, Message::SubtitleFailed { .. }) => {}
-                    (Role::Guest, Message::StreamOffer(offer)) if offer.valid() => {
-                        self.handle_stream_offer(*offer);
+                match self.view.role {
+                    Role::Host => {
+                        self.sync_host_inputs();
+                        self.host.receive_message(*message, received_ms, self.now());
+                        self.flush_host();
                     }
-                    (_, Message::StreamStop { id, ended }) => self.handle_stream_stop(id, ended),
-                    (Role::Guest, Message::State(state)) if state.valid() => {
-                        if self.snapshot.as_ref().is_none_or(|old| {
-                            state.revision >= old.revision && state.host_ms >= old.host_ms
-                        }) {
-                            self.apply_snapshot(*state);
-                        }
+                    Role::Guest => {
+                        self.sync_guest_inputs();
+                        self.guest
+                            .receive_message(*message, received_ms, self.now());
+                        self.flush_guest();
                     }
-                    (
-                        Role::Guest,
-                        Message::Pong {
-                            sent_ms,
-                            received_ms: t2,
-                            sent_host_ms: t3,
-                        },
-                    ) => {
-                        if let Some(index) = self
-                            .pings
-                            .iter()
-                            .position(|sent| (*sent - sent_ms).abs() < 0.001)
-                        {
-                            self.pings.remove(index);
-                            self.clock.sample(sent_ms, t2, t3, received_ms);
-                            self.refresh_presence();
-                        }
-                    }
-                    _ => self.disconnected(),
+                    Role::Local => {}
                 }
             }
         }
@@ -485,7 +454,17 @@ mod tests {
     #[test]
     fn a_movie_opened_before_creating_the_room_is_kept() {
         let (mut worker, _commands) = worker_with_movie();
+        worker.leave();
         worker.begin_host();
+        assert_eq!(worker.view.file.as_deref(), Some("filme.mkv"));
+        assert!(worker.presence.media.is_some());
+        assert!(worker.host.presence().media.is_some());
+    }
+
+    #[test]
+    fn a_movie_opened_before_joining_a_room_is_kept() {
+        let (mut worker, _commands) = worker_with_movie();
+        worker.leave();
         assert_eq!(worker.view.file.as_deref(), Some("filme.mkv"));
         assert!(worker.presence.media.is_some());
     }

@@ -4,7 +4,6 @@ mod stream;
 mod subtitle;
 mod sync;
 mod view;
-mod web_stream;
 
 use self::{
     files::FileResult,
@@ -17,8 +16,7 @@ use crate::{
     host::Host,
     network, player,
     protocol::{Control, Media, Message, PORT, Presence, Snapshot, StreamProgress, Verification},
-    stream::{ChunkIndex, StreamEvent, StreamTelemetry, host::HostPending, webrtc},
-    sync::{Clock, Controller},
+    stream::{ChunkIndex, StreamEvent, StreamTelemetry, guest::GuestPending, webrtc},
 };
 use std::{
     collections::VecDeque,
@@ -27,6 +25,7 @@ use std::{
     sync::{Arc, atomic::AtomicBool, mpsc as std_mpsc},
     time::{Duration, Instant},
 };
+use sync2gether_core::guest::GuestCore;
 use tokio::{sync::mpsc, task::JoinHandle};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -215,19 +214,9 @@ struct Worker {
     approval: Option<(u64, tokio::sync::oneshot::Sender<bool>)>,
     view: View,
     host: Host,
-    clock: Clock,
+    guest: GuestCore,
     snapshot: Option<Snapshot>,
     origin: Instant,
-    controller: Controller,
-    speed: f64,
-    requested: Option<u64>,
-    player_token: u64,
-    player_operation: Option<(u64, u64)>,
-    prepared: Option<u64>,
-    scheduled: Option<u64>,
-    starting: Option<u64>,
-    last_pause: Option<u64>,
-    failed: Option<u64>,
     network: Option<JoinHandle<()>>,
     farewell: Option<JoinHandle<()>>,
     net_rx: Option<mpsc::Receiver<network::Event>>,
@@ -239,25 +228,19 @@ struct Worker {
     previous_watching: Option<(bool, Option<Media>)>,
     file_cancel: Option<Arc<AtomicBool>>,
     fatal_error: Option<String>,
-    player_failed: bool,
     files: mpsc::Sender<FileResult>,
     file_rx: mpsc::Receiver<FileResult>,
-    pings: VecDeque<f64>,
-    watching_media: Option<Media>,
-    buffer_latch: sync::BufferLatch,
     local_media: Option<(PathBuf, Arc<ChunkIndex>)>,
     guest_stream: Option<GuestSession>,
     stream_id: u64,
-    stream_pending: Option<HostPending>,
+    stream_pending: Option<GuestPending>,
     stream_task: Option<JoinHandle<()>>,
     stream_prep_task: Option<JoinHandle<()>>,
     stream_waiting_since: Option<Instant>,
     stream_reconnect_at: Option<Instant>,
     stream_reconnect_attempts: u32,
-    pending_stream_request: bool,
     stream_invited: bool,
     leftover_movie: bool,
-    last_stream_request: Option<Instant>,
     last_web_offer: Option<Instant>,
     web_remux_cache: Option<(PathBuf, webrtc::CachedWebMedia)>,
     stream_tx: mpsc::Sender<StreamEvent>,
@@ -293,18 +276,8 @@ impl Worker {
                 ..Default::default()
             },
             host: Host::default(),
-            clock: Clock::default(),
+            guest: GuestCore::new(false),
             snapshot: None,
-            controller: Controller::default(),
-            speed: 1.0,
-            requested: None,
-            player_token: 0,
-            player_operation: None,
-            prepared: None,
-            scheduled: None,
-            starting: None,
-            last_pause: None,
-            failed: None,
             network: None,
             farewell: None,
             net_rx: None,
@@ -316,12 +289,8 @@ impl Worker {
             previous_watching: None,
             file_cancel: None,
             fatal_error: None,
-            player_failed: false,
             files,
             file_rx,
-            pings: VecDeque::new(),
-            watching_media: None,
-            buffer_latch: sync::BufferLatch::Idle,
             local_media: None,
             guest_stream: None,
             stream_id: 1,
@@ -331,10 +300,8 @@ impl Worker {
             stream_waiting_since: None,
             stream_reconnect_at: None,
             stream_reconnect_attempts: 0,
-            pending_stream_request: false,
             stream_invited: false,
             leftover_movie: false,
-            last_stream_request: None,
             last_web_offer: None,
             web_remux_cache: None,
             stream_tx,
@@ -363,10 +330,22 @@ impl Worker {
     }
 
     fn set_generation(&mut self, generation: u64) {
-        if generation != self.generation {
-            self.player_failed = false;
-        }
         self.generation = generation;
+        self.host.set_generation(generation);
+        self.guest.set_generation(generation);
+    }
+
+    fn watching_media(&self) -> Option<Media> {
+        match self.view.role {
+            Role::Host => self.host.watching_media().cloned(),
+            Role::Guest | Role::Local => self.guest.watching_media().cloned(),
+        }
+    }
+
+    fn set_watching(&mut self, watching: bool, media: Option<Media>) {
+        self.view.watching = watching;
+        self.host.set_watching(watching, media.clone());
+        self.guest.set_watching(watching, media);
     }
 
     fn send(&mut self, message: Message) {
@@ -381,29 +360,24 @@ impl Worker {
         }
     }
 
-    fn set_speed(&mut self, speed: f64) {
-        if (self.speed - speed).abs() > 0.0001 {
-            self.player(player::Command::Speed(speed));
-            self.speed = speed;
-        }
-    }
-
     fn reset_operation(&mut self) {
-        self.requested = None;
-        self.player_operation = None;
-        self.prepared = None;
-        self.scheduled = None;
-        self.starting = None;
-        self.last_pause = None;
-        self.controller.reset(self.now());
-        self.player(player::Command::Pause(true));
-        self.set_speed(1.0);
-    }
-
-    fn clear_operation(&mut self) {
-        self.requested = None;
-        self.prepared = None;
-        self.starting = None;
+        let now = self.now();
+        match self.view.role {
+            Role::Host => {
+                self.sync_host_inputs();
+                self.host.reset_operation(now);
+                self.flush_host();
+            }
+            Role::Guest => {
+                self.sync_guest_inputs();
+                self.guest.reset_operation(now);
+                self.flush_guest();
+            }
+            Role::Local => {
+                self.player(player::Command::Pause(true));
+                self.player(player::Command::Speed(1.0));
+            }
+        }
     }
 
     fn disconnected(&mut self) {
@@ -411,20 +385,21 @@ impl Worker {
         self.outgoing = None;
         self.subtitle_outbox.clear();
         self.view.connected = false;
-        self.pings.clear();
-        if self.view.role == Role::Host {
-            self.host.on_disconnected(self.now());
-            self.flush_host();
-            self.snapshot = None;
-            return;
+        let now = self.now();
+        match self.view.role {
+            Role::Host => {
+                self.sync_host_inputs();
+                self.host.on_disconnected(now);
+                self.flush_host();
+            }
+            Role::Guest => {
+                self.sync_guest_inputs();
+                self.guest.on_disconnected(now);
+                self.flush_guest();
+            }
+            Role::Local => {}
         }
-        self.clock = Clock::default();
         self.snapshot = None;
-        self.reset_operation();
-        self.view.last_start_ms = None;
-        self.view.last_start_id = None;
-        self.failed = None;
-        self.view.scheduled_start_ms = None;
     }
 
     async fn handle_command(&mut self, command: Command) -> bool {
@@ -502,21 +477,18 @@ impl Worker {
                     self.correct();
                 }
                 _ = heartbeat.tick() => {
-                    if self.view.role == Role::Host {
-                        self.sync_host_inputs();
-                        self.host.heartbeat(self.now());
-                        self.flush_host();
-                    } else {
-                        self.refresh_presence();
-                        if self.view.role == Role::Guest && self.view.connected {
-                            self.send(Message::Presence(Box::new(self.presence.clone())));
-                            let sent_ms = self.now();
-                            self.pings.push_back(sent_ms);
-                            while self.pings.len() > 16 {
-                                self.pings.pop_front();
-                            }
-                            self.send(Message::Ping { sent_ms });
+                    match self.view.role {
+                        Role::Host => {
+                            self.sync_host_inputs();
+                            self.host.heartbeat(self.now());
+                            self.flush_host();
                         }
+                        Role::Guest => {
+                            self.sync_guest_inputs();
+                            self.guest.heartbeat(self.now());
+                            self.flush_guest();
+                        }
+                        Role::Local => {}
                     }
                     self.update_view();
                     if views.send(self.view.clone()).is_err() {

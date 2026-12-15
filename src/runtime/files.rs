@@ -29,8 +29,7 @@ impl Worker {
         self.set_generation(self.view.player.generation);
         self.presence = self.previous.take().unwrap_or_default();
         if let Some((watching, media)) = self.previous_watching.take() {
-            self.view.watching = watching;
-            self.watching_media = media;
+            self.set_watching(watching, media);
         }
     }
 
@@ -51,14 +50,14 @@ impl Worker {
             return;
         }
         self.previous = Some(self.presence.clone());
-        self.previous_watching = Some((self.view.watching, self.watching_media.clone()));
+        self.previous_watching = Some((self.view.watching, self.watching_media()));
         self.next_generation += 1;
         self.set_generation(self.next_generation);
         let generation = self.generation;
         self.view.loading = true;
-        self.view.watching = false;
-        self.watching_media = None;
-        self.buffer_latch = super::sync::BufferLatch::Idle;
+        self.set_watching(false, None);
+        self.host.reset_buffer_latch();
+        self.guest.reset_buffer_latch();
         self.view.error = None;
         self.view.pending_file = None;
         self.view.verification = None;
@@ -127,6 +126,7 @@ impl Worker {
             }
         });
         if self.view.role == super::Role::Host {
+            self.sync_host_inputs();
             self.host.begin_loading(self.generation, self.now());
             self.flush_host();
         } else {
@@ -271,8 +271,7 @@ mod tests {
         worker.view.player.generation = 4;
         worker.view.player.loaded = true;
         worker.view.loading = true;
-        worker.view.watching = false;
-        worker.watching_media = None;
+        worker.set_watching(false, None);
         worker.generation = 5;
         worker.previous = Some(Presence {
             media: Some(media.clone()),
@@ -297,7 +296,7 @@ mod tests {
             event: FileEvent::Finished(Ok(None)),
         });
         assert!(worker.view.watching);
-        assert_eq!(worker.watching_media.as_ref(), Some(&media));
+        assert_eq!(worker.watching_media().as_ref(), Some(&media));
         assert_eq!(worker.generation, 4);
         assert!(worker.previous_watching.is_none());
     }
@@ -317,7 +316,7 @@ mod tests {
         });
         assert_eq!(worker.view.error.as_deref(), Some("failed"));
         assert!(worker.view.watching);
-        assert_eq!(worker.watching_media.as_ref(), Some(&media));
+        assert_eq!(worker.watching_media().as_ref(), Some(&media));
     }
 
     #[test]
@@ -331,7 +330,7 @@ mod tests {
         pending_open_with_a_playing_movie(&mut worker, &media);
         worker.cancel_open();
         assert!(worker.view.watching);
-        assert_eq!(worker.watching_media.as_ref(), Some(&media));
+        assert_eq!(worker.watching_media().as_ref(), Some(&media));
         assert!(worker.previous_watching.is_none());
     }
 }

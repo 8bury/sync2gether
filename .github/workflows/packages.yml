@@ -229,16 +229,20 @@ jobs:
             runner: macos-15
             target: aarch64-apple-darwin
             lto: thin
+            deps: homebrew
           - arch: x86_64
             runner: macos-15-intel
             target: x86_64-apple-darwin
             lto: "false"
+            deps: macports
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     env:
       CARGO_INCREMENTAL: 0
       CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 16
       CARGO_PROFILE_RELEASE_LTO: ${{ matrix.lto }}
+      SYNC2GETHER_MACOS_DEPS: ${{ matrix.deps }}
+      MACPORTS_VERSION: 2.12.7
       HOMEBREW_NO_AUTO_UPDATE: 1
       HOMEBREW_NO_INSTALL_CLEANUP: 1
       HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: 1
@@ -253,9 +257,26 @@ jobs:
           shared-key: release-macos-${{ matrix.arch }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Instalar libmpv via Homebrew
+        if: matrix.deps == 'homebrew'
         run: |
           for attempt in 1 2 3; do
             if brew install mpv; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              exit 1
+            fi
+            sleep $((attempt * 10))
+          done
+      - name: Instalar libmpv via MacPorts
+        if: matrix.deps == 'macports'
+        run: |
+          pkg="$RUNNER_TEMP/MacPorts-$MACPORTS_VERSION.pkg"
+          curl -fsSL --retry 5 -o "$pkg" \
+            "https://github.com/macports/macports-base/releases/download/v$MACPORTS_VERSION/MacPorts-$MACPORTS_VERSION-15-Sequoia.pkg"
+          sudo installer -pkg "$pkg" -target /
+          for attempt in 1 2 3; do
+            if sudo /opt/local/bin/port -N selfupdate && sudo /opt/local/bin/port -N -b install mpv; then
               break
             fi
             if [ "$attempt" -eq 3 ]; then

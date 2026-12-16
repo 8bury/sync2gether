@@ -15,6 +15,9 @@ e empacota todas as plataformas em paralelo:
   com `libmpv-2.dll` incluída.
 - **macOS (arm64 e x86_64):** `.dmg` com `sync2gether.app`, `libmpv.2.dylib` e
   dependências reescritas em `Contents/Frameworks/` com assinatura ad-hoc.
+  O arm64 usa a libmpv do Homebrew; o Intel usa a do MacPorts, porque o
+  Homebrew não gera mais pacotes binários para Mac Intel e compilar o mpv e
+  suas dependências estoura o tempo do job.
 
 Commits comuns não disparam builds de release.
 
@@ -72,3 +75,5 @@ bash scripts/package-macos.sh arm64
 ```
 
 (Ou `x86_64` em Mac Intel.) Gera `target/dist/sync2gether-<versão>-macos-<arch>.dmg`.
+O pacote inclui `ffmpeg` e `ffprobe` da mesma origem. Para usar o mpv do
+MacPorts (`sudo port -b install mpv`), defina `SYNC2GETHER_MACOS_DEPS=macports`.

@@ -19,9 +19,26 @@ test "$("$binary" --version)" = "sync2gether $version"
 help=$("$binary" --help)
 [[ "$help" != *--demo* ]]
 
-brew_prefix=$(brew --prefix)
-mpv_prefix=$(brew --prefix mpv)
-libmpv="$mpv_prefix/lib/libmpv.2.dylib"
+deps=${SYNC2GETHER_MACOS_DEPS:-homebrew}
+case "$deps" in
+  homebrew)
+    deps_prefix=$(brew --prefix)
+    libmpv="$(brew --prefix mpv)/lib/libmpv.2.dylib"
+    tool_dirs=("$deps_prefix/bin")
+    ;;
+  macports)
+    deps_prefix=/opt/local
+    libmpv="$deps_prefix/lib/libmpv.2.dylib"
+    tool_dirs=("$deps_prefix/bin")
+    while IFS= read -r dir; do
+      tool_dirs+=("$dir")
+    done < <(find "$deps_prefix/libexec" -maxdepth 3 -type d -path '*/ffmpeg*/bin' 2>/dev/null | sort -rV)
+    ;;
+  *)
+    echo "SYNC2GETHER_MACOS_DEPS deve ser homebrew ou macports, não $deps" >&2
+    exit 1
+    ;;
+esac
 test -f "$libmpv"
 
 output="$PWD/target/dist"
@@ -35,19 +52,23 @@ mkdir -p "$output" "$app/Contents/MacOS" "$app/Contents/Frameworks" "$dmg_stage"
 
 install -m755 "$binary" "$app/Contents/MacOS/sync2gether"
 for tool in ffmpeg ffprobe; do
-  if [[ -x "$brew_prefix/bin/$tool" ]]; then
-    install -m755 "$brew_prefix/bin/$tool" "$app/Contents/MacOS/$tool"
-    if ! otool -l "$app/Contents/MacOS/$tool" | grep -Fq "@executable_path/../Frameworks"; then
-      install_name_tool -add_rpath "@executable_path/../Frameworks" "$app/Contents/MacOS/$tool"
+  for dir in "${tool_dirs[@]}"; do
+    if [[ -x "$dir/$tool" ]]; then
+      install -m755 "$dir/$tool" "$app/Contents/MacOS/$tool"
+      if ! otool -l "$app/Contents/MacOS/$tool" | grep -Fq "@executable_path/../Frameworks"; then
+        install_name_tool -add_rpath "@executable_path/../Frameworks" "$app/Contents/MacOS/$tool"
+      fi
+      break
     fi
-  fi
+  done
+  test -x "$app/Contents/MacOS/$tool"
 done
 sed "s/@VERSION@/$bundle_version/g" packaging/macos/Info.plist > "$app/Contents/Info.plist"
 if ! otool -l "$app/Contents/MacOS/sync2gether" | grep -Fq "@executable_path/../Frameworks"; then
   install_name_tool -add_rpath "@executable_path/../Frameworks" "$app/Contents/MacOS/sync2gether"
 fi
 
-python3 - "$app/Contents/MacOS/sync2gether" "$libmpv" "$app/Contents/Frameworks" "$brew_prefix" <<'PY'
+python3 - "$app/Contents/MacOS/sync2gether" "$libmpv" "$app/Contents/Frameworks" "$deps_prefix" <<'PY'
 import os
 import shutil
 import subprocess
@@ -58,7 +79,7 @@ from pathlib import Path
 exe = Path(sys.argv[1])
 root_lib = Path(sys.argv[2])
 frameworks = Path(sys.argv[3])
-brew_prefix = Path(sys.argv[4])
+deps_prefix = Path(sys.argv[4])
 
 
 def is_system(dep: str) -> bool:
@@ -100,7 +121,7 @@ def resolve_dep(dep: str, source_real: Path, rpaths: list[str]) -> Path:
             candidate = base / rel
             if candidate.exists():
                 return candidate
-        for base in [source_real.parent, brew_prefix / "lib"]:
+        for base in [source_real.parent, deps_prefix / "lib"]:
             candidate = base / rel
             if candidate.exists():
                 return candidate
@@ -108,7 +129,7 @@ def resolve_dep(dep: str, source_real: Path, rpaths: list[str]) -> Path:
         candidate = Path(dep)
         if candidate.exists():
             return candidate
-    candidate = brew_prefix / "lib" / Path(dep).name
+    candidate = deps_prefix / "lib" / Path(dep).name
     if candidate.exists():
         return candidate
     raise FileNotFoundError(f"Não foi possível localizar dependência {dep} de {source_real}")
@@ -164,7 +185,7 @@ while queue:
 leaked = []
 for target_bin in [*bins, *sorted(frameworks.glob("*.dylib"))]:
     for dep in otool_deps(target_bin):
-        if dep.startswith("/opt/homebrew/") or dep.startswith("/usr/local/"):
+        if dep.startswith(("/opt/homebrew/", "/usr/local/", "/opt/local/")):
             leaked.append(f"{target_bin.name} -> {dep}")
 if leaked:
     raise SystemExit("Dependências externas restantes:\n" + "\n".join(leaked))

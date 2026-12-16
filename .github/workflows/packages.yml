@@ -276,7 +276,7 @@ jobs:
             "https://github.com/macports/macports-base/releases/download/v$MACPORTS_VERSION/MacPorts-$MACPORTS_VERSION-15-Sequoia.pkg"
           sudo installer -pkg "$pkg" -target /
           for attempt in 1 2 3; do
-            if sudo /opt/local/bin/port -N selfupdate && sudo /opt/local/bin/port -N -b install mpv; then
+            if sudo /opt/local/bin/port -N selfupdate && sudo /opt/local/bin/port -N install mpv; then
               break
             fi
             if [ "$attempt" -eq 3 ]; then

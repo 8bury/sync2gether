@@ -76,4 +76,4 @@ bash scripts/package-macos.sh arm64
 
 (Ou `x86_64` em Mac Intel.) Gera `target/dist/sync2gether-<versão>-macos-<arch>.dmg`.
 O pacote inclui `ffmpeg` e `ffprobe` da mesma origem. Para usar o mpv do
-MacPorts (`sudo port -b install mpv`), defina `SYNC2GETHER_MACOS_DEPS=macports`.
+MacPorts (`sudo port install mpv`), defina `SYNC2GETHER_MACOS_DEPS=macports`.

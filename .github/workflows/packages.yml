@@ -236,7 +236,7 @@ jobs:
             lto: "false"
             deps: macports
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
+    timeout-minutes: ${{ matrix.deps == 'macports' && 60 || 30 }}
     env:
       CARGO_INCREMENTAL: 0
       CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 16

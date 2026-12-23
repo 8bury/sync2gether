@@ -2,7 +2,7 @@ name: Blood
 
 on:
   push:
-    branches: [blood]
+    branches: [main, blood]
   workflow_dispatch:
 
 permissions:

@@ -1,0 +1,214 @@
+namespace screens
+
+@derive(Copy, Eq)
+pub enum Tone { Muted, Busy, Success, Warning, Error }
+
+pub fn Tone.ink(t: Tone, c: Palette) -> ui.Color {
+    match t {
+        .Muted | .Busy => c.muted,
+        .Success => c.success,
+        .Warning => c.warning,
+        .Error => c.error,
+    }
+}
+
+pub fn Tone.glyph(t: Tone) -> Option<Glyph> {
+    match t {
+        .Muted => .None,
+        .Busy => .Some(.Spinner),
+        .Success => .Some(.Check),
+        .Warning | .Error => .Some(.Alert),
+    }
+}
+
+@derive(Eq)
+pub enum Main { Start, Cancel, Change, Waiting(str) }
+
+pub struct Readiness {
+    pub note: str
+    pub tone: Tone
+    pub main: Main
+}
+
+pub fn mismatch(v: desk.View) -> bool {
+    v.role != desk.Role.Local && v.connected && v.verified && v.peer_verified && !v.matched && !v.loading && !v.peer_loading
+}
+
+priv fn start_enabled(v: desk.View) -> bool {
+    let alone = v.role == desk.Role.Local && v.player.status.loaded && !v.loading && !v.player.status.blocked
+    v.error.is_none() && (v.ready || alone)
+}
+
+priv fn wait_for(note: str, tone: Tone, label: str) -> Readiness { Readiness { note: note.clone(), tone, main: .Waiting(label.clone()) } }
+
+priv fn peer_readiness(strings: words.Strings, v: desk.View) -> Option<Readiness> {
+    let t = strings.preparation
+    let peer = v.peer_name ?? strings.common.other_person_object.clone()
+    if v.role == desk.Role.Local { return .None }
+    if v.peer_loading { return .Some(wait_for(words.fill(t.peer_checking, peer), .Busy, words.fill(t.waiting_peer_file, peer))) }
+    if v.peer_file.is_none() && !v.peer_ready { return .Some(wait_for(words.fill(t.peer_missing, peer), .Muted, words.fill(t.waiting_peer_file, peer))) }
+    if mismatch(v) { return .Some(Readiness { note: t.pick_same_content.clone(), tone: .Warning, main: .Change }) }
+    .None
+}
+
+pub fn readiness(strings: words.Strings, v: desk.View) -> Readiness {
+    let t = strings.preparation
+    let local = v.role == desk.Role.Local
+    let p = v.player.status
+    if v.error is .Some(error) { return wait_for(error, .Error, t.start_watching.clone()) }
+    if v.preparing || v.scheduled { return Readiness { note: strings.common.preparing_playback.clone(), tone: .Busy, main: .Cancel } }
+    if v.loading && v.pending_file.is_some() { return wait_for(t.checking_your_file_note.clone(), .Busy, t.checking_your_file.clone()) }
+    if v.loading { return wait_for(t.picker_open.clone(), .Muted, t.choose_to_start.clone()) }
+    if v.file.is_none() { return wait_for(if local { t.choose_video_here.clone() } else { "" }, .Muted, t.choose_to_start.clone()) }
+    if v.ready && !p.blocked && !v.peer_blocked { return Readiness { note: strings.common.files_match.clone(), tone: .Success, main: .Start } }
+    if peer_readiness(strings, v) is .Some(found) { return found }
+    if v.buffering || v.peer_buffering { return wait_for(t.loading_to_start.clone(), .Busy, strings.common.loading.clone()) }
+    if (p.blocked && !p.ended) || (v.peer_blocked && !v.peer_ended) { return wait_for(t.reselect_if_waiting.clone(), .Warning, t.waiting_player.clone()) }
+    if start_enabled(v) { return Readiness { note: if local { t.movie_ready.clone() } else { strings.common.files_match.clone() }, tone: .Success, main: .Start } }
+    if v.matched && p.loaded && v.peer_ready { return wait_for(t.stabilizing.clone(), .Success, t.preparing_connection.clone()) }
+    wait_for(t.preparing_files.clone(), .Busy, t.preparing.clone())
+}
+
+pub fn preparation_title(strings: words.Strings, v: desk.View) -> str {
+    let t = strings.preparation
+    let local = v.role == desk.Role.Local
+    if start_enabled(v) { return if local { t.all_set.clone() } else { t.same_movie.clone() } }
+    if v.error.is_some() || (v.player.status.blocked && !v.player.status.ended && !v.buffering) { return t.did_not_open.clone() }
+    if mismatch(v) { return t.copies_differ.clone() }
+    if (v.loading && v.pending_file.is_some()) || v.peer_loading { return t.checking_copies.clone() }
+    if compare(v) == Compare.Same { return t.almost_ready.clone() }
+    if local { t.choose_movie.clone() } else { t.choose_same_movie.clone() }
+}
+
+@derive(Copy, Eq)
+pub enum Compare { Waiting, Checking, Same, Different }
+
+pub fn compare(v: desk.View) -> Compare {
+    let busy = match v.stream.phase {
+        .Offering | .Connecting | .Probing | .Reconnecting => true,
+        _ => v.peer_stream is .Some(peer) && peer.reconnecting,
+    }
+    if mismatch(v) { return .Different }
+    if v.loading || v.peer_loading || (busy && !v.matched) { return .Checking }
+    if v.matched && v.verified && v.peer_verified { .Same } else { .Waiting }
+}
+
+priv fn start_action(a: App, mut v: ui.View<Msg>, r: Room, c: Palette) {
+    let t = a.text().preparation
+    let state = readiness(a.text(), a.view)
+    if !state.note.is_empty() {
+        let mark = state.tone.glyph()
+        let room: f32 = if mark.is_some() { 24.0 } else { 0.0 }
+        if v.measure_text(state.note, sans(14.0)) + room <= r.width {
+            v.row("note", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                if mark is .Some(g) { glyph(mut v, "mark", g, 16.0, 15.0, state.tone.ink(c)) }
+                text(mut v, "words", state.note, sans(14.0), state.tone.ink(c))
+            }
+        } else {
+            v.row("note", ui.Box { w: pt(r.width), h: .Hug }) { mut v => wrapped(mut v, "words", state.note, centered(sans(14.0)), state.tone.ink(c)) }
+        }
+    }
+    if !state.note.is_empty() { space(mut v, "note-gap", if r.window_h < 700.0 { 2.0 } else { 6.0 }) }
+    match state.main {
+        .Start => button(mut v, "main", Button { kind: .Primary, label: t.start_watching, trail: .Some(.ArrowRight) }, c, .Order(.Control(room.Control.Play))),
+        .Cancel => button(mut v, "main", Button { kind: .Secondary, label: t.cancel_start }, c, .Order(.Control(room.Control.Pause))),
+        .Change => button(mut v, "main", Button { kind: .Primary, label: t.change_my_file, lead: .Some(.Folder) }, c, .Order(.Open)),
+        .Waiting(label) => button(mut v, "main", Button { kind: .Primary, label, enabled: false }, c, .Settle),
+    }
+}
+
+priv fn preparation(a: App, mut v: ui.View<Msg>, r: Room, sticky: bool, c: Palette) {
+    let compact = r.window_h < 700.0
+    let size: f32 = (r.window_w * 0.03).clamp(if compact { 24.0 } else { 28.0 }, 38.0)
+    v.col("preparation", ui.Box { w: pt(r.width), h: .Hug, align: .Center, gap: if compact { 6.0 } else { 10.0 } }) { mut v =>
+        if a.view.join_request is .Some(request) { approval(a, mut v, request, r, c) }
+        heading(mut v, "title", preparation_title(a.text(), a.view), size, r.width, c)
+        space(mut v, "title-gap", if compact { 2.0 } else { 10.0 })
+        copies(a, mut v, r, c)
+        if a.view.role != desk.Role.Local && a.view.connected { stream_strip(a, mut v, r, c) }
+        if !sticky && a.view.join_request.is_none() {
+            space(mut v, "action-gap", if compact { 2.0 } else { 8.0 })
+            start_action(a, mut v, r, c)
+        }
+        if a.view.error.is_none() { messages(mut v, .None, a.view.notice, a.text(), c) }
+    }
+}
+
+priv fn waiting_room(a: App, mut v: ui.View<Msg>, r: Room, c: Palette) {
+    let strings = a.text()
+    let t = strings.preparation
+    let compact = r.window_h < 560.0
+    v.col("room", ui.Box { w: pt(r.width), h: .Hug, align: .Center }) { mut v =>
+        if a.view.join_request is .Some(request) {
+            approval(a, mut v, request, r, c)
+            space(mut v, "request-gap", 12.0)
+        }
+        messages(mut v, a.view.error, a.view.notice, strings, c)
+        pair(mut v, "pair", .Waiting, if compact { 30.0 } else { 44.0 }, c)
+        space(mut v, "pair-gap", if compact { 10.0 } else { 30.0 })
+        text(mut v, "send", if a.view.internet { t.send_code } else { t.send_address }, sans(16.0), c.muted)
+        space(mut v, "send-gap", if compact { 2.0 } else { 10.0 })
+        if a.view.internet { invite_code(a, mut v, r, compact, c) } else {
+            for address in room_addresses(a.view) { invite(a, mut v, address, strings.common.copy_address, r, compact, c) }
+        }
+        if a.view.relay_offline {
+            space(mut v, "offline-gap", 8.0)
+            text(mut v, "offline", strings.common.relay_offline, sans(13.0), c.warning)
+        }
+    }
+}
+
+priv fn invite_code(a: App, mut v: ui.View<Msg>, r: Room, compact: bool, c: Palette) {
+    let t = a.text()
+    let .Some(code) = a.view.room_code else {
+        space(mut v, "code-gap", 12.0)
+        return status(mut v, "code", .Some(.Spinner), t.preparation.generating_code, c.muted, r.width)
+    }
+    invite(a, mut v, code, t.common.copy_code, r, compact, c)
+    if a.link is .Some(link) {
+        space(mut v, "hint-gap", if compact { 6.0 } else { 12.0 })
+        text(mut v, "hint", t.preparation.browser_hint, sans(13.0), c.muted)
+        space(mut v, "link-gap", 6.0)
+        copy_button(a, mut v, "link", t.preparation.copy_browser_link, link, .Small, c)
+    }
+}
+
+priv fn invite(a: App, mut v: ui.View<Msg>, value: str, label: str, r: Room, compact: bool, c: Palette) {
+    let target: f32 = (r.window_w * 0.052).clamp(if compact { 30.0 } else { 38.0 }, 72.0)
+    let size = fitted(mut v, value, target, r.width, FACE_MONO)
+    v.col("invite-${value}", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: if compact { 8.0 } else { 26.0 } }) { mut v =>
+        text(mut v, "value", value, mono(size), c.text)
+        copy_button(a, mut v, "copy", label, value, .Medium, c)
+    }
+}
+
+pub fn unspecified(address: std.sys.SocketAddr) -> bool { address.ip() == std.sys.SocketAddr.unspecified(0).ip() || address.ip() == std.sys.SocketAddr.unspecified_v6(0).ip() }
+
+pub fn room_addresses(v: desk.View) -> Vec<str> {
+    let out: Vec<str> = []
+    for address in v.room_addresses { out.push(address.text()) }
+    if out.is_empty() && v.room_address is .Some(address) && !unspecified(address) { out.push(address.text()) }
+    out
+}
+
+priv fn approval(a: App, mut v: ui.View<Msg>, request: desk.JoinRequest, r: Room, c: Palette) {
+    let t = a.text().room
+    let look = v.style(ui.Style { bg: .Some(c.raised), border_w: 1.0, border: .Some(c.border_strong), radius: 8.0, pad: ui.Insets.xy(16.0, 12.0) })
+    let wide = r.width >= 460.0
+    v.col("approval", ui.Box { style: look, w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+        v.row("line", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+            v.col("who", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+                wrapped(mut v, "name", words.fill(t.wants_to_join, request.name), medium(15.0), c.text)
+                text(mut v, "address", request.address.ip().text(), sans(13.0), c.muted)
+            }
+            if wide { answers(a, mut v, request.id, c) }
+        }
+        if !wide { v.row("answers", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v => answers(a, mut v, request.id, c) } }
+    }
+}
+
+priv fn answers(a: App, mut v: ui.View<Msg>, id: u64, c: Palette) {
+    let t = a.text().room
+    button(mut v, "accept", Button { kind: .Primary, label: t.accept, scale: .Small }, c, .Answer { id, accept: true })
+    button(mut v, "reject", Button { kind: .Secondary, label: t.reject, scale: .Small }, c, .Answer { id, accept: false })
+}

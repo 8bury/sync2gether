@@ -1,0 +1,209 @@
+namespace screens
+
+@derive(Copy, Eq, Show)
+pub enum Scenario {
+    Idle
+    JoinCode
+    Browsing
+    Connecting
+    PendingApproval
+    Waiting
+    Approval
+    Choosing
+    Verifying
+    Mismatch
+    Stabilizing
+    PlayerError
+    Ready
+    Synchronized
+    Paused
+    Reconnecting
+    PeerLeft
+    RoomClosed
+}
+
+pub const SCENARIOS: [(str, Scenario); 18] = [
+    ("idle", Scenario.Idle),
+    ("join-code", Scenario.JoinCode),
+    ("browsing", Scenario.Browsing),
+    ("connecting", Scenario.Connecting),
+    ("pending-approval", Scenario.PendingApproval),
+    ("waiting", Scenario.Waiting),
+    ("approval", Scenario.Approval),
+    ("choosing", Scenario.Choosing),
+    ("verifying", Scenario.Verifying),
+    ("mismatch", Scenario.Mismatch),
+    ("stabilizing", Scenario.Stabilizing),
+    ("player-error", Scenario.PlayerError),
+    ("ready", Scenario.Ready),
+    ("synchronized", Scenario.Synchronized),
+    ("paused", Scenario.Paused),
+    ("reconnecting", Scenario.Reconnecting),
+    ("peer-left", Scenario.PeerLeft),
+    ("room-closed", Scenario.RoomClosed),
+]
+
+pub fn Scenario.parse(name: str) -> Option<Scenario> {
+    for (known, scenario) in SCENARIOS { if known == name { return .Some(scenario) } }
+    .None
+}
+
+pub fn Scenario.label(s: Scenario, t: words.States) -> str {
+    match s {
+        .Idle => t.idle.clone(),
+        .JoinCode => t.join_code.clone(),
+        .Browsing => t.browsing.clone(),
+        .Connecting => t.connecting.clone(),
+        .PendingApproval => t.pending_approval.clone(),
+        .Waiting => t.waiting.clone(),
+        .Approval => t.approval.clone(),
+        .Choosing => t.choosing.clone(),
+        .Verifying => t.verifying.clone(),
+        .Mismatch => t.mismatch.clone(),
+        .Stabilizing => t.stabilizing.clone(),
+        .PlayerError => t.player_error.clone(),
+        .Ready => t.ready.clone(),
+        .Synchronized => t.synchronized.clone(),
+        .Paused => t.paused.clone(),
+        .Reconnecting => t.reconnecting.clone(),
+        .PeerLeft => t.peer_left.clone(),
+        .RoomClosed => t.room_closed.clone(),
+    }
+}
+
+priv fn lan(d: u8, port: u16) -> std.sys.SocketAddr {
+    std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_octets([192, 168, 1, d]), port)
+}
+
+priv fn solo_view(s: Scenario, move v: desk.View, t: words.Strings) -> Option<desk.View> {
+    match s {
+        .Idle | .JoinCode => {},
+        .RoomClosed => {
+            v.file = .Some(t.demo.file.clone())
+            v.player.status.loaded = true
+            v.notice = .Some(words.fill(t.room.closed_by, "notebook-ana"))
+        },
+        .Connecting => {
+            v.role = .Guest
+            v.internet = true
+            v.room_code = .Some(t.common.example_code.clone())
+        },
+        .PendingApproval => {
+            v.role = .Guest
+            v.peer_name = .Some("Ana")
+            v.room_address = .Some(lan(10, 7842))
+            v.waiting_approval = true
+        },
+        .Browsing => v.rooms.push(net.Found { name: "Ana", address: lan(20, 7842) }),
+        _ => return .None,
+    }
+    .Some(v)
+}
+
+pub fn Scenario.view(s: Scenario, language: words.Language) -> desk.View {
+    let t = language.text()
+    if solo_view(s, desk.View { language }, t) is .Some(found) { return found }
+    let v = desk.View { language, role: .Host }
+    let joined = !(s == Scenario.Waiting || s == Scenario.Approval || s == Scenario.Reconnecting || s == Scenario.PeerLeft)
+    v.file = .Some(t.demo.file.clone())
+    v.verified = true
+    v.player.status.loaded = true
+    v.player.status.paused = s != Scenario.Synchronized
+    if s == Scenario.Paused { v.paused_by = .Some(room.Side.Guest) }
+    v.player.status.duration = 5400.0
+    v.player.status.position = 754.0
+    v.connected = joined
+    v.peer_left = s == Scenario.PeerLeft
+    v.peer_name = .Some("notebook-ana")
+    v.peer_ready = joined
+    v.peer_verified = joined
+    if joined { v.peer_file = .Some(t.demo.peer_file.clone()) }
+    v.matched = joined
+    v.ready = joined
+    v.watching = s == Scenario.Synchronized || s == Scenario.Paused || s == Scenario.Reconnecting || s == Scenario.PeerLeft
+    v.status = s.label(t.states)
+    if v.watching && joined {
+        v.shared_subtitle = .Some(t.demo.subtitle.clone())
+        v.peer_drift = .Some(0.0)
+    }
+    if s == Scenario.Approval {
+        v.room_address = .Some(lan(10, 7842))
+        v.join_request = .Some(desk.JoinRequest { id: 1, name: "notebook-ana", address: lan(20, 45678) })
+    } else {
+        v.internet = true
+        v.room_code = .Some(t.common.example_code.clone())
+    }
+    s.adjust(mut v, t)
+    v
+}
+
+priv fn Scenario.adjust(s: Scenario, mut v: desk.View, t: words.Strings) {
+    match s {
+        .Choosing => {
+            v.file = .None
+            v.verified = false
+            v.player.status.loaded = false
+            v.peer_file = .None
+            v.peer_verified = false
+            v.peer_ready = false
+            v.matched = false
+            v.ready = false
+        },
+        .Verifying => {
+            v.loading = true
+            v.file = .None
+            v.pending_file = .Some(t.demo.file.clone())
+            v.verification = .Some(room.Verification { bytes: 42, total: 100 })
+            v.peer_loading = true
+            v.peer_verification = .Some(room.Verification { bytes: 73, total: 100 })
+            v.verified = false
+            v.peer_verified = false
+            v.ready = false
+            v.matched = false
+        },
+        .Mismatch => {
+            v.peer_file = .Some(t.demo.peer_other_file.clone())
+            v.ready = false
+            v.matched = false
+        },
+        .Stabilizing => v.ready = false,
+        .PlayerError => {
+            v.error = .Some(t.demo.error.clone())
+            v.player.status.blocked = true
+            v.ready = false
+        },
+        _ => {},
+    }
+}
+
+pub fn Menu.parse(name: str) -> Option<Menu> {
+    match name {
+        "settings" => .Some(.Settings),
+        "tracks" => .Some(.Tracks),
+        "volume" => .Some(.Volume),
+        "scenarios" => .Some(.Scenarios),
+        _ => .None,
+    }
+}
+
+pub fn App.reveal(mut a: App, name: str) -> bool {
+    if name == "leave" { a.confirm = true } else if name == "details" {
+        a.room_panel = true
+        a.details = true
+    } else if name == "lan" { a.lan = true } else if Menu.parse(name) is .Some(menu) { a.menu = menu } else { return false }
+    true
+}
+
+pub fn App.show(mut a: App, s: Scenario) {
+    a.scenario = .Some(s)
+    a.joining = s == Scenario.Connecting
+    a.place = if s == Scenario.Browsing { .Browse } else if s == Scenario.JoinCode || s == Scenario.Connecting { .Join } else { .Home }
+    if a.place == Place.Join { a.code.set(a.text().common.example_code) }
+    if s == Scenario.Browsing { a.lan = true }
+    a.last_role = .Local
+    a.fullscreen = false
+    a.view = s.view(a.view.language)
+    a.position = a.view.player.status.position
+    a.link = web_link(.Some("https://assistir.example"), a.view)
+    a.follow()
+}

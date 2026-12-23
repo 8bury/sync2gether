@@ -1,0 +1,133 @@
+namespace screens
+
+pub const PANEL: f32 = 280.0
+
+priv fn section(mut v: ui.View<Msg>, key: str, words: str, c: Palette) {
+    space(mut v, "${key}-above", 8.0)
+    text(mut v, "${key}-title", words, sans(13.0), c.muted)
+}
+
+priv fn room_panel(a: App, mut v: ui.View<Msg>, high: f32, c: Palette) {
+    let t = a.text()
+    let width: f32 = PANEL - 32.0
+    let look = v.style(ui.Style { bg: .Some(c.surface), color: .Some(c.text), border_w: 1.0, border: .Some(c.border) })
+    let inset = v.style(ui.Style { pad: ui.Insets.all(16.0) })
+    v.col("panel", ui.Box { style: look, w: pt(PANEL), h: pt(high) }) { mut v =>
+        v.scroll("scroll", ui.Box { w: .Fill, h: pt(high) }) { mut v =>
+            v.col("contents", ui.Box { style: inset, w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+                v.row("title", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
+                    text(mut v, "words", t.room.title, sans(22.0), c.text)
+                    v.spacer("gap", .Fill, pt(1.0))
+                    icon_button(mut v, "close", .Close, t.room.close, 32.0, 16.0, c, .Panel)
+                }
+                panel_people(a, mut v, width, c)
+                panel_files(a, mut v, width, c)
+                if a.view.role == desk.Role.Host && a.view.file.is_some() { panel_subtitle(a, mut v, width, c) }
+                room_stream(a, mut v, width, c)
+                messages(mut v, a.view.error, a.view.notice, t, c)
+                space(mut v, "details-gap", 6.0)
+                button(mut v, "details", Button { kind: .Ghost, label: t.room.connection_details.clone(), scale: .Small, trail: .Some(if a.details { Glyph.Close } else { Glyph.ArrowRight }) }, c, .Details)
+                if a.details { connection_details(a, mut v, width, c) }
+                button(mut v, "leave", Button { kind: .Ghost, label: leave_label(t, a.view.role), scale: .Small }, c, .RequestLeave)
+            }
+        }
+    }
+}
+
+priv fn panel_people(a: App, mut v: ui.View<Msg>, width: f32, c: Palette) {
+    let t = a.text()
+    let local = a.view.role == desk.Role.Local
+    let who = if a.view.connected { Presence.Together } else if local || a.view.peer_left { Presence.Solo } else { Presence.Lost }
+    let name = a.view.peer_name ?? if local { t.room.watching_alone } else { t.common.other_person }
+    let (label, ink) = if a.view.connected { (t.room.connected, c.success) } else if local { (t.common.local_playback, c.muted) } else if a.view.peer_left { (t.room.left_room, c.muted) } else { (t.room.disconnected, c.warning) }
+    v.row("people", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+        pair(mut v, "pair", who, 18.0, c)
+        v.col("who", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+            single(mut v, "name", name, medium(15.0), c.text, width - 60.0)
+            status(mut v, "state", .None, label, ink, width - 60.0)
+        }
+    }
+}
+
+priv fn panel_files(a: App, mut v: ui.View<Msg>, width: f32, c: Palette) {
+    let t = a.text()
+    section(mut v, "mine", t.room.your_file, c)
+    single(mut v, "my-file", a.view.file ?? t.room.no_file, sans(15.0), c.text, width)
+    if a.view.role != desk.Role.Local {
+        section(mut v, "theirs", t.room.peer_file, c)
+        single(mut v, "their-file", a.view.peer_file ?? t.room.waiting_file, sans(15.0), c.text, width)
+    }
+    space(mut v, "change-gap", 6.0)
+    button(mut v, "change", Button { kind: .Secondary, label: t.room.change_movie, scale: .Medium, width: .Fill }, c, .Order(.Open))
+}
+
+priv fn panel_subtitle(a: App, mut v: ui.View<Msg>, width: f32, c: Palette) {
+    let t = a.text().player
+    let shares = !a.view.connected || a.view.peer_web
+    section(mut v, "subtitle", if shares { t.shared_subtitle } else { t.local_subtitle }, c)
+    if a.view.shared_subtitle is .Some(name) {
+        single(mut v, "subtitle-name", name, sans(15.0), c.text, width)
+        button(mut v, "subtitle-change", Button { kind: .Secondary, label: t.change_shared_subtitle, scale: .Medium, width: .Fill }, c, .Order(.ShareSubtitle))
+        if shares { button(mut v, "subtitle-stop", Button { kind: .Ghost, label: t.stop_sharing_subtitle, scale: .Small }, c, .Order(.ClearSharedSubtitle)) }
+    } else {
+        button(mut v, "subtitle-share", Button { kind: .Secondary, label: if shares { t.share_subtitle } else { t.open_local_subtitle }, scale: .Medium, width: .Fill }, c, .Order(.ShareSubtitle))
+    }
+    if !shares { wrapped(mut v, "subtitle-hint", t.local_subtitle_hint, sans(12.5), c.muted) }
+}
+
+priv fn connection_details(a: App, mut v: ui.View<Msg>, width: f32, c: Palette) {
+    let strings = a.text()
+    let t = strings.room
+    let view = a.view
+    let font = sans(13.0)
+    if view.internet {
+        wrapped(mut v, "internet", t.internet_room, font, c.muted)
+        if view.room_code is .Some(code) {
+            wrapped(mut v, "code", words.fill(t.code, code), font, c.text)
+            if view.role == desk.Role.Host { copy_button(a, mut v, "copy-code", strings.common.copy_code, code, .Small, c) }
+            if a.link is .Some(link) { copy_button(a, mut v, "copy-link", strings.preparation.copy_browser_link, link, .Small, c) }
+        }
+        if view.relay_offline { wrapped(mut v, "relay", strings.common.relay_offline, font, c.warning) }
+    } else {
+        if view.room_address is .Some(address) && unspecified(address) { wrapped(mut v, "port", words.fill(t.port, "${address.port()}"), font, c.muted) }
+        for address in room_addresses(view) {
+            wrapped(mut v, "address-${address}", words.fill(t.address, address), font, c.text)
+            copy_button(a, mut v, "copy-${address}", strings.common.copy_address, address, .Small, c)
+        }
+    }
+    if view.discovery_error is .Some(error) { wrapped(mut v, "discovery", error, font, c.warning) }
+    wrapped(mut v, "status", view.status, font, c.muted)
+    if view.peer_drift is .Some(drift) { wrapped(mut v, "drift", words.fill(t.drift, rounded(drift.abs() * 1000.0)), font, c.muted) }
+    if view.connected && view.role == desk.Role.Guest { wrapped(mut v, "rtt", words.fill(t.rtt, rounded(view.rtt_ms)), font, c.muted) }
+    if view.role == desk.Role.Local { button(mut v, "refresh", Button { kind: .Ghost, label: strings.common.refresh_rooms, scale: .Small }, c, .Order(.Discover)) }
+}
+
+priv fn floating_panel(a: App, mut v: ui.View<Msg>, wide: f32, high: f32, c: Palette) {
+    sheet(mut v, "room-sheet", .Panel, black(0.35)) { mut v =>
+        v.row("place", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.spacer("left", pt(std.num.max<f32>(wide - PANEL, 0.0)), pt(1.0))
+            room_panel(a, mut v, high, c)
+        }
+    }
+}
+
+priv fn confirm_leave(a: App, mut v: ui.View<Msg>, wide: f32, c: Palette) {
+    let strings = a.text()
+    let t = strings.room
+    let host = a.view.role == desk.Role.Host
+    let peer = a.view.peer_name ?? strings.common.other_person_object
+    let look = v.style(ui.Style { bg: .Some(c.surface), color: .Some(c.text), border_w: 1.0, border: .Some(c.border), radius: 10.0, pad: ui.Insets.all(24.0), blocks_input: true, overlay: true })
+    sheet(mut v, "confirm", .Stay, black(0.4)) { mut v =>
+        v.col("middle", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.col("card", ui.Box { style: look, w: pt(std.num.min<f32>(wide - 32.0, 388.0)), h: .Hug, gap: 8.0 }) { mut v =>
+                wrapped(mut v, "title", if host { t.end_question } else { t.leave_question }, sans(20.0), c.text)
+                wrapped(mut v, "detail", words.fill(if host { t.end_detail } else { t.leave_detail }, peer), sans(15.0), c.muted)
+                space(mut v, "gap", 10.0)
+                v.row("answers", ui.Box { w: .Fill, h: .Hug, gap: 8.0, justify: .End }) { mut v =>
+                    button(mut v, "leave", Button { kind: .Secondary, label: if host { t.end } else { t.leave }, scale: .Medium }, c, .LeaveNow)
+                    button(mut v, "stay", Button { kind: .Primary, label: t.stay, scale: .Medium }, c, .Stay)
+                }
+            }
+        }
+    }
+}

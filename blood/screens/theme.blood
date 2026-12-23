@@ -1,0 +1,66 @@
+namespace screens
+
+pub const FACE_SANS: u8 = 16
+pub const FACE_MEDIUM: u8 = 17
+pub const FACE_MONO: u8 = 18
+
+@derive(Copy)
+pub struct Palette {
+    pub background: ui.Color
+    pub surface: ui.Color
+    pub inset: ui.Color
+    pub raised: ui.Color
+    pub hover: ui.Color
+    pub disabled: ui.Color
+    pub action: ui.Color
+    pub action_hover: ui.Color
+    pub action_ink: ui.Color
+    pub border: ui.Color
+    pub border_strong: ui.Color
+    pub text: ui.Color
+    pub muted: ui.Color
+    pub faint: ui.Color
+    pub accent: ui.Color
+    pub success: ui.Color
+    pub warning: ui.Color
+    pub error: ui.Color
+}
+
+pub fn color(c: room.theme.Rgb) -> ui.Color { ui.Color.srgb(c.r, c.g, c.b, 1.0) }
+
+pub fn Palette.new(light: bool) -> Palette {
+    let p = if light { room.theme.LIGHT } else { room.theme.DARK }
+    Palette {
+        background: color(p.background),
+        surface: color(p.surface),
+        inset: color(p.inset),
+        raised: color(p.raised),
+        hover: color(p.hover),
+        disabled: color(p.disabled),
+        action: color(p.action),
+        action_hover: color(p.action_hover),
+        action_ink: color(p.action_ink),
+        border: color(p.border),
+        border_strong: color(p.border_strong),
+        text: color(p.text),
+        muted: color(p.muted),
+        faint: color(p.faint),
+        accent: color(p.accent),
+        success: color(p.success),
+        warning: color(p.warning),
+        error: color(p.error),
+    }
+}
+
+pub fn Palette.player() -> Palette {
+    Palette { muted: color(room.theme.PLAYER_MUTED), hover: white(0.1), ..Palette.new(false) }
+}
+
+pub fn white(alpha: f32) -> ui.Color { ui.Color.srgb(255, 255, 255, alpha * alpha) }
+pub fn black(alpha: f32) -> ui.Color { ui.Color.srgb(0, 0, 0, 1.0 - (1.0 - alpha) * (1.0 - alpha)) }
+
+pub fn sans(size: f32) -> ui.Font { ui.Font.sized(size, FACE_SANS) }
+pub fn medium(size: f32) -> ui.Font { ui.Font.sized(size, FACE_MEDIUM) }
+pub fn mono(size: f32) -> ui.Font { ui.Font.sized(size, FACE_MONO) }
+pub fn centered(font: ui.Font) -> ui.Font { ui.Font { align: .Center, ..font } }
+pub fn pt(size: f32) -> ui.Sizing { ui.Sizing.Fixed { pt: size } }

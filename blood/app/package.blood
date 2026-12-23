@@ -1,0 +1,20 @@
+Package {
+    name: "app"
+    entry: "app.main"
+    deps: [
+        Dep { name: "desk", allow_ffi: true, caps: [.Clock, .Env, .Fs, .Net, .Random] }
+        Dep { name: "dialog", allow_ffi: true }
+        Dep { name: "jobs", allow_ffi: true, caps: [.Clock, .Env, .Fs, .Net, .Random] }
+        Dep { name: "net", allow_ffi: true, caps: [.Clock, .Env, .Fs, .Net, .Random] }
+        Dep { name: "player", allow_ffi: true, caps: [.Clock, .Env, .Fs, .Net, .Random] }
+        Dep { name: "room" }
+        Dep { name: "screens", allow_ffi: true, caps: [.Clock, .Env, .Fs, .Net, .Random] }
+        Dep { name: "ui", allow_ffi: true }
+        Dep { name: "ui.tokens" }
+        Dep { name: "words" }
+    ]
+    ffi: Ffi {
+        symbols: ["s2g_app_*"]
+        common: Link { c_sources: ["fonts.c"], c_flags: ["-std=c23", "-Wall", "-Wextra", "-O2"] }
+    }
+}

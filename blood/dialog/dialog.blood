@@ -1,17 +1,17 @@
 namespace dialog
 
 pub shareable extern service Portal {
-    priv fn open(title: std.ffi.CStr, subtitles: i32, mut out: [u8]) -> i32 = "s2g_dialog_open"
-    priv fn cancel() = "s2g_dialog_cancel"
+    priv fn open(title: std.ffi.CStr, subtitles: i32, turn: u64, mut out: [u8]) -> i32 = "s2g_dialog_open"
+    priv fn cancel(turn: u64) = "s2g_dialog_cancel"
 }
 
 pub enum Choice { Picked(str), Closed, Unavailable }
 
-pub fn choose(title: str, subtitles: bool) -> Choice needs { Portal } {
+pub fn choose(title: str, subtitles: bool, turn: u64) -> Choice needs { Portal } {
     provide { std.mem.Arena } {
         let shown = std.ffi.CStr.from_str(title) catch { _ => return .Unavailable }
         let out: Vec<u8> = Vec.filled(8192, 0u8)
-        let size = Portal.open(shown, if subtitles { 1 } else { 0 }, mut out)
+        let size = Portal.open(shown, if subtitles { 1 } else { 0 }, turn, mut out)
         if size < 0 { return .Unavailable }
         if size == 0 { return .Closed }
         out.truncate(size.to_u64())
@@ -22,4 +22,4 @@ pub fn choose(title: str, subtitles: bool) -> Choice needs { Portal } {
     }
 }
 
-pub fn dismiss() needs { Portal } { Portal.cancel() }
+pub fn dismiss(turn: u64) needs { Portal } { Portal.cancel(turn) }

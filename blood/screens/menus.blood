@@ -1,0 +1,201 @@
+namespace screens
+
+@inline
+priv fn sheet(mut v: ui.View<Msg>, key: str, close: Msg, shade: ui.Color, body: |mut ui.View<Msg>| -> ()) {
+    let layer = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(shade) })
+    let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()), pad: ui.Insets.zero() })
+    v.stack(key, ui.Box { style: layer, w: .Fill, h: .Fill }) { mut v =>
+        v.rect("outside", ui.Box { style: clear, w: .Fill, h: .Fill })
+        v.on_click(close.clone())
+        v.decorative()
+        v.key(.Escape, ui.Mods {}, .Escape)
+        body(mut v)
+    }
+}
+
+@derive(Copy)
+priv struct Spot {
+    left: f32
+    top: f32
+    bottom: f32
+    width: f32
+    tall: f32
+}
+
+@inline
+priv fn menu(mut v: ui.View<Msg>, key: str, at: Spot, c: Palette, body: |mut ui.View<Msg>| -> ()) {
+    let look = v.style(ui.Style { bg: .Some(c.surface), color: .Some(c.text), border_w: 1.0, border: .Some(c.border), radius: 8.0, blocks_input: true, overlay: true })
+    let inset = v.style(ui.Style { pad: ui.Insets.all(12.0) })
+    sheet(mut v, key, .CloseMenu, ui.Color.clear()) { mut v =>
+        v.row("across", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.spacer("left", pt(at.left), pt(1.0))
+            v.col("down", ui.Box { w: pt(at.width), h: .Fill }) { mut v =>
+                if at.bottom > 0.0 { v.spacer("top", pt(1.0), .Fill) } else { space(mut v, "top", at.top) }
+                v.stack("panel", ui.Box { style: look, w: .Fill, h: .Hug, max_h: at.tall }) { mut v =>
+                    v.scroll("scroll", ui.Box { w: .Fill, h: .Hug, max_h: at.tall }) { mut v =>
+                        v.col("items", ui.Box { style: inset, w: .Fill, h: .Hug, gap: 8.0 }) { mut v => body(mut v) }
+                    }
+                }
+                if at.bottom > 0.0 { space(mut v, "bottom", at.bottom) }
+            }
+        }
+    }
+}
+
+priv fn segments(mut v: ui.View<Msg>, key: str, options: Vec<(str, bool, Msg)>, c: Palette) {
+    let look = v.style(ui.Style { bg: .Some(c.inset), border_w: 1.0, border: .Some(c.border), radius: 8.0, pad: ui.Insets.all(3.0) })
+    v.row(key, ui.Box { style: look, w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
+        for i in 0..options.len() {
+            let (label, chosen, msg) = options[i].clone()
+            let style = v.style(ui.Style {
+                font: centered(medium(14.0)),
+                radius: 6.0,
+                color: .Some(if chosen { c.text } else { c.muted }),
+                bg: .Some(if chosen { c.raised } else { ui.Color.clear() }),
+                hover_bg: .Some(if chosen { c.raised } else { c.hover }),
+                border_w: if chosen { 1.0 } else { 0.0 },
+                border: .Some(c.border_strong),
+                pad: ui.Insets.zero(),
+            })
+            v.button_box("option-${i}", label, .Fill, pt(30.0), style, msg)
+            v.describe(if chosen { ui.SELECTED } else { 0 }, label)
+        }
+    }
+}
+
+priv fn settings_menu(a: App, mut v: ui.View<Msg>, wide: f32, c: Palette) {
+    let t = a.text().settings
+    let high = v.height()
+    let gutter: f32 = if wide < 860.0 { 16.0 } else { 28.0 }
+    let bar: f32 = if a.scenario.is_some() { 47.0 } else { 0.0 }
+    let top: f32 = bar + if high < 560.0 { 44.0 } else { 54.0 }
+    menu(mut v, "settings-menu", Spot { left: wide - gutter - 276.0, top, bottom: 0.0, width: 276.0, tall: high - top - 12.0 }, c) { mut v =>
+        text(mut v, "appearance", t.appearance, sans(13.0), c.muted)
+        segments(mut v, "theme", [(t.dark, !a.light, .Light(false)), (t.light, a.light, .Light(true))], c)
+        text(mut v, "language", t.language, sans(13.0), c.muted)
+        let choices: Vec<(str, bool, Msg)> = []
+        for language in words.LANGUAGES { choices.push((language.native_name(), language == a.view.language, .Speak(language))) }
+        segments(mut v, "languages", choices, c)
+        network_settings(a, mut v, c)
+        shortcuts(a, mut v, c)
+    }
+}
+
+priv fn network_settings(a: App, mut v: ui.View<Msg>, c: Palette) {
+    let t = a.text().settings
+    let live = a.view.role == desk.Role.Local
+    text(mut v, "network", t.network, sans(13.0), c.muted)
+    let ink = if live { c.text } else { c.faint }
+    let mark = v.style(ui.Style { border_w: 1.0, border: .Some(c.border_strong), radius: 4.0, bg: .Some(c.inset) })
+    let row = v.style(ui.Style { bg: .Some(ui.Color.clear()), pad: ui.Insets.zero() })
+    v.row("advanced", ui.Box { style: row, w: .Fill, h: .Hug, min_h: 24.0, gap: 8.0, align: .Center }) { mut v =>
+        v.row("box", ui.Box { style: mark, w: pt(18.0), h: pt(18.0), align: .Center, justify: .Center }) { mut v =>
+            if a.lan { glyph(mut v, "check", .Check, 14.0, 11.0, ink) }
+        }
+        wrapped(mut v, "words", t.advanced_network, sans(15.0), ink)
+    }
+    if live { v.on_click(.Lan(!a.lan)) }
+    v.describe(if live { if a.lan { ui.CHECKED } else { 0 } } else { ui.DISABLED }, t.advanced_network)
+    if a.lan {
+        text(mut v, "port-label", t.lan_port, sans(13.0), c.muted)
+        setting(mut v, "port", t.lan_port, a.port, live, c) { move change => .Port(change) }
+        text(mut v, "relay-label", t.relay_server, sans(13.0), c.muted)
+        setting(mut v, "relay", t.relay_server, a.relay, live, c) { move change => .Relay(change) }
+        if (try net.Endpoint.parse(a.relay.value)).is_err() { wrapped(mut v, "relay-wrong", a.text().errors.relay_format, sans(13.0), c.warning) }
+    }
+    if !live { wrapped(mut v, "before", t.change_before_room, sans(13.0), c.muted) }
+}
+
+priv fn setting(mut v: ui.View<Msg>, key: str, label: str, f: ui.TextField, live: bool, c: Palette, send: |move ui.FieldChange| -> Msg) {
+    if live { return input(mut v, key, label, "", f, .Fill, 32.0, c, send) }
+    text(mut v, key, f.value, mono(13.0), c.faint)
+}
+
+priv fn shortcuts(a: App, mut v: ui.View<Msg>, c: Palette) {
+    let t = a.text().settings
+    let cap = v.style(ui.Style { bg: .Some(c.inset), border_w: 1.0, border: .Some(c.border), radius: 6.0 })
+    text(mut v, "shortcuts", t.shortcuts, sans(13.0), c.muted)
+    let rows: [(str, str); 4] = [(t.space_key, t.play_pause), ("← / →", t.seek), ("F", t.fullscreen), ("M", t.mute)]
+    for (key, action) in rows {
+        v.row("key-${key}", ui.Box { w: .Fill, h: pt(22.0), gap: 12.0, align: .Center }) { mut v =>
+            v.row("cap", ui.Box { style: cap, w: pt(56.0), h: pt(22.0), align: .Center, justify: .Center }) { mut v => text(mut v, "key", key, mono(12.0), c.text) }
+            text(mut v, "action", action, sans(15.0), c.muted)
+        }
+    }
+}
+
+priv fn choice(mut v: ui.View<Msg>, key: str, label: str, chosen: bool, live: bool, width: f32, c: Palette, msg: Msg) {
+    let look = v.style(ui.Style { bg: .Some(if chosen { c.raised } else { ui.Color.clear() }), hover_bg: .Some(if live { c.hover } else { ui.Color.clear() }), radius: 6.0, pad: ui.Insets.xy(8.0, 0.0) })
+    v.row(key, ui.Box { style: look, w: .Fill, h: pt(30.0), gap: 8.0, align: .Center }) { mut v =>
+        single(mut v, "label", label, sans(14.0), if live { c.text } else { c.faint }, width - 40.0)
+        v.spacer("gap", .Fill, pt(1.0))
+        if chosen { glyph(mut v, "chosen", .Check, 14.0, 12.0, c.text) }
+    }
+    if live { v.on_click(msg.clone()) }
+    v.describe(if !live { ui.DISABLED } else if chosen { ui.SELECTED } else { 0 }, label)
+}
+
+priv fn scenario_menu(a: App, mut v: ui.View<Msg>, c: Palette) {
+    let t = a.text()
+    menu(mut v, "scenario-menu", Spot { left: 16.0, top: 44.0, bottom: 0.0, width: 260.0, tall: v.height() - 50.0 }, c) { mut v =>
+        text(mut v, "title", t.demo.scenarios, sans(13.0), c.muted)
+        for (name, scenario) in SCENARIOS { choice(mut v, name, scenario.label(t.states), a.scenario == .Some(scenario), true, 236.0, c, .Show(scenario)) }
+    }
+}
+
+priv fn above_controls(v: ui.View<Msg>, wide: f32, width: f32, high: f32) -> Spot {
+    let side: f32 = if wide < room.theme.PLAYER_WIDE_PX.to_f32() { 16.0 } else { 28.0 }
+    Spot { left: wide - side - width, top: 0.0, bottom: 78.0, width, tall: high - 96.0 }
+}
+
+priv fn track_menu(a: App, mut v: ui.View<Msg>) {
+    let c = Palette.player()
+    let t = a.text().player
+    let live = a.scenario.is_none() && a.view.player.status.loaded
+    let wide = watching_width(a, v.width())
+    let spot = above_controls(v, wide, 280.0, v.height())
+    menu(mut v, "track-menu", spot, c) { mut v =>
+        if a.scenario.is_some() { text(mut v, "demo", t.demo_tracks, sans(13.0), c.muted) }
+        for kind in [desk.TrackKind.Audio, desk.TrackKind.Subtitle] {
+            let audio = kind == desk.TrackKind.Audio
+            text(mut v, if audio { "audio" } else { "subtitles" }, if audio { t.audio_here } else { t.subtitles_here }, medium(14.0), c.text)
+            let none = !a.view.player.tracks.any { track => track.kind == kind && track.selected }
+            if !audio { choice(mut v, "off", t.subtitles_off, none, live, 256.0, c, .Order(.SubtitleTrack(.None))) }
+            let any = false
+            for track in a.view.player.tracks {
+                if track.kind != kind { continue }
+                any = true
+                let order: desk.Command = if audio { .AudioTrack(track.id) } else { .SubtitleTrack(.Some(track.id)) }
+                choice(mut v, "${if audio { "a" } else { "s" }}-${track.id}", track.label(t.track), track.selected, live, 256.0, c, .Order(order))
+            }
+            if !any { text(mut v, if audio { "no-audio" } else { "no-subtitles" }, t.no_tracks, sans(13.0), c.faint) }
+            rule(mut v, if audio { "audio-rule" } else { "subtitle-rule" }, c)
+        }
+        if a.view.role == desk.Role.Host { track_subtitle(a, mut v, live, c) }
+    }
+}
+
+priv fn track_subtitle(a: App, mut v: ui.View<Msg>, live: bool, c: Palette) {
+    let t = a.text().player
+    let shares = !a.view.connected || a.view.peer_web
+    text(mut v, "extra", if shares { t.shared_subtitle } else { t.local_subtitle }, medium(14.0), c.text)
+    if a.view.shared_subtitle is .Some(name) {
+        single(mut v, "extra-name", name, sans(13.0), c.muted, 256.0)
+        choice(mut v, "extra-change", t.change_shared_subtitle, false, live, 256.0, c, .Order(.ShareSubtitle))
+        if shares { choice(mut v, "extra-stop", t.stop_sharing_subtitle, false, live, 256.0, c, .Order(.ClearSharedSubtitle)) }
+    } else {
+        choice(mut v, "extra-share", if shares { t.share_subtitle } else { t.open_local_subtitle }, false, live, 256.0, c, .Order(.ShareSubtitle))
+    }
+}
+
+priv fn volume_menu(a: App, mut v: ui.View<Msg>) {
+    let c = Palette.player()
+    let t = a.text()
+    let wide = watching_width(a, v.width())
+    let spot = above_controls(v, wide, 200.0, v.height())
+    menu(mut v, "volume-menu", spot, c) { mut v =>
+        text(mut v, "here", t.common.volume_here, sans(13.0), c.muted)
+        volume_bar(a, mut v, 176.0)
+        choice(mut v, "mute", if a.volume == 0.0 { t.player.unmute } else { t.player.mute }, false, a.scenario.is_none(), 176.0, c, .Mute)
+    }
+}

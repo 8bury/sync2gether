@@ -1,0 +1,121 @@
+namespace screens
+
+priv fn browse(a: App, mut v: ui.View<Msg>, r: Room, c: Palette) {
+    let strings = a.text()
+    let t = strings.browse
+    v.col("browse", ui.Box { w: pt(r.width), h: .Hug }) { mut v =>
+        v.row("title", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
+            text(mut v, "words", t.available_rooms, sans(30.0), c.text)
+            v.spacer("gap", .Fill, pt(1.0))
+            button(mut v, "refresh", Button { kind: .Ghost, label: strings.common.refresh_rooms.clone(), scale: .Small, lead: .Some(.Refresh), busy: a.view.searching }, c, .Order(.Discover))
+        }
+        space(mut v, "title-gap", 14.0)
+        if a.view.rooms.is_empty() { no_rooms(a, mut v, r, c) }
+        for i in 0..a.view.rooms.len() { room_row(a, mut v, i, r, c) }
+        rule(mut v, "last", c)
+        if !a.view.rooms.is_empty() && a.view.discovery_error is .Some(error) {
+            space(mut v, "error-gap", 8.0)
+            wrapped(mut v, "error", error, sans(13.0), c.warning)
+        }
+        space(mut v, "address-gap", 26.0)
+        manual_address(a, mut v, r, c)
+        space(mut v, "messages-gap", 8.0)
+        messages(mut v, a.view.error, a.view.notice, strings, c)
+    }
+}
+
+priv fn no_rooms(a: App, mut v: ui.View<Msg>, r: Room, c: Palette) {
+    let t = a.text().browse
+    rule(mut v, "first", c)
+    v.col("none", ui.Box { w: .Fill, h: pt(98.0), align: .Center, justify: .Center, gap: 10.0 }) { mut v =>
+        let (who, words) = if a.view.searching { (Presence.Waiting, t.searching) } else if a.view.discovery_error is .Some(error) { (Presence.Apart, error.clone()) } else { (Presence.Solo, t.no_rooms) }
+        pair(mut v, "pair", who, 22.0, c)
+        v.row("words", ui.Box { w: pt(r.width), h: .Hug }) { mut v => wrapped(mut v, "text", words, centered(sans(15.0)), c.muted) }
+    }
+}
+
+priv fn room_row(a: App, mut v: ui.View<Msg>, at: u64, r: Room, c: Palette) {
+    let t = a.text()
+    let found = a.view.rooms[at]
+    let address = found.address.text()
+    let pad = v.style(ui.Style { pad: ui.Insets.xy(4.0, 12.0) })
+    rule(mut v, "rule-${at}", c)
+    v.row("room-${at}", ui.Box { style: pad, w: .Fill, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+        v.col("who", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+            single(mut v, "name", words.fill(t.common.room_of, found.name), medium(15.0), c.text, r.width - 190.0)
+            text(mut v, "address", address, mono(12.5), c.faint)
+        }
+        button(mut v, "ask", Button { kind: .Primary, label: t.common.request_join, scale: .Medium }, c, .Ask(address))
+    }
+}
+
+priv fn input(mut v: ui.View<Msg>, key: str, label: str, hint: str, f: ui.TextField, w: ui.Sizing, high: f32, c: Palette, send: |move ui.FieldChange| -> Msg) {
+    let look = v.style(ui.Style { font: mono(14.0), color: .Some(if f.value.is_empty() { c.faint } else { c.text }), bg: .Some(c.inset), border_w: 1.0, border: .Some(c.border), radius: 6.0, pad: ui.Insets.xy(12.0, (high - 18.0) * 0.5) })
+    v.stack(key, ui.Box { w, h: pt(high) }) { mut v =>
+        v.text_field("input", if hint.is_empty() { label } else { hint }, f, ui.FieldSpec { w: .Fill, h: pt(high), font: .Some(mono(14.0)), style: look }) { move change => send(change) }
+    }
+}
+
+priv fn manual_address(a: App, mut v: ui.View<Msg>, r: Room, c: Palette) {
+    let strings = a.text()
+    let t = strings.browse
+    let valid = (try net.parse_address(a.address.value)).is_ok()
+    let wide = r.width >= 460.0
+    let ask = Button { kind: if valid { .Primary } else { .Secondary }, label: strings.common.request_join, scale: .Medium, enabled: valid, width: if wide { .Hug } else { .Fill } }
+    text(mut v, "by-address", t.connect_by_address, medium(15.0), c.text)
+    space(mut v, "by-gap", 6.0)
+    text(mut v, "address-label", t.host_address, sans(13.0), c.muted)
+    space(mut v, "label-gap", 8.0)
+    if wide {
+        v.row("address", ui.Box { w: .Fill, h: pt(40.0), gap: 12.0, align: .Center }) { mut v => address_input(a, mut v, ask, c) }
+    } else {
+        v.col("address", ui.Box { w: .Fill, h: .Hug, gap: 12.0 }) { mut v => address_input(a, mut v, ask, c) }
+    }
+    if !valid && !a.address.value.trim().is_empty() {
+        space(mut v, "wrong-gap", 6.0)
+        wrapped(mut v, "wrong", t.invalid_address, sans(13.0), c.warning)
+    }
+}
+
+priv fn address_input(a: App, mut v: ui.View<Msg>, ask: Button, c: Palette) {
+    input(mut v, "field", a.text().browse.host_address_hint, "192.168.1.10:7842", a.address, .Fill, 40.0, c) { move change => .Address(change) }
+    button(mut v, "ask", ask, c, .AskTyped)
+}
+
+priv fn step(mut v: ui.View<Msg>, key: str, done: bool, words: str, c: Palette) {
+    let ink = if done { c.text } else { c.muted }
+    v.row(key, ui.Box { w: .Fill, h: pt(32.0), gap: 8.0, align: .Center }) { mut v =>
+        glyph(mut v, "mark", if done { .Check } else { .Spinner }, 18.0, 14.0, ink)
+        text(mut v, "words", words, sans(14.0), ink)
+    }
+}
+
+priv fn connecting(a: App, mut v: ui.View<Msg>, r: Room, c: Palette) {
+    let strings = a.text()
+    let t = strings.browse
+    let compact = r.window_h < 560.0
+    let failed = a.view.error.is_some()
+    let title = if failed { t.could_not_connect } else if a.view.waiting_approval { strings.common.waiting_approval } else { t.connecting_room }
+    let name = if a.view.peer_name is .Some(peer) { words.fill(strings.common.room_of, peer) } else { t.host_room }
+    let gap: f32 = if compact { 10.0 } else { 22.0 }
+    v.col("connecting", ui.Box { w: pt(r.width), h: .Hug, align: .Center, gap }) { mut v =>
+        pair(mut v, "pair", if failed { .Apart } else { .Waiting }, if compact { 30.0 } else { 44.0 }, c)
+        heading(mut v, "title", title, if compact { 24.0 } else { 30.0 }, r.width, c)
+        rule(mut v, "above", c)
+        v.col("steps", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+            single(mut v, "name", name, medium(15.0), c.text, r.width)
+            text(mut v, "detail", if a.view.waiting_approval { t.request_sent } else { t.connection_pending }, sans(13.0), c.faint)
+            space(mut v, "gap", if compact { 4.0 } else { 8.0 })
+            if failed {
+                messages(mut v, a.view.error, a.view.notice, strings, c)
+            } else if a.view.waiting_approval {
+                step(mut v, "found", true, t.host_found, c)
+                step(mut v, "asking", false, strings.common.waiting_approval, c)
+            } else {
+                step(mut v, "joining", false, if a.view.internet { t.connecting_internet } else { t.connecting_host }, c)
+            }
+        }
+        rule(mut v, "below", c)
+        button(mut v, "cancel", Button { kind: .Secondary, label: t.cancel_request.clone(), scale: .Medium }, c, .LeaveNow)
+    }
+}

@@ -54,6 +54,7 @@ pub struct Telemetry {
     pub ahead_bytes: u64 = 0
     pub chunks_cached: u64 = 0
     pub chunks_total: u64 = 0
+    pub direct: Option<str> = .None
     pub advice: Advice = .Unknown
     pub cached_ranges: Vec<room.CachedRange> = []
 }

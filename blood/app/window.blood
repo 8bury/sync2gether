@@ -1,0 +1,68 @@
+namespace app
+
+pub shareable extern service Assets {
+    priv fn font(which: i32, mut path: [u8]) -> i32 = "s2g_app_font"
+}
+
+pub const WIDTH: f32 = 960.0
+pub const HEIGHT: f32 = 640.0
+pub const LEAST: f32 = 480.0
+
+priv const EVENTS: u64 = 32
+
+pub struct Stage {
+    pub scene: ui.Scene<screens.Msg>
+    events: buf<ui.engine.HostEvent>
+    text: ui.OutlineText
+    light: bool
+}
+
+priv fn theme(light: bool) -> ui.tokens.Theme { if light { .Light } else { .Dark } }
+
+priv fn load_fonts(mut sh: ui.Window) needs { ui.WindowHost, Assets } {
+    let faces: [(i32, u8, u8); 3] = [(0, screens.FACE_SANS, 0), (1, screens.FACE_MEDIUM, 0), (2, screens.FACE_MONO, 0)]
+    for (which, face, weight) in faces {
+        let path: Vec<u8> = Vec.filled(1024, 0u8)
+        let size = Assets.font(which, mut path)
+        if size <= 0 { continue }
+        path.truncate(size.to_u64())
+        if (try std.text.from_utf8(path)) is .Ok(name) { let _ = sh.font(face, name, weight) }
+    }
+}
+
+pub fn open_window(title: str, wide: f32, high: f32, light: bool) -> ui.Window needs { ui.WindowHost, Assets } {
+    let sh = ui.Window.open(wide, high, title, theme(light), ui.SurfaceMode.Standard {})
+    if sh.is_open() {
+        let _ = sh.set_min_size(LEAST, LEAST)
+        load_fonts(mut sh)
+    }
+    sh
+}
+
+pub fn Stage.new(wide: f32, high: f32, light: bool) -> Stage {
+    Stage {
+        scene: ui.Scene.open<screens.Msg>(1024, wide, high),
+        events: std.buf.filled<ui.engine.HostEvent>(EVENTS, ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }),
+        text: ui.OutlineText { advance: 8.5 },
+        light,
+    }
+}
+
+pub fn Stage.turn(mut s: Stage, mut sh: ui.Window, mut a: screens.App, wait_ms: u64) -> bool needs { ui.WindowHost } {
+    if a.light != s.light {
+        s.light = a.light
+        let _ = sh.set_theme(theme(a.light))
+        s.scene.invalidate()
+    }
+    let kind = s.scene.step_host(a, mut sh)
+    if !(kind is .Idle) { let _ = sh.present(mut s.scene, kind, s.scene.wants_frame()) }
+    let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut s.events, 0, EVENTS)
+    sh.poll_inputs(wait_ms, mut into, mut s.scene, mut a, s.text)
+}
+
+pub fn copy_out(mut sh: ui.Window, mut a: screens.App) needs { ui.WindowHost } {
+    if a.clipboard is .Some(value) {
+        let _ = sh.clipboard_write(value)
+        a.clipboard = .None
+    }
+}

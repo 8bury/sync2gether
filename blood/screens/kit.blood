@@ -1,0 +1,413 @@
+namespace screens
+
+@derive(Copy, Eq)
+pub enum Glyph {
+    ArrowRight
+    ChevronLeft
+    Refresh
+    Gear
+    Check
+    Copy
+    Close
+    Alert
+    Info
+    Spinner
+    Folder
+    Film
+    Play
+    Pause
+    Back
+    Forward
+    Volume
+    Muted
+    Captions
+    Fullscreen
+}
+
+@derive(Copy)
+priv struct Pen {
+    center: ui.canvas.Pt
+    scale: f32
+    ink: ui.Color
+    width: f32
+}
+
+priv fn Pen.at(p: Pen, x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt.new(p.center.x + x * p.scale, p.center.y + y * p.scale) }
+
+priv fn Pen.stroke(p: Pen) -> ui.canvas.StrokeStyle { ui.canvas.StrokeStyle { width: p.width, ink: p.ink } }
+
+priv fn Pen.path(p: Pen, mut c: ui.canvas.Ctx, points: [(f32, f32)]) {
+    for i in 1..points.len {
+        let (ax, ay) = points[i - 1]
+        let (bx, by) = points[i]
+        c.line(p.at(ax, ay), p.at(bx, by), p.stroke())
+    }
+}
+
+priv fn Pen.arc(p: Pen, mut c: ui.canvas.Ctx, x: f32, y: f32, radius: f32, from: f32, to: f32) {
+    c.arc(p.at(x, y), radius * p.scale, from, to, p.stroke())
+}
+
+priv fn Pen.fill(p: Pen, mut c: ui.canvas.Ctx, points: [(f32, f32)]) {
+    let (ax, ay) = points[0]
+    for i in 2..points.len {
+        let (bx, by) = points[i - 1]
+        let (dx, dy) = points[i]
+        c.tri_solid(p.at(ax, ay), p.at(bx, by), p.at(dx, dy), p.ink, 0)
+    }
+}
+
+priv const TAU: f32 = 6.2831855
+
+priv fn turn_back(p: Pen, mut c: ui.canvas.Ctx, side: f32) {
+    let q = Pen { scale: p.scale * 0.78, ..p }
+    let from: f32 = 3.1415927 * (1.0 - 1.75)
+    if side < 0.0 { q.arc(mut c, 0.0, 0.0, 9.0, from, 3.1415927) } else { q.arc(mut c, 0.0, 0.0, 9.0, 0.0, 3.1415927 * 1.75) }
+    q.path(mut c, [(side * 9.0, -9.5), (side * 9.0, -4.0), (side * 3.5, -4.0)])
+}
+
+priv fn speaker(p: Pen, mut c: ui.canvas.Ctx, muted: bool) {
+    p.path(mut c, [(-8.5, -2.8), (-5.0, -2.8), (-0.5, -7.0), (-0.5, 7.0), (-5.0, 2.8), (-8.5, 2.8), (-8.5, -2.8)])
+    if muted {
+        p.path(mut c, [(3.5, -3.5), (9.5, 3.5)])
+        p.path(mut c, [(3.5, 3.5), (9.5, -3.5)])
+    } else {
+        p.arc(mut c, -3.0, 0.0, 6.0, -0.75, 0.75)
+        p.arc(mut c, -3.0, 0.0, 10.0, -0.75, 0.75)
+    }
+}
+
+priv fn dot(p: Pen, mut c: ui.canvas.Ctx, x: f32, y: f32, radius: f32) {
+    c.arc(p.at(x, y), radius * p.scale * 0.5, 0.0, TAU, ui.canvas.StrokeStyle { width: radius * p.scale, ink: p.ink })
+}
+
+pub fn paint(mut c: ui.canvas.Ctx, glyph: Glyph, x: f32, y: f32, size: f32, ink: ui.Color) {
+    let s: f32 = size / 16.0
+    let p = Pen { center: ui.canvas.Pt.new(x, y), scale: s, ink, width: std.num.max<f32>(1.5 * s, 1.2) }
+    match glyph {
+        .ArrowRight => {
+            p.path(mut c, [(-6.0, 0.0), (6.0, 0.0)])
+            p.path(mut c, [(1.0, -5.0), (6.0, 0.0), (1.0, 5.0)])
+        },
+        .ChevronLeft => p.path(mut c, [(2.5, -5.5), (-3.0, 0.0), (2.5, 5.5)]),
+        .Refresh => {
+            p.arc(mut c, 0.0, 0.0, 6.0, -0.6, 4.3)
+            p.fill(mut c, [(0.35, -6.7), (-3.7, -2.0), (-0.8, -8.7)])
+        },
+        .Gear => {
+            for i in 0..8u64 {
+                let a: f32 = i.to_f32() * TAU / 8.0 + TAU / 16.0
+                let (dx, dy) = (std.f32.cos(a), std.f32.sin(a))
+                c.line(p.at(dx * 5.0, dy * 5.0), p.at(dx * 7.2, dy * 7.2), ui.canvas.StrokeStyle { width: 2.2 * s, ink })
+            }
+            p.arc(mut c, 0.0, 0.0, 5.0, 0.0, TAU)
+            p.arc(mut c, 0.0, 0.0, 1.9, 0.0, TAU)
+        },
+        .Check => p.path(mut c, [(-5.5, 0.5), (-1.5, 4.5), (6.0, -4.5)]),
+        .Copy => {
+            p.path(mut c, [(-3.0, -3.0), (6.0, -3.0), (6.0, 7.0), (-3.0, 7.0), (-3.0, -3.0)])
+            p.path(mut c, [(-6.0, 3.5), (-6.0, -6.5), (2.5, -6.5)])
+        },
+        .Close => {
+            p.path(mut c, [(-5.0, -5.0), (5.0, 5.0)])
+            p.path(mut c, [(5.0, -5.0), (-5.0, 5.0)])
+        },
+        .Alert => {
+            p.arc(mut c, 0.0, 0.0, 7.0, 0.0, TAU)
+            p.path(mut c, [(0.0, -3.5), (0.0, 1.0)])
+            dot(p, mut c, 0.0, 3.8, 1.1)
+        },
+        .Info => {
+            p.arc(mut c, 0.0, 0.0, 7.0, 0.0, TAU)
+            p.path(mut c, [(0.0, -0.5), (0.0, 3.8)])
+            dot(p, mut c, 0.0, -3.4, 1.1)
+        },
+        .Spinner => {
+            c.arc(p.at(0.0, 0.0), 6.0 * s, 0.0, TAU, ui.canvas.StrokeStyle { width: p.width, ink: ink.scale_alpha(0.22) })
+            c.arc(p.at(0.0, 0.0), 6.0 * s, 0.0, 4.4, ui.canvas.StrokeStyle { width: p.width, ink, drift: .Spin { rad_per_s: 5.0 } })
+        },
+        .Folder => {
+            p.path(mut c, [(-7.0, -5.5), (-2.5, -5.5), (-0.5, -3.5), (6.0, -3.5), (6.0, 5.5), (-7.0, 5.5), (-7.0, -5.5)])
+            p.path(mut c, [(-7.0, -0.5), (6.0, -0.5)])
+        },
+        .Film => {
+            let q = Pen { scale: s / 3.0, width: 1.5, ..p }
+            q.path(mut c, [(-13.0, -18.0), (5.0, -18.0), (14.0, -9.0), (14.0, 18.0), (-13.0, 18.0), (-13.0, -18.0)])
+            q.path(mut c, [(5.0, -18.0), (5.0, -9.0), (14.0, -9.0)])
+            q.fill(mut c, [(-4.0, -1.0), (6.0, 5.0), (-4.0, 11.0)])
+        },
+        .Play => p.fill(mut c, [(-6.0, -9.0), (9.0, 0.0), (-6.0, 9.0)]),
+        .Pause => {
+            p.fill(mut c, [(-7.5, -8.5), (-2.5, -8.5), (-2.5, 8.5), (-7.5, 8.5)])
+            p.fill(mut c, [(2.5, -8.5), (7.5, -8.5), (7.5, 8.5), (2.5, 8.5)])
+        },
+        .Back => turn_back(p, mut c, -1.0),
+        .Forward => turn_back(p, mut c, 1.0),
+        .Volume => speaker(p, mut c, false),
+        .Muted => speaker(p, mut c, true),
+        .Captions => {
+            p.path(mut c, [(-9.5, -7.5), (9.5, -7.5), (9.5, 7.5), (-9.5, 7.5), (-9.5, -7.5)])
+            p.path(mut c, [(-5.5, -1.5), (-1.5, -1.5)])
+            p.path(mut c, [(1.5, -1.5), (5.5, -1.5)])
+            p.path(mut c, [(-5.5, 2.5), (5.5, 2.5)])
+        },
+        .Fullscreen => {
+            let sides: [(f32, f32); 4] = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
+            for (x, y) in sides { p.path(mut c, [(x * 3.5, y * 8.0), (x * 8.0, y * 8.0), (x * 8.0, y * 3.5)]) }
+        },
+    }
+}
+
+pub fn glyph(mut v: ui.View<Msg>, key: str, which: Glyph, box: f32, size: f32, ink: ui.Color) {
+    v.canvas_static(key, ui.Size { w: box, h: box }) { mut c => paint(mut c, which, box / 2.0, box / 2.0, size, ink) }
+}
+
+pub fn text(mut v: ui.View<Msg>, key: str, words: str, font: ui.Font, ink: ui.Color) {
+    let style = v.style(ui.Style { font, color: .Some(ink) })
+    v.text(key, words, style)
+}
+
+pub fn wrapped(mut v: ui.View<Msg>, key: str, words: str, font: ui.Font, ink: ui.Color) {
+    let style = v.style(ui.Style { font, color: .Some(ink) })
+    v.text_box(key, words, .Fill, .Hug, style)
+}
+
+pub fn shorten(mut v: ui.View<Msg>, words: str, font: ui.Font, width: f32) -> str {
+    if v.measure_text(words, font) <= width { return words.clone() }
+    let keep: Vec<u32> = []
+    for c in std.text.chars(words) {
+        let code: u32 = c
+        keep.push(code)
+    }
+    let (low, high): (u64, u64) = (0, keep.len())
+    while low < high {
+        let middle = (low + high + 1) / 2
+        if v.measure_text(cut(keep, middle), font) <= width { low = middle } else { high = middle - 1 }
+    }
+    cut(keep, low)
+}
+
+priv fn cut(chars: Vec<u32>, count: u64) -> str {
+    let out: str = ""
+    for i in 0..count { std.text.push_scalar(mut out, chars[i]) }
+    out.push("…")
+    out
+}
+
+pub fn single(mut v: ui.View<Msg>, key: str, words: str, font: ui.Font, ink: ui.Color, width: f32) {
+    let short = shorten(mut v, words, font, width)
+    text(mut v, key, short, font, ink)
+}
+
+pub fn fitted(mut v: ui.View<Msg>, words: str, target: f32, width: f32, face: u8) -> f32 {
+    let widest: f32 = 0.0
+    for line in std.text.split(words, "\n") { widest = std.num.max<f32>(widest, v.measure_text(line, ui.Font.sized(target, face))) }
+    if widest <= width || widest <= 0.0 { return target }
+    std.num.max<f32>(std.f32.floor(target * width / widest), 12.0)
+}
+
+@derive(Copy, Eq)
+pub enum Kind { Primary, Secondary, Ghost }
+
+@derive(Copy, Eq)
+pub enum Scale { Large, Medium, Small }
+
+pub struct Button {
+    pub kind: Kind
+    pub label: str
+    pub scale: Scale = .Large
+    pub lead: Option<Glyph> = .None
+    pub trail: Option<Glyph> = .None
+    pub spread: bool = false
+    pub height: f32 = 0.0
+    pub width: ui.Sizing = ui.Sizing.Hug
+    pub enabled: bool = true
+    pub busy: bool = false
+}
+
+priv fn Scale.height(s: Scale) -> f32 {
+    match s { .Large => 48.0, .Medium => 40.0, .Small => 32.0 }
+}
+
+priv fn Scale.font(s: Scale) -> f32 {
+    match s { .Large => 16.0, .Medium => 15.0, .Small => 14.0 }
+}
+
+priv fn Scale.padding(s: Scale) -> f32 {
+    match s { .Large => 24.0, .Medium => 18.0, .Small => 10.0 }
+}
+
+pub fn Button.font(b: Button) -> ui.Font {
+    if b.kind == Kind.Ghost { sans(b.scale.font()) } else { medium(b.scale.font()) }
+}
+
+pub fn Button.natural(b: Button, mut v: ui.View<Msg>) -> f32 {
+    let glyphs: f32 = if b.lead.is_some() || b.busy { 24.0 } else { 0.0 }
+    let trail: f32 = if b.trail.is_some() && !b.busy { 24.0 } else { 0.0 }
+    v.measure_text(b.label, b.font()) + glyphs + trail + b.scale.padding() * 2.0
+}
+
+priv fn button_style(b: Button, c: Palette) -> (ui.Style, ui.Color) {
+    let live = b.enabled && !b.busy
+    let base = ui.Style {
+        radius: if b.scale == Scale.Small { 6.0 } else { 8.0 },
+        pad: ui.Insets.xy(b.scale.padding(), 0.0),
+    }
+    match b.kind {
+        .Primary if live || b.busy => (
+            ui.Style { bg: .Some(c.action), hover_bg: .Some(if live { c.action_hover } else { c.action }), ..base },
+            c.action_ink,
+        ),
+        .Ghost => (
+            ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(if live { c.hover } else { ui.Color.clear() }), ..base },
+            if live { c.muted } else { c.faint },
+        ),
+        _ => (
+            ui.Style {
+                bg: .Some(if live { c.raised } else { c.disabled }),
+                hover_bg: .Some(if live { c.hover } else { c.disabled }),
+                border_w: 1.0,
+                border: .Some(c.border),
+                ..base
+            },
+            if live { c.text } else { c.faint },
+        ),
+    }
+}
+
+pub fn button(mut v: ui.View<Msg>, key: str, b: Button, c: Palette, msg: Msg) {
+    let (look, ink) = button_style(b, c)
+    let live = b.enabled && !b.busy
+    let style = v.style(look)
+    let label = v.style(ui.Style {
+        font: b.font(),
+        color: .Some(ink),
+        hover_color: if b.kind == Kind.Ghost && live { .Some(c.text) } else { .None },
+        inherit_hover: true,
+    })
+    let high: f32 = if b.height > 0.0 { b.height } else { b.scale.height() }
+    v.row(key, ui.Box { style, w: b.width, h: pt(high), gap: 8.0, align: .Center, justify: if b.spread { .Start } else { .Center } }) { mut v =>
+        if b.busy { glyph(mut v, "busy", .Spinner, 16.0, 16.0, ink) } else if b.lead is .Some(lead) { glyph(mut v, "lead", lead, 16.0, 16.0, ink) }
+        v.text("label", b.label, label)
+        if b.spread { v.spacer("gap", .Fill, pt(1.0)) }
+        if !b.busy && b.trail is .Some(trail) { glyph(mut v, "trail", trail, 16.0, 16.0, ink) }
+    }
+    if live { v.on_click(msg.clone()) }
+    v.describe(if live { 0 } else { ui.DISABLED }, b.label)
+}
+
+pub fn icon_button(mut v: ui.View<Msg>, key: str, which: Glyph, label: str, box: f32, size: f32, c: Palette, msg: Msg) {
+    let style = v.style(ui.Style { radius: 6.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(c.hover), pad: ui.Insets.zero() })
+    v.row(key, ui.Box { style, w: pt(box), h: pt(box), align: .Center, justify: .Center }) { mut v =>
+        glyph(mut v, "glyph", which, 20.0, size, c.muted)
+    }
+    v.on_click(msg.clone())
+    v.describe(0, label)
+}
+
+pub fn quiet_text(mut v: ui.View<Msg>, key: str, words: str, font: ui.Font, pad: f32, c: Palette, msg: Msg) {
+    let box = v.style(ui.Style { radius: 6.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(if pad > 0.0 { c.hover } else { ui.Color.clear() }), pad: ui.Insets.xy(pad, 0.0) })
+    let label = v.style(ui.Style { font, color: .Some(c.muted), hover_color: .Some(c.text), inherit_hover: true })
+    v.row(key, ui.Box { style: box, w: .Hug, h: pt(32.0), align: .Center }) { mut v => v.text("words", words, label) }
+    v.on_click(msg.clone())
+}
+
+pub fn rule(mut v: ui.View<Msg>, key: str, c: Palette) {
+    let style = v.style(ui.Style { bg: .Some(c.border) })
+    v.rect(key, ui.Box { style, w: .Fill, h: pt(1.0) })
+}
+
+pub fn space(mut v: ui.View<Msg>, key: str, high: f32) { v.spacer(key, pt(1.0), pt(high)) }
+
+pub fn action_row(mut v: ui.View<Msg>, key: str, title: str, detail: str, compact: bool, live: bool, width: f32, c: Palette, msg: Msg) {
+    rule(mut v, "${key}-rule", c)
+    let style = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(if live { c.hover.scale_alpha(0.5) } else { ui.Color.clear() }), pad: ui.Insets.xy(4.0, 0.0) })
+    v.row(key, ui.Box { style, w: .Fill, h: pt(if compact { 57.0 } else { 77.0 }), align: .Center }) { mut v =>
+        v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
+            single(mut v, "title", title, medium(15.0), if live { c.text } else { c.faint }, width - 44.0)
+            single(mut v, "detail", detail, sans(13.0), c.faint, width - 44.0)
+        }
+        glyph(mut v, "arrow", .ArrowRight, 24.0, 15.0, c.muted)
+    }
+    if live { v.on_click(msg.clone()) }
+    v.describe(if live { 0 } else { ui.DISABLED }, title)
+}
+
+pub fn status(mut v: ui.View<Msg>, key: str, which: Option<Glyph>, words: str, ink: ui.Color, width: f32) {
+    v.row(key, ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+        v.canvas_static("mark", ui.Size { w: 14.0, h: 14.0 }) { mut c =>
+            match which {
+                .Some(g) => paint(mut c, g, 7.0, 7.0, 13.0, ink),
+                .None => c.arc(ui.canvas.Pt.new(7.0, 7.0), 1.5, 0.0, TAU, ui.canvas.StrokeStyle { width: 3.0, ink }),
+            }
+        }
+        single(mut v, "words", words, sans(13.0), ink, width - 20.0)
+    }
+}
+
+pub fn percent(fraction: f64) -> str { "${(fraction.clamp(0.0, 1.0) * 100.0).round().to_u64()}" }
+
+pub fn progress(mut v: ui.View<Msg>, key: str, fraction: f64, width: f32, c: Palette) {
+    let bar: f32 = std.num.max<f32>(width - 44.0, 20.0)
+    let track = v.style(ui.Style { bg: .Some(c.border) })
+    let fill = v.style(ui.Style { bg: .Some(c.text) })
+    v.row(key, ui.Box { w: pt(width), h: pt(18.0), gap: 10.0, align: .Center }) { mut v =>
+        v.row("track", ui.Box { style: track, w: pt(bar), h: pt(2.0) }) { mut v =>
+            v.rect("fill", ui.Box { style: fill, w: pt(bar * fraction.clamp(0.0, 1.0).to_f32()), h: pt(2.0) })
+        }
+        text(mut v, "words", "${percent(fraction)}%", sans(13.0), c.muted)
+    }
+}
+
+@derive(Copy, Eq)
+pub enum Presence { Together, Solo, Waiting, Apart, Lost }
+
+pub fn Presence.span(p: Presence) -> f32 {
+    match p {
+        .Together => 1.6,
+        .Solo => 1.0,
+        .Waiting | .Lost => 2.25,
+        .Apart => 2.6,
+    }
+}
+
+priv fn disc(mut c: ui.canvas.Ctx, x: f32, y: f32, radius: f32, ink: ui.Color) {
+    c.arc(ui.canvas.Pt.new(x, y), radius * 0.5, 0.0, TAU, ui.canvas.StrokeStyle { width: radius, ink })
+}
+
+pub fn pair(mut v: ui.View<Msg>, key: str, who: Presence, diameter: f32, p: Palette) {
+    let radius: f32 = diameter * 0.5
+    v.canvas_static(key, ui.Size { w: diameter * who.span(), h: diameter }) { mut c =>
+        disc(mut c, radius, radius, radius, if who == Presence.Together { p.text.scale_alpha(0.62) } else { p.text })
+        let (offset, period): (f32, u64) = match who {
+            .Together => (0.6, 0),
+            .Solo => (0.0, 0),
+            .Waiting => (1.25, 1_900_000_000),
+            .Lost => (1.25, 1_200_000_000),
+            .Apart => (1.6, 0),
+        }
+        let x: f32 = radius + diameter * offset
+        if who == Presence.Together { disc(mut c, x, radius, radius, p.text.scale_alpha(0.62)) }
+        if who == Presence.Together || who == Presence.Solo { return }
+        let drift: ui.canvas.Drift = if period > 0 { .Breathe { period_ns: period, low: 0.3 } } else { .Still }
+        c.arc(ui.canvas.Pt.new(x, radius), radius - 0.75, 0.0, TAU, ui.canvas.StrokeStyle { width: 1.5, ink: if who == Presence.Waiting { p.faint } else { p.warning }, drift })
+    }
+}
+
+pub fn messages(mut v: ui.View<Msg>, error: Option<str>, notice: Option<str>, t: words.Strings, c: Palette) {
+    if error is .Some(why) {
+        v.row("error", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+            glyph(mut v, "alert", .Alert, 20.0, 16.0, c.error)
+            v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                wrapped(mut v, "title", t.common.cannot_continue, medium(15.0), c.error)
+                wrapped(mut v, "why", why, sans(15.0), c.muted)
+            }
+        }
+    }
+    if notice is .Some(news) {
+        v.row("notice", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+            glyph(mut v, "info", .Info, 18.0, 15.0, c.muted)
+            wrapped(mut v, "words", news, sans(15.0), c.muted)
+        }
+    }
+}

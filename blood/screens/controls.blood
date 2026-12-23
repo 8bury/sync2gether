@@ -1,0 +1,154 @@
+namespace screens
+
+priv fn control(mut v: ui.View<Msg>, key: str, which: Glyph, live: bool, active: bool, label: str, msg: Msg) {
+    let box: f32 = room.theme.PLAYER_ICON_PX.to_f32()
+    let ink = color(room.theme.PLAYER_INK).scale_alpha(if live { 1.0 } else { 0.16 })
+    let look = v.style(ui.Style { bg: .Some(if active { white(0.1) } else { ui.Color.clear() }), hover_bg: .Some(if live || active { white(0.1) } else { ui.Color.clear() }), radius: 8.0, pad: ui.Insets.zero() })
+    v.row(key, ui.Box { style: look, w: pt(box), h: pt(box), align: .Center, justify: .Center }) { mut v =>
+        glyph(mut v, "glyph", which, 26.0, 16.0, ink)
+    }
+    if live { v.on_click(msg.clone()) }
+    v.describe(if live { 0 } else { ui.DISABLED }, label)
+}
+
+pub fn peer_position(v: desk.View, position: f64) -> Option<f64> {
+    if v.role == desk.Role.Local || !v.connected { return .None }
+    if v.peer_drift is .Some(drift) { .Some(position - drift) } else { .None }
+}
+
+priv fn place(at: f64, duration: f64, width: f32) -> f32 {
+    if duration > 0.0 { 7.0 + (width - 14.0) * (at / duration).clamp(0.0, 1.0).to_f32() } else { 7.0 }
+}
+
+priv fn bar(mut c: ui.canvas.Ctx, from: f32, to: f32, thick: f32, ink: ui.Color) {
+    c.line(ui.canvas.Pt.new(from, 9.0), ui.canvas.Pt.new(to, 9.0), ui.canvas.StrokeStyle { width: thick, ink })
+}
+
+priv fn seek_bar(a: App, mut v: ui.View<Msg>, width: f32) {
+    let live = a.can_seek()
+    let duration = a.view.player.status.duration
+    let here: f32 = place(a.seek ?? a.position, duration, width)
+    let peer: Option<f32> = if peer_position(a.view, a.position) is .Some(at) { .Some(place(at, duration, width)) } else { .None }
+    let spans = cached_spans(a.view)
+    let active = live && (a.hover.is_some() || a.seek.is_some())
+    let thick: f32 = if active { 4.0 } else { 2.0 }
+    let accent = Palette.player().accent
+    v.stack("seek", ui.Box { w: pt(width), h: pt(18.0) }) { mut v =>
+        v.canvas_static("line", ui.Size { w: width, h: 18.0 }) { mut c =>
+            bar(mut c, 0.0, width, thick, white(0.22))
+            for (from, to) in spans { bar(mut c, width * from.to_f32(), width * to.to_f32(), thick, white(0.5)) }
+            bar(mut c, 0.0, here, thick, if live { accent } else { accent.scale_alpha(0.36) })
+            if peer is .Some(x) { disc(mut c, std.num.min<f32>(x + 7.0, width - 6.0), 9.0, 6.0, white(0.58)) }
+            disc(mut c, here, 9.0, if active { 7.0 } else { 6.0 }, white(if live { 0.86 } else { 0.5 }))
+        }
+    }
+    let dragging = a.seek.is_some()
+    v.on_input { move e =>
+        let at = duration * ((e.x - 7.0) / std.num.max<f32>(width - 14.0, 1.0)).clamp(0.0, 1.0).to_f64()
+        if !live { return .Pass }
+        match e.kind {
+            .Down { button: .Left, .. } => .Send(.SeekDrag(at)),
+            .Move => .Send(if dragging { .SeekDrag(at) } else { .SeekHover(.Some(at)) }),
+            .Up { .. } => .Send(.SeekEnd(at)),
+            .Cancel => .Send(.SeekDrop),
+            .Leave => .Send(.SeekHover(.None)),
+            _ => .Pass,
+        }
+    }
+    v.describe(if live { 0 } else { ui.DISABLED }, timestamp(a.seek ?? a.position))
+}
+
+priv fn seek_bubble(a: App, mut v: ui.View<Msg>, width: f32) {
+    let aimed = if a.seek.is_some() { a.seek } else { a.hover }
+    if !a.can_seek() || aimed.is_none() { return space(mut v, "bubble", 26.0) }
+    let at = aimed ?? 0.0
+    let words = timestamp(at)
+    let size: f32 = v.measure_text(words, mono(12.0)) + 15.0
+    let duration = a.view.player.status.duration.max(0.1)
+    let x: f32 = 7.0 + (width - 14.0) * (at / duration).clamp(0.0, 1.0).to_f32()
+    let look = v.style(ui.Style { font: centered(mono(12.0)), color: .Some(white(1.0)), bg: .Some(ui.Color.srgb(22, 22, 22, 0.88)), radius: 6.0, pad: ui.Insets.xy(0.0, 3.0) })
+    v.row("bubble", ui.Box { w: .Fill, h: pt(26.0) }) { mut v =>
+        v.spacer("before", pt((x - size * 0.5).clamp(0.0, std.num.max<f32>(width - size, 0.0))), pt(1.0))
+        v.text_box("words", words, pt(size), pt(22.0), look)
+    }
+}
+
+pub fn stream_hud(strings: words.Strings, v: desk.View, wide: bool) -> Option<(str, ui.Color)> {
+    let .Some(f) = live_flow(v) else { return .None }
+    let t = strings.player
+    let c = Palette.player()
+    let shown = percent(f.fraction())
+    let card = centre_loading(v)
+    if f.error.is_some() { return .Some((words.fill(if card { strings.common.cached.clone() } else { t.p2p_offline.clone() }, shown), c.warning)) }
+    if f.reconnecting { return .Some((words.fill(if card { strings.common.cached.clone() } else { t.p2p_reconnecting.clone() }, shown), c.warning)) }
+    if f.connecting { return if card { .None } else { .Some((t.p2p_connecting.clone(), c.accent)) } }
+    if f.complete { return .Some((t.p2p_done.clone(), c.success)) }
+    let parts: Vec<str> = [words.fill(t.p2p_progress, shown), format_bps(f.bps)]
+    if wide && f.seconds() is .Some(ahead) { parts.push(words.fill(strings.common.ahead, rounded(ahead))) }
+    let stalled = f.bps == 0 || v.buffering || v.peer_buffering
+    .Some((std.text.join(parts, " · "), if stalled { c.warning } else { ui.Color.srgb(225, 225, 225, 1.0) }))
+}
+
+priv fn controls(a: App, mut v: ui.View<Msg>, width: f32, wide: bool) {
+    let strings = a.text()
+    let t = strings.player
+    let live = a.can_seek()
+    let paused = a.view.player.status.paused
+    seek_bubble(a, mut v, width)
+    seek_bar(a, mut v, width)
+    let here = timestamp(a.seek ?? a.position)
+    let whole = " / ${timestamp(a.view.player.status.duration)}"
+    v.row("buttons", ui.Box { w: .Fill, h: pt(46.0), gap: 4.0, align: .Center }) { mut v =>
+        let (which, label) = if a.cancelling() { (Glyph.Close, t.cancel_operation.clone()) } else if paused { (Glyph.Play, t.play.clone()) } else { (Glyph.Pause, t.pause.clone()) }
+        control(mut v, "toggle", which, a.can_toggle(), false, label, .Toggle)
+        control(mut v, "back", .Back, live, false, t.back, .Skip(-10.0))
+        control(mut v, "forward", .Forward, live, false, t.forward, .Skip(10.0))
+        v.spacer("time-gap", pt(6.0), pt(1.0))
+        v.row("time", ui.Box { w: .Hug, h: .Hug }) { mut v =>
+            text(mut v, "here", here, mono(13.0), Palette.player().accent)
+            text(mut v, "whole", whole, mono(13.0), ui.Color.srgb(164, 164, 161, 1.0))
+        }
+        let times: f32 = v.measure_text(here, mono(13.0)) + v.measure_text(whole, mono(13.0))
+        let room: f32 = width - times - 138.0 - (if wide { 240.0 } else { 136.0 })
+        if room >= 88.0 && stream_hud(strings, a.view, room >= 210.0) is .Some((words, ink)) { hud(mut v, words, ink, room - 6.0) }
+        v.spacer("gap", .Fill, pt(1.0))
+        control(mut v, "volume", if a.volume == 0.0 { .Muted } else { .Volume }, true, false, t.volume, if wide { .Mute } else { .Open(.Volume) })
+        if wide { volume_bar(a, mut v, 86.0) }
+        let subtitled = a.view.player.tracks.any { track => track.kind == desk.TrackKind.Subtitle && track.selected }
+        control(mut v, "tracks", .Captions, true, subtitled, t.audio_subtitles, .Open(.Tracks))
+        control(mut v, "fullscreen", .Fullscreen, true, false, if a.fullscreen { t.exit_fullscreen } else { t.fullscreen }, .Fullscreen)
+    }
+}
+
+priv fn hud(mut v: ui.View<Msg>, words: str, ink: ui.Color, width: f32) {
+    let look = v.style(ui.Style { bg: .Some(ui.Color.srgb(22, 22, 22, 0.67)), radius: 6.0, pad: ui.Insets.xy(7.0, 2.0) })
+    v.row("hud", ui.Box { style: look, w: .Hug, h: .Hug }) { mut v => single(mut v, "words", words, sans(12.0), ink, width - 14.0) }
+}
+
+priv fn volume_bar(a: App, mut v: ui.View<Msg>, width: f32) {
+    let live = a.scenario.is_none()
+    let x: f32 = 5.0 + (width - 10.0) * (a.volume / 100.0).clamp(0.0, 1.0).to_f32()
+    let held = a.held_volume
+    v.row("volume-bar", ui.Box { w: pt(width), h: pt(20.0) }) { mut v =>
+        v.canvas_static("line", ui.Size { w: width, h: 20.0 }) { mut c =>
+            c.line(ui.canvas.Pt.new(0.0, 10.0), ui.canvas.Pt.new(width, 10.0), ui.canvas.StrokeStyle { width: 2.0, ink: white(0.24) })
+            c.line(ui.canvas.Pt.new(0.0, 10.0), ui.canvas.Pt.new(x, 10.0), ui.canvas.StrokeStyle { width: 2.0, ink: white(0.93) })
+            disc(mut c, x, 10.0, 5.0, white(1.0))
+        }
+    }
+    v.on_input { move e =>
+        if !live { return .Pass }
+        let to = ((e.x - 5.0) / (width - 10.0)).clamp(0.0, 1.0).to_f64() * 100.0
+        match e.kind {
+            .Down { button: .Left, .. } => .Send(.VolumeHold(to)),
+            .Move if held => .Send(.VolumeHold(to)),
+            .Move => .Send(.Stir(true)),
+            .Up { .. } => .Send(.VolumeDrop),
+            .Cancel => .Send(.VolumeDrop),
+            .Key { key: .Left, .. } => .Send(.Volume(a.volume - 5.0)),
+            .Key { key: .Right, .. } => .Send(.Volume(a.volume + 5.0)),
+            _ => .Pass,
+        }
+    }
+    v.describe(if live { 0 } else { ui.DISABLED }, a.text().common.volume_here)
+}

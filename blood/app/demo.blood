@@ -1,0 +1,35 @@
+namespace app
+
+priv const SHOT_MS: u64 = 900
+
+pub fn demo(o: Options, language: words.Language) -> u8 needs { ui.WindowHost, Assets, std.sys.Clock, std.sys.Stdio } {
+    let (wide, high) = o.size ?? (WIDTH, HEIGHT)
+    let sh = open_window("sync2gether", wide, high, o.light)
+    if !sh.is_open() {
+        std.sys.Stdio.eprintln("Não foi possível abrir a janela.")
+        return 1
+    }
+    let a = screens.App.new(language)
+    a.light = o.light
+    a.show(o.scenario)
+    a.room_panel = o.room_panel
+    if o.reveal is .Some(part) && !a.reveal(part) {
+        std.sys.Stdio.eprintln("parte desconhecida: ${part}")
+        sh.close()
+        return 2
+    }
+    let stage = Stage.new(wide, high, o.light)
+    let started = std.sys.Clock.now()
+    let saved = true
+    while stage.turn(mut sh, mut a, 8) {
+        copy_out(mut sh, mut a)
+        a.orders.clear()
+        if o.shot is .Some(path) && std.sys.Clock.now() - started > SHOT_MS * 1_000_000 {
+            saved = sh.screenshot(path)
+            break
+        }
+    }
+    sh.close()
+    if !saved { std.sys.Stdio.eprintln("Falha ao salvar a captura.") }
+    if saved { 0 } else { 1 }
+}

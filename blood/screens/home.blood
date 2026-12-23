@@ -1,0 +1,124 @@
+namespace screens
+
+priv fn lead(mut v: ui.View<Msg>, words: str, size: f32, c: Palette) {
+    v.col("lead", ui.Box { w: .Hug, h: .Hug }) { mut v =>
+        let at: u64 = 0
+        for line in std.text.split(words, "\n") {
+            let style = v.style(ui.Style { font: sans(size), color: .Some(c.text) })
+            v.text_box("line-${at}", line, .Hug, pt(size * 1.1), style)
+            at += 1
+        }
+    }
+}
+
+priv fn home(a: App, mut v: ui.View<Msg>, r: Room, c: Palette) {
+    let t = a.text().home
+    let compact = r.window_h < 560.0
+    let width: f32 = std.num.min<f32>(r.width, 1144.0)
+    let target: f32 = (r.window_w * 0.047).clamp(if compact { 32.0 } else { 40.0 }, 68.0)
+    if r.window_w < 860.0 {
+        let size = fitted(mut v, t.lead, target, width, FACE_SANS)
+        v.col("home", ui.Box { w: pt(width), h: .Hug }) { mut v =>
+            lead(mut v, t.lead, size, c)
+            space(mut v, "gap", if compact { 16.0 } else { 36.0 })
+            start_actions(a, mut v, width, compact, c)
+        }
+        return
+    }
+    let gap: f32 = (r.window_w * 0.08).clamp(48.0, 128.0)
+    let column: f32 = std.num.max<f32>(std.num.min<f32>(400.0, (width - gap) * 0.48), 320.0)
+    let size = fitted(mut v, t.lead, target, width - gap - column, FACE_SANS)
+    v.row("home", ui.Box { w: pt(width), h: .Hug, gap, align: .Center }) { mut v =>
+        v.col("side", ui.Box { w: .Fill, h: .Hug }) { mut v => lead(mut v, t.lead, size, c) }
+        v.col("actions", ui.Box { w: pt(column), h: .Hug }) { mut v => start_actions(a, mut v, column, compact, c) }
+    }
+}
+
+priv fn start_actions(a: App, mut v: ui.View<Msg>, width: f32, compact: bool, c: Palette) {
+    let t = a.text().home
+    let live = !a.view.hosting
+    let error: Option<str> = if a.code_entry || a.dismissed == a.view.error { .None } else { a.view.error.clone() }
+    if error.is_some() || a.view.notice.is_some() {
+        messages(mut v, error, a.view.notice, a.text(), c)
+        space(mut v, "told", 12.0)
+    }
+    button(mut v, "create", Button {
+        kind: .Primary,
+        label: if live { t.create_room } else { t.creating_room },
+        trail: .Some(.ArrowRight),
+        spread: true,
+        height: if compact { 48.0 } else { 56.0 },
+        width: .Fill,
+        busy: !live,
+    }, c, .CreateRoom)
+    space(mut v, "after", if compact { 8.0 } else { 14.0 })
+    action_row(mut v, "join", t.join_with_code, t.join_with_code_hint, compact, live, width, c, .OpenJoin)
+    action_row(mut v, "alone", t.watch_alone, t.watch_alone_hint, compact, live, width, c, .WatchAlone)
+    if a.lan {
+        action_row(mut v, "host", t.lan_host, t.lan_host_hint, compact, live && a.lan_port().is_some(), width, c, .HostLan)
+        action_row(mut v, "browse", t.lan_browse, t.lan_browse_hint, compact, live, width, c, .BrowseLan)
+    }
+    if a.view.player.status.loaded && a.view.file is .Some(file) { action_row(mut v, "resume", t.resume_movie, file, compact, true, width, c, .Resume) }
+    rule(mut v, "last", c)
+    if !live {
+        space(mut v, "cancel-gap", 10.0)
+        button(mut v, "cancel", Button { kind: .Ghost, label: a.text().common.cancel, scale: .Small }, c, .LeaveNow)
+    }
+}
+
+priv fn looks_complete(code: str) -> bool {
+    let parts: u64 = 0
+    let inside = false
+    for i in 0..code.len() {
+        let b = code.byte(i)
+        let gap = b == 45 || b == 46 || b == 32
+        if !gap && !inside { parts += 1 }
+        inside = !gap
+    }
+    parts >= 3
+}
+
+priv fn join(a: App, mut v: ui.View<Msg>, room: Room, c: Palette) {
+    let strings = a.text()
+    let t = strings.home
+    let r = room.narrow(620.0)
+    let compact = r.window_h < 560.0
+    let joining = a.connecting_by_code()
+    let refused = a.code_entry && !a.code_edited && !joining && a.view.role == desk.Role.Local
+    let error: Option<str> = if refused { a.view.error.clone() } else { .None }
+    let valid = net_code_valid(a.code.value)
+    let hint = !valid && looks_complete(a.code.value)
+    space(mut v, "top", 1.0)
+    pair(mut v, "pair", if error.is_some() { .Apart } else { .Waiting }, if compact { 30.0 } else { 44.0 }, c)
+    space(mut v, "pair-gap", if compact { 12.0 } else { 30.0 })
+    text(mut v, "question", t.code_question, sans(16.0), c.muted)
+    space(mut v, "question-gap", if compact { 4.0 } else { 12.0 })
+    let size: f32 = std.num.min<f32>((r.window_w * 0.038).clamp(26.0, 50.0), r.width / 12.6)
+    let line = if error.is_some() || hint { c.warning } else { c.border_strong }
+    let look = v.style(ui.Style { font: centered(mono(size)), color: .Some(if a.code.value.is_empty() || joining { c.faint } else { c.text }), bg: .Some(ui.Color.clear()), border_w: 0.0, pad: ui.Insets.zero() })
+    let tall: f32 = size * 1.2 + 20.0
+    v.stack("field", ui.Box { w: pt(r.width), h: pt(tall) }) { mut v =>
+        v.text_field("code", t.code_placeholder, a.code, ui.FieldSpec { w: .Fill, h: pt(tall), font: .Some(centered(mono(size))), style: look }) { move change => .Code(change) }
+        v.on_key(.Enter, ui.Mods {}, .Join)
+    }
+    let under = v.style(ui.Style { bg: .Some(line) })
+    v.rect("line", ui.Box { style: under, w: pt(r.width), h: pt(1.0) })
+    space(mut v, "line-gap", 14.0)
+    let (help, ink) = if error is .Some(why) { (why.clone(), c.error) } else if hint { (strings.errors.code_hint.clone(), c.warning) } else { (t.code_help.clone(), c.muted) }
+    v.row("help", ui.Box { w: pt(r.width), h: .Hug }) { mut v => wrapped(mut v, "words", help, centered(sans(14.0)), ink) }
+    space(mut v, "help-gap", if compact { 12.0 } else { 26.0 })
+    button(mut v, "join", Button {
+        kind: .Primary,
+        label: if joining { t.joining.clone() } else if error.is_some() { t.try_again.clone() } else { t.join.clone() },
+        trail: .Some(.ArrowRight),
+        width: pt(190.0),
+        busy: joining,
+        enabled: valid,
+    }, c, .Join)
+    if !a.code_entry && a.view.notice.is_some() {
+        space(mut v, "notice-gap", 14.0)
+        messages(mut v, .None, a.view.notice, strings, c)
+    }
+}
+
+priv fn net_code_valid(code: str) -> bool { room.Code.parse(code).is_some() }

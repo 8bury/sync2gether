@@ -1,0 +1,501 @@
+namespace screens
+
+@derive(Copy, Eq, Show)
+pub enum Place { Home, Join, Browse, Preparation, Watching }
+
+@derive(Copy, Eq)
+pub enum Body { Home, Join, Browse, Room, Connecting, Preparation }
+
+@derive(Copy, Eq)
+pub enum Menu { Nothing, Settings, Tracks, Volume, Scenarios }
+
+@derive(Copy)
+pub struct Video {
+    pub image: ui.ImageId
+    pub width: f32
+    pub height: f32
+}
+
+pub enum Msg {
+    CreateRoom
+    OpenJoin
+    WatchAlone
+    HostLan
+    BrowseLan
+    Resume
+    Code(ui.FieldChange)
+    Relay(ui.FieldChange)
+    Address(ui.FieldChange)
+    Port(ui.FieldChange)
+    Join
+    Back
+    Ask(str)
+    AskTyped
+    Answer { id: u64, accept: bool }
+    RequestLeave
+    LeaveNow
+    Stay
+    Open(Menu)
+    CloseMenu
+    Lan(bool)
+    Light(bool)
+    Speak(words.Language)
+    Copy(str)
+    CopyOver(u64)
+    Order(desk.Command)
+    Panel
+    Details
+    Toggle
+    Skip(f64)
+    SeekHover(Option<f64>)
+    SeekDrag(f64)
+    SeekEnd(f64)
+    SeekDrop
+    Volume(f64)
+    VolumeHold(f64)
+    VolumeDrop
+    Mute
+    Fullscreen
+    Escape
+    Stir(bool)
+    Quiet(u64)
+    Settle
+    Show(Scenario)
+}
+
+pub struct App {
+    pub view: desk.View
+    pub orders: Vec<desk.Command>
+    pub clipboard: Option<str>
+    pub position: f64
+    pub video: Option<Video>
+    pub light: bool
+    pub place: Place
+    pub fullscreen: bool
+    pub room_panel: bool
+    pub scenario: Option<Scenario>
+    pub controls: bool
+    priv web_url: Option<str>
+    priv link: Option<str>
+    priv code: ui.TextField
+    priv relay: ui.TextField
+    priv address: ui.TextField
+    priv port: ui.TextField
+    priv lan: bool
+    priv code_entry: bool
+    priv code_edited: bool
+    priv joining: bool
+    priv dismissed: Option<str>
+    priv confirm: bool
+    priv menu: Menu
+    priv details: bool
+    priv volume: f64
+    priv unmuted: f64
+    priv held_volume: bool
+    priv seek: Option<f64>
+    priv hover: Option<f64>
+    priv stirs: u64
+    priv held: bool
+    priv shown_fullscreen: bool
+    priv last_role: desk.Role
+    priv last_generation: u64
+    priv copied: Option<str>
+    priv copies: u64
+}
+
+priv fn field(text: str) -> ui.TextField {
+    let f = ui.TextField {}
+    f.set(text)
+    f
+}
+
+pub fn App.new(language: words.Language) -> App {
+    App {
+        view: desk.View { language, status: language.text().common.local_playback },
+        orders: [],
+        clipboard: .None,
+        position: 0.0,
+        video: .None,
+        light: false,
+        place: .Home,
+        fullscreen: false,
+        room_panel: false,
+        scenario: .None,
+        controls: true,
+        web_url: .None,
+        link: .None,
+        code: field(""),
+        relay: field(net.DEFAULT_RELAY),
+        address: field(""),
+        port: field("${room.PORT}"),
+        lan: false,
+        code_entry: false,
+        code_edited: false,
+        joining: false,
+        dismissed: .None,
+        confirm: false,
+        menu: .Nothing,
+        details: false,
+        volume: 100.0,
+        unmuted: 100.0,
+        held_volume: false,
+        seek: .None,
+        hover: .None,
+        stirs: 0,
+        held: false,
+        shown_fullscreen: false,
+        last_role: .Local,
+        last_generation: 0,
+        copied: .None,
+        copies: 0,
+    }
+}
+
+pub fn App.use_relay(mut a: App, relay: str, web_url: Option<str>) {
+    a.relay.set(relay)
+    a.web_url = web_url.clone()
+}
+
+pub fn App.start(mut a: App, commands: Vec<desk.Command>) {
+    for command in commands {
+        match command {
+            .HostRoom(address) | .RequestJoin(address) => {
+                a.address.set(address)
+                a.lan = true
+            },
+            .Host { address, .. } | .Join { address, .. } => {
+                a.address.set(address)
+                a.lan = true
+            },
+            .HostAuto(_) => a.lan = true,
+            .HostInternet(relay) => a.relay.set(relay),
+            .JoinCode { relay, code } => {
+                a.relay.set(relay)
+                a.code.set(code)
+                a.code_entry = true
+                a.joining = true
+                a.place = .Join
+            },
+            _ => {},
+        }
+        a.orders.push(command.clone())
+    }
+}
+
+pub fn web_base(explicit: Option<str>, relay: str) -> Option<str> {
+    if explicit is .Some(url) {
+        let trimmed = url.trim()
+        return if trimmed.is_empty() { .None } else { .Some(trimmed) }
+    }
+    let endpoint = net.Endpoint.parse(relay) catch { _ => return .None }
+    if endpoint.text() == net.DEFAULT_RELAY { .Some(net.DEFAULT_WEB_URL) } else { .None }
+}
+
+pub fn web_link(base: Option<str>, view: desk.View) -> Option<str> {
+    let given = base ?? ""
+    let trimmed = given.trim()
+    while true { trimmed = std.text.strip_suffix(trimmed, "/") catch { _ => break } }
+    let local = trimmed.starts_with("http://localhost") || trimmed.starts_with("http://127.0.0.1") || trimmed.starts_with("http://[::1]")
+    if !(trimmed.starts_with("https://") || local) || trimmed.contains("#") { return .None }
+    if !view.internet || view.role != desk.Role.Host { return .None }
+    let .Some(code) = view.room_code else { return .None }
+    .Some("${trimmed}/#${code}")
+}
+
+pub fn App.adopt(mut a: App, move view: desk.View) {
+    a.view = view
+    a.link = web_link(web_base(a.web_url, a.relay.value), a.view)
+    a.follow()
+}
+
+pub fn App.follow(mut a: App) {
+    let role = a.view.role
+    let local = role == desk.Role.Local
+    if a.view.error.is_none() { a.dismissed = .None }
+    if a.last_role != desk.Role.Local && local {
+        a.place = if a.joining { .Join } else { .Home }
+        a.joining = false
+        a.confirm = false
+        a.room_panel = false
+        a.fullscreen = false
+    }
+    a.last_role = role
+    if a.view.connected || role == desk.Role.Host { a.joining = false }
+    if local && !a.view.loading && a.view.file.is_none() && a.place == Place.Preparation { a.place = .Home }
+    if local && a.place == Place.Watching && !a.view.watching && !a.view.loading {
+        a.fullscreen = false
+        a.place = .Home
+    }
+    if !local && !(a.joining && !a.view.connected) {
+        if a.place == Place.Watching && !a.view.watching { a.fullscreen = false }
+        a.place = if a.view.watching { .Watching } else { .Preparation }
+    } else if a.view.loading || a.view.watching {
+        a.place = if a.view.player.status.loaded && !a.view.loading { .Watching } else { .Preparation }
+    }
+    if local || !a.view.connected { a.confirm = false }
+    if a.last_generation != a.view.player.status.generation {
+        a.last_generation = a.view.player.status.generation
+        a.seek = .None
+        a.controls = true
+    }
+    if !a.can_seek() { a.seek = .None }
+}
+
+pub fn App.connecting_by_code(a: App) -> bool { a.joining && a.view.role == desk.Role.Guest && !a.view.connected }
+
+pub fn App.watching(a: App) -> bool { a.fullscreen || a.place == Place.Watching }
+
+pub fn App.body(a: App) -> Body {
+    if a.connecting_by_code() || a.place == Place.Join { return .Join }
+    if a.place == Place.Home { return .Home }
+    if a.place == Place.Browse { return .Browse }
+    if !a.view.connected && a.view.role == desk.Role.Host { return .Room }
+    if !a.view.connected && a.view.role == desk.Role.Guest { return .Connecting }
+    .Preparation
+}
+
+pub fn App.text(a: App) -> words.Strings { a.view.language.text() }
+
+pub fn App.can_seek(a: App) -> bool {
+    a.scenario.is_none() && a.view.player.status.loaded && (a.view.role == desk.Role.Local || a.view.matched)
+}
+
+pub fn App.can_toggle(a: App) -> bool {
+    let v = a.view
+    a.scenario.is_none() && v.player.status.loaded && (!v.player.status.paused || v.preparing || v.scheduled || v.waiting_buffer || v.role == desk.Role.Local || v.ready)
+}
+
+pub fn App.cancelling(a: App) -> bool { a.view.preparing || a.view.scheduled || a.view.waiting_buffer }
+
+pub fn App.must_show_controls(a: App) -> bool {
+    let v = a.view
+    a.room_panel || !v.player.status.loaded || v.player.status.paused || v.player.status.blocked || v.preparing || v.scheduled || (v.role != desk.Role.Local && !v.connected) || busy_stream(v) || a.seek.is_some() || a.menu != Menu.Nothing || a.held
+}
+
+priv fn busy_stream(v: desk.View) -> bool {
+    if v.buffering || v.peer_buffering || v.waiting_buffer { return true }
+    if v.peer_stream is .Some(peer) && peer.reconnecting { return true }
+    match v.stream.phase {
+        .Offering | .Connecting | .Probing | .Reconnecting | .Error(_) => true,
+        _ => false,
+    }
+}
+
+priv fn App.do(mut a: App, move order: desk.Command) { if a.scenario.is_none() { a.orders.push(order) } }
+
+priv fn App.request_leave(mut a: App) {
+    if a.view.role != desk.Role.Local && a.view.connected {
+        a.confirm = true
+        return
+    }
+    if a.view.role == desk.Role.Local { a.place = .Home }
+    a.leave()
+}
+
+priv fn App.leave(mut a: App) {
+    a.confirm = false
+    a.fullscreen = false
+    a.room_panel = false
+    a.do(.Leave)
+}
+
+priv fn App.back(mut a: App) {
+    match a.body() {
+        .Browse => {
+            a.place = .Home
+            a.do(.CancelDiscovery)
+        },
+        .Join if a.connecting_by_code() => a.do(.Leave),
+        .Join => {
+            a.place = .Home
+            a.joining = false
+            a.code_entry = false
+            a.code_edited = false
+            a.dismissed = a.view.error.clone()
+        },
+        .Home => {},
+        _ => a.request_leave(),
+    }
+}
+
+priv fn App.toggle(mut a: App) {
+    if !a.can_toggle() { return }
+    let play = a.view.player.status.paused && !a.cancelling()
+    a.do(.Control(if play { room.Control.Play } else { room.Control.Pause }))
+}
+
+priv fn App.set_volume(mut a: App, volume: f64) {
+    if a.scenario.is_some() { return }
+    a.volume = volume.clamp(0.0, 100.0)
+    a.do(.Volume(a.volume))
+}
+
+priv fn App.mute(mut a: App) {
+    if a.volume > 0.0 {
+        a.unmuted = a.volume
+        a.set_volume(0.0)
+    } else {
+        a.set_volume(a.unmuted.max(1.0))
+    }
+}
+
+priv fn App.escape(mut a: App) {
+    if a.menu != Menu.Nothing { a.menu = .Nothing } else if a.confirm { a.confirm = false } else if a.watching() { a.fullscreen = false } else { a.back() }
+}
+
+priv fn App.edit_code(mut a: App, change: ui.FieldChange) {
+    let before = a.code.value.clone()
+    let _ = a.code.apply_change(change)
+    if a.code.value == before { return }
+    a.code_edited = true
+    if !a.code.value.contains("#") { return }
+    if room.Code.parse(a.code.value) is .Some(code) { a.code.set(code.text()) }
+}
+
+priv fn App.join(mut a: App) {
+    if a.connecting_by_code() || room.Code.parse(a.code.value).is_none() { return }
+    a.code_entry = true
+    a.code_edited = false
+    a.joining = true
+    a.do(.JoinCode { relay: a.relay.value.clone(), code: a.code.value.clone() })
+}
+
+pub fn App.lan_port(a: App) -> Option<u16> {
+    let port = std.num.parse_u64(a.port.value) ?? 0
+    if port == 0 || port > 65535 { .None } else { .Some(port.to_u16()) }
+}
+
+priv const QUIET_MS: i64 = 3000
+priv const COPIED_MS: i64 = 2000
+priv const SETTLE_MS: i64 = 200
+
+priv fn App.stir(mut a: App, held: bool, mut cmds: ui.Cmds<Msg>) {
+    a.held = held
+    a.controls = true
+    a.stirs += 1
+    cmds.after(std.time.millis(QUIET_MS), .Quiet(a.stirs))
+}
+
+priv fn App.quiet(mut a: App, stir: u64, mut cmds: ui.Cmds<Msg>) {
+    if stir != a.stirs { return }
+    if a.must_show_controls() { cmds.after(std.time.millis(QUIET_MS), .Quiet(a.stirs)) } else { a.controls = false }
+}
+
+priv fn App.settle(mut a: App, mut cmds: ui.Cmds<Msg>) {
+    if a.shown_fullscreen == a.fullscreen { return }
+    a.shown_fullscreen = a.fullscreen
+    cmds.fullscreen()
+    if a.fullscreen { cmds.after(std.time.millis(SETTLE_MS), .Settle) }
+}
+
+priv fn App.copy_out(mut a: App, value: str, mut cmds: ui.Cmds<Msg>) {
+    a.clipboard = .Some(value.clone())
+    a.copied = .Some(value.clone())
+    a.copies += 1
+    cmds.after(std.time.millis(COPIED_MS), .CopyOver(a.copies))
+}
+
+pub fn App.was_copied(a: App, value: str) -> bool { a.copied is .Some(copied) && copied == value }
+
+priv fn App.handle_home(mut a: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match msg {
+        .CreateRoom => {
+            a.code_entry = false
+            a.do(.HostInternet(a.relay.value.clone()))
+        },
+        .OpenJoin => {
+            a.place = .Join
+            cmds.focus(ui.key("shell").child("page").child("code"))
+        },
+        .WatchAlone => a.do(.Open),
+        .HostLan => if a.lan_port() is .Some(port) { a.do(.HostAuto(port)) },
+        .BrowseLan => {
+            a.place = .Browse
+            a.do(.Discover)
+        },
+        .Resume => a.do(.Control(room.Control.Play)),
+        .Code(change) => a.edit_code(change),
+        .Relay(change) => { let _ = a.relay.apply_change(change) },
+        .Address(change) => { let _ = a.address.apply_change(change) },
+        .Port(change) => { let _ = a.port.apply_change(change) },
+        .Join => a.join(),
+        .Back => a.back(),
+        .Ask(address) => a.do(.RequestJoin(address.clone())),
+        .AskTyped => if (try net.parse_address(a.address.value)).is_ok() { a.do(.RequestJoin(a.address.value.clone())) },
+        .Answer { id, accept } => a.do(.Approve { id, accept }),
+        _ => {},
+    }
+}
+
+priv fn App.handle_player(mut a: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match msg {
+        .Toggle => a.toggle(),
+        .Skip(delta) => if a.can_seek() {
+            a.do(.Control(room.Control.Seek((a.position + delta).clamp(0.0, a.view.player.status.duration))))
+        },
+        .SeekHover(at) => a.hover = at,
+        .SeekDrag(at) => if a.can_seek() { a.seek = .Some(at) },
+        .SeekEnd(at) => {
+            a.seek = .None
+            if a.can_seek() { a.do(.Control(room.Control.Seek(at))) }
+        },
+        .SeekDrop => a.seek = .None,
+        .Volume(volume) => a.set_volume(volume),
+        .VolumeHold(volume) => {
+            a.held_volume = true
+            a.set_volume(volume)
+        },
+        .VolumeDrop => a.held_volume = false,
+        .Mute => a.mute(),
+        .Fullscreen => a.fullscreen = !a.fullscreen,
+        .Stir(held) => return a.stir(held, mut cmds),
+        .Quiet(stir) => return a.quiet(stir, mut cmds),
+        _ => return,
+    }
+    if !(msg is .SeekHover(_)) { a.stir(a.held, mut cmds) }
+}
+
+impl ui.App<Msg> for App {
+    fn draw(a: App, mut v: ui.View<Msg>) { shell(a, mut v) }
+
+    fn on(mut a: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+        match msg {
+            .RequestLeave => a.request_leave(),
+            .LeaveNow => a.leave(),
+            .Stay => a.confirm = false,
+            .Open(menu) => a.menu = if a.menu == menu { .Nothing } else { menu },
+            .CloseMenu => a.menu = .Nothing,
+            .Lan(on) => a.lan = on,
+            .Light(on) => a.light = on,
+            .Speak(language) => {
+                a.view.language = language
+                a.do(.SetLanguage(language))
+                if a.scenario is .Some(shown) { a.show(shown) }
+            },
+            .Copy(value) => a.copy_out(value, mut cmds),
+            .CopyOver(turn) => if turn == a.copies { a.copied = .None },
+            .Order(order) => {
+                a.menu = .Nothing
+                if order is .Open {
+                    a.room_panel = false
+                    a.fullscreen = false
+                }
+                a.do(order.clone())
+            },
+            .Panel => a.room_panel = !a.room_panel,
+            .Details => a.details = !a.details,
+            .Escape => a.escape(),
+            .Settle => if a.fullscreen { cmds.after(std.time.millis(SETTLE_MS), .Settle) },
+            .Show(scenario) => {
+                a.menu = .Nothing
+                a.room_panel = false
+                a.show(scenario)
+            },
+            _ => {
+                a.handle_home(msg, mut cmds)
+                a.handle_player(msg, mut cmds)
+            },
+        }
+        a.settle(mut cmds)
+    }
+}

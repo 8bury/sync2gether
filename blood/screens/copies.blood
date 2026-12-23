@@ -1,0 +1,140 @@
+namespace screens
+
+pub struct CopyState {
+    pub name: Option<str>
+    pub loading: bool
+    pub progress: Option<room.Verification>
+    pub status: str
+    pub tone: Tone
+    pub streamed: bool
+}
+
+priv fn receives(v: desk.View, local: bool) -> bool {
+    if !v.connected { return false }
+    match v.role {
+        .Host => !local && (v.stream.active || v.peer_streaming || v.peer_stream.is_some()),
+        .Guest => local && ((v.stream.active && !v.stream.is_sender) || v.stream.phase == desk.StreamPhase.Reconnecting),
+        .Local => false,
+    }
+}
+
+priv fn streamed_copy(t: words.Strings, v: desk.View, local: bool) -> (str, Tone) {
+    let f = flow(v)
+    if f.reconnecting { return (t.common.reconnecting_stream.clone(), .Busy) }
+    if f.connecting { return (t.common.connecting_stream.clone(), .Busy) }
+    if if local { v.buffering || v.player.status.buffering } else { v.peer_buffering } { return (t.stream.loading.clone(), .Busy) }
+    let verified = if local { v.verified && !v.loading } else { v.peer_verified && !v.peer_loading }
+    if verified { (t.stream.via_stream.clone(), .Success) } else { (t.common.preparing_stream.clone(), .Busy) }
+}
+
+pub fn copy_state(strings: words.Strings, v: desk.View, local: bool) -> CopyState {
+    let t = strings.copies
+    let p = v.player.status
+    let streamed = receives(v, local)
+    let name = if !local { v.peer_file.clone() } else if v.loading { v.pending_file.clone() } else { v.file.clone() }
+    let loading = if local { v.loading } else { v.peer_loading }
+    let buffering = if local { v.buffering || p.buffering } else { v.peer_buffering }
+    let stuck = if local { p.blocked && !p.ended } else { v.peer_blocked && !v.peer_ended }
+    let blocked = stuck && !buffering
+    let known = if local { v.verified } else { v.peer_verified && v.connected }
+    let (status, tone): (str, Tone) = if streamed { streamed_copy(strings, v, local) }
+        else if !local && v.peer_left && !v.connected { (strings.room.left_room.clone(), .Muted) }
+        else if !local && !v.connected { (t.not_joined.clone(), .Muted) }
+        else if loading && name.is_none() { (t.choosing_file.clone(), .Busy) }
+        else if loading { (t.checking.clone(), .Busy) }
+        else if buffering { (strings.common.loading_video.clone(), .Busy) }
+        else if blocked { (t.player_unavailable.clone(), .Warning) }
+        else if mismatch(v) { (t.different_content.clone(), .Warning) }
+        else if known { (t.verified.clone(), .Success) }
+        else if name.is_some() { (t.preparing_player.clone(), .Muted) }
+        else if local { (t.not_chosen.clone(), .Muted) }
+        else { (t.waiting_choice.clone(), .Muted) }
+    let progress: Option<room.Verification> = if !loading { .None } else if local { v.verification } else { v.peer_verification }
+    CopyState { name, loading, progress, status, tone, streamed }
+}
+
+priv fn copies(a: App, mut v: ui.View<Msg>, r: Room, c: Palette) {
+    if a.view.role == desk.Role.Local { return copy_card(a, mut v, "mine", true, std.num.min<f32>(r.width, 560.0), c) }
+    let who = match compare(a.view) {
+        .Same => Presence.Together,
+        .Different => Presence.Apart,
+        .Waiting | .Checking => Presence.Waiting,
+    }
+    if r.width >= 620.0 {
+        let column: f32 = (r.width - 76.0) * 0.5
+        v.row("copies", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+            copy_card(a, mut v, "mine", true, column, c)
+            v.col("link", ui.Box { w: pt(76.0), h: pt(88.0), align: .Center }) { mut v =>
+                space(mut v, "drop", 52.0)
+                pair(mut v, "pair", who, 16.0, c)
+            }
+            copy_card(a, mut v, "theirs", false, column, c)
+        }
+        return
+    }
+    v.col("copies", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
+        copy_card(a, mut v, "mine", true, r.width, c)
+        v.row("link", ui.Box { w: .Hug, h: pt(22.0), align: .Center }) { mut v => pair(mut v, "pair", who, 16.0, c) }
+        copy_card(a, mut v, "theirs", false, r.width, c)
+    }
+}
+
+priv fn copy_card(a: App, mut v: ui.View<Msg>, key: str, local: bool, width: f32, c: Palette) {
+    let t = a.text()
+    let state = copy_state(t, a.view, local)
+    let who = if local { t.copies.you } else { a.view.peer_name ?? t.common.other_person }
+    let warning = state.tone == Tone.Warning && state.name.is_some()
+    let card = v.style(ui.Style {
+        bg: .Some(if state.name.is_some() { c.inset } else { c.raised }),
+        border_w: 1.0,
+        border: .Some(if warning { c.warning.scale_alpha(0.45) } else { c.border }),
+        radius: 8.0,
+        pad: ui.Insets.xy(14.0, 0.0),
+    })
+    v.col(key, ui.Box { w: pt(width), h: .Hug }) { mut v =>
+        copy_owner(mut v, who, state, width, c)
+        v.row("file", ui.Box { style: card, w: .Fill, h: pt(56.0), gap: 8.0, align: .Center }) { mut v =>
+            copy_file(a, mut v, local, state, width - 28.0, c)
+        }
+    }
+}
+
+priv fn copy_owner(mut v: ui.View<Msg>, who: str, state: CopyState, width: f32, c: Palette) {
+    let ink = if state.tone == Tone.Muted { c.faint } else { state.tone.ink(c) }
+    let mark = state.tone.glyph()
+    let room: f32 = if mark.is_some() { 18.0 } else { 0.0 }
+    let status = shorten(mut v, state.status, sans(13.0), std.num.max<f32>(width * 0.62 - room, 40.0))
+    let taken: f32 = v.measure_text(status, sans(13.0)) + room + 12.0
+    v.row("owner", ui.Box { w: .Fill, h: pt(32.0), align: .Center }) { mut v =>
+        single(mut v, "who", who, medium(15.0), c.text, std.num.max<f32>(width - taken, 24.0))
+        v.spacer("gap", .Fill, pt(1.0))
+        if mark is .Some(g) { glyph(mut v, "mark", g, 18.0, 13.0, ink) }
+        text(mut v, "status", status, sans(13.0), ink)
+    }
+}
+
+priv fn copy_action(t: words.Copies, state: CopyState, pending: bool) -> Option<Button> {
+    if state.loading { return if pending { .Some(Button { kind: .Ghost, label: t.cancel_verification.clone(), scale: .Small }) } else { .None } }
+    if state.name.is_some() { return .Some(Button { kind: .Ghost, label: t.change_file.clone(), scale: .Small, lead: .Some(.Refresh) }) }
+    .Some(Button { kind: .Primary, label: t.choose_file.clone(), scale: .Small, lead: .Some(.Folder) })
+}
+
+priv fn copy_file(a: App, mut v: ui.View<Msg>, local: bool, state: CopyState, width: f32, c: Palette) {
+    let t = a.text()
+    let action: Option<Button> = if local { copy_action(t.copies, state, a.view.pending_file.is_some()) } else { .None }
+    let taken: f32 = if action is .Some(b) { b.natural(mut v) + 8.0 } else { 0.0 }
+    let room: f32 = std.num.max<f32>(width - taken, 20.0)
+    let bar: f32 = if state.progress.is_some() { (room * 0.4).clamp(80.0, 180.0) } else { 0.0 }
+    if state.name is .Some(name) {
+        glyph(mut v, "film", .Film, 18.0, 20.0, if state.tone == Tone.Warning { c.warning } else { c.faint })
+        let space: f32 = std.num.max<f32>(room - 34.0 - (if bar > 0.0 { bar + 8.0 } else { 0.0 }), 20.0)
+        let label = if a.was_copied(name) { t.common.copied } else { shorten(mut v, name, mono(12.5), space) }
+        quiet_text(mut v, "name", label, mono(12.5), 0.0, c, .Copy(name.clone()))
+        v.describe(0, if local { t.copies.copy_your_file_name } else { t.copies.copy_peer_file_name })
+    } else {
+        single(mut v, "none", if state.streamed && !local { t.copies.receiving_movie } else { t.copies.no_file_yet }, mono(12.5), c.faint, room)
+    }
+    v.spacer("gap", .Fill, pt(1.0))
+    if state.progress is .Some(done) { progress(mut v, "progress", done.fraction().to_f64(), bar, c) }
+    if action is .Some(b) { button(mut v, "action", b, c, .Order(if state.loading { .CancelOpen } else { .Open })) }
+}

@@ -1,0 +1,138 @@
+namespace screens
+
+pub struct Flow {
+    pub phase: desk.StreamPhase
+    pub sender: bool
+    pub reported: bool
+    pub cached: u64
+    pub total: u64
+    pub bps: u64
+    pub ahead: u64
+    pub link: Option<u64>
+    pub bitrate: Option<u64>
+    pub connecting: bool
+    pub reconnecting: bool
+    pub complete: bool
+    pub error: Option<str>
+    pub ranges: Vec<room.CachedRange>
+}
+
+priv fn opening(phase: desk.StreamPhase) -> bool {
+    match phase {
+        .Offering | .Connecting | .Probing => true,
+        _ => false,
+    }
+}
+
+priv fn failure(phase: desk.StreamPhase) -> Option<str> { if phase is .Error(why) { .Some(why.clone()) } else { .None } }
+
+priv fn guest_phase(own: desk.StreamPhase, p: room.StreamProgress) -> desk.StreamPhase {
+    if p.reconnecting || own == desk.StreamPhase.Reconnecting { return .Reconnecting }
+    if p.complete || own == desk.StreamPhase.Complete { return .Complete }
+    if own is .Error(why) { return .Error(why.clone()) }
+    .Streaming
+}
+
+pub fn flow(v: desk.View) -> Flow {
+    let s = v.stream
+    if v.role == desk.Role.Host && v.peer_stream is .Some(p) {
+        return Flow {
+            phase: if p.total_bytes > 0 { guest_phase(s.phase, p) } else { s.phase.clone() },
+            sender: true,
+            reported: p.total_bytes > 0,
+            cached: p.cached_bytes,
+            total: p.total_bytes,
+            bps: p.transfer_bps,
+            ahead: p.buffered_ahead_bytes,
+            link: if p.link_bps.is_some() { p.link_bps } else { s.link_bps },
+            bitrate: rate(s.file_bitrate_bps, p.total_bytes, v),
+            connecting: opening(s.phase),
+            reconnecting: p.reconnecting || s.phase == desk.StreamPhase.Reconnecting,
+            complete: p.complete || s.phase == desk.StreamPhase.Complete,
+            error: failure(s.phase),
+            ranges: p.cached_ranges.clone(),
+        }
+    }
+    Flow {
+        phase: s.phase.clone(),
+        sender: s.is_sender,
+        reported: false,
+        cached: s.cached_bytes,
+        total: s.total_bytes,
+        bps: s.transfer_bps,
+        ahead: s.ahead_bytes,
+        link: s.link_bps,
+        bitrate: rate(s.file_bitrate_bps, s.total_bytes, v),
+        connecting: opening(s.phase),
+        reconnecting: s.phase == desk.StreamPhase.Reconnecting,
+        complete: s.phase == desk.StreamPhase.Complete,
+        error: failure(s.phase),
+        ranges: s.cached_ranges.clone(),
+    }
+}
+
+priv fn rate(known: Option<u64>, total: u64, v: desk.View) -> Option<u64> {
+    if known.is_some() { known } else { desk.file_bitrate(total, v.player.status.duration) }
+}
+
+pub fn live_flow(v: desk.View) -> Option<Flow> {
+    let f = flow(v)
+    if (v.role == desk.Role.Host && v.peer_stream.is_some()) || v.stream.active || f.error.is_some() { .Some(f) } else { .None }
+}
+
+pub fn Flow.fraction(f: Flow) -> f64 {
+    if f.total == 0 { 0.0 } else { (f.cached.to_f64() / f.total.to_f64()).clamp(0.0, 1.0) }
+}
+
+pub fn Flow.seconds(f: Flow) -> Option<f64> {
+    match f.bitrate {
+        .Some(rate) if rate > 0 => .Some(f.ahead.to_f64() * 8.0 / rate.to_f64()),
+        _ => .None,
+    }
+}
+
+pub fn rounded(value: f64) -> str { "${value.max(0.0).round().to_u64()}" }
+
+pub fn format_bps(bps: u64) -> str {
+    if bps >= 1_000_000 {
+        let tenths = (bps.to_f64() / 100_000.0).round().to_u64()
+        return "${tenths / 10}.${tenths % 10} Mbps"
+    }
+    if bps >= 1000 { return "${rounded(bps.to_f64() / 1000.0)} kbps" }
+    "${bps} bps"
+}
+
+pub fn centre_loading(v: desk.View) -> bool {
+    if !v.player.status.loaded { return false }
+    if v.buffering || v.peer_buffering || v.waiting_buffer { return true }
+    let .Some(f) = live_flow(v) else { return false }
+    f.connecting || ((f.reconnecting || f.error.is_some()) && v.player.status.paused)
+}
+
+pub fn cached_spans(v: desk.View) -> Vec<(f64, f64)> {
+    let out: Vec<(f64, f64)> = []
+    if live_flow(v) is .Some(f) {
+        for range in f.ranges { join_span(mut out, range.start.to_f64() / 1000.0, range.end.to_f64() / 1000.0) }
+        if out.is_empty() && f.fraction() > 0.0 { out.push((0.0, f.fraction())) }
+        if !out.is_empty() { return out }
+    }
+    let p = v.player.status
+    if p.loaded && p.duration > 0.0 && v.player.cached_until > p.position {
+        join_span(mut out, p.position / p.duration, v.player.cached_until / p.duration)
+    }
+    out
+}
+
+priv fn join_span(mut spans: Vec<(f64, f64)>, from: f64, to: f64) {
+    let start = from.clamp(0.0, 1.0)
+    let end = to.clamp(start, 1.0)
+    if end <= start { return }
+    if !spans.is_empty() {
+        let (before, last) = spans[spans.len() - 1]
+        if start <= last + 0.002 {
+            spans[spans.len() - 1] = (before, last.max(end))
+            return
+        }
+    }
+    spans.push((start, end))
+}

@@ -1,0 +1,110 @@
+namespace screens
+
+@derive(Copy, Eq)
+pub enum Centre { Nothing, Paused, Lost, Left }
+
+pub fn centre(v: desk.View) -> Centre {
+    let p = v.player.status
+    if !p.loaded || centre_loading(v) || v.error.is_some() || v.preparing || v.scheduled || p.blocked { return .Nothing }
+    if v.role == desk.Role.Host && v.peer_left { return .Left }
+    if v.role != desk.Role.Local && !v.connected { return .Lost }
+    if p.paused { .Paused } else { .Nothing }
+}
+
+pub fn video_dim(v: desk.View) -> f32 {
+    match centre(v) {
+        .Lost | .Left => 0.7,
+        .Paused => 0.38,
+        .Nothing => 0.0,
+    }
+}
+
+pub fn paused_title(t: words.Strings, v: desk.View, peer: str) -> str {
+    let own = match v.role {
+        .Host => room.Side.Host,
+        .Guest => room.Side.Guest,
+        .Local => return t.common.paused.clone(),
+    }
+    let .Some(side) = v.paused_by else { return t.common.paused.clone() }
+    if side == own { t.player.you_paused.clone() } else { words.fill(t.player.peer_paused, peer) }
+}
+
+priv fn middle(a: App, mut v: ui.View<Msg>, wide: f32, top: f32, high: f32) {
+    if high < 40.0 { return }
+    let loading = centre_loading(a.view)
+    if !loading && centre(a.view) == Centre.Nothing { return }
+    v.col("centre", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        space(mut v, "above", top)
+        v.col("middle", ui.Box { w: .Fill, h: pt(high), align: .Center, justify: .Center }) { mut v =>
+            if loading { loading_card(a, mut v, wide) } else { centre_notice(a, mut v, wide) }
+        }
+    }
+}
+
+priv fn centre_notice(a: App, mut v: ui.View<Msg>, wide: f32) {
+    let strings = a.text()
+    let t = strings.player
+    let name = a.view.peer_name ?? strings.common.other_person
+    let peer = a.view.peer_name ?? strings.common.other_person_object
+    let (who, title, detail): (Option<Presence>, str, str) = match centre(a.view) {
+        .Nothing => return,
+        .Paused => (
+            if a.view.role == desk.Role.Local { .None } else { .Some(.Together) },
+            paused_title(strings, a.view, name),
+            words.fill(t.at, timestamp(a.position)),
+        ),
+        .Left => (.Some(.Solo), words.fill(t.left_title, name), t.left_detail.clone()),
+        .Lost if a.view.role == desk.Role.Host => (.Some(.Lost), words.fill(t.peer_lost, name), words.fill(t.waiting_return, peer)),
+        .Lost => (.Some(.Lost), t.connection_lost.clone(), words.fill(t.reconnecting_with, peer)),
+    }
+    let size: f32 = (wide * 0.024).clamp(22.0, 34.0)
+    let room: f32 = std.num.max<f32>(wide - 32.0, 120.0)
+    if who is .Some(state) {
+        pair(mut v, "pair", state, if state == Presence.Together { 22.0 } else { 30.0 }, Palette.player())
+        space(mut v, "pair-gap", 10.0)
+    }
+    single(mut v, "title", title, sans(size), white(1.0), room)
+    space(mut v, "title-gap", 5.0)
+    single(mut v, "detail", detail, sans(15.0), white(0.78), room)
+}
+
+priv fn loading_title(strings: words.Strings, v: desk.View) -> (str, bool, bool) {
+    let t = strings.player
+    let peer = v.peer_name ?? strings.common.other_person_object.clone()
+    if live_flow(v) is .Some(f) {
+        if f.error.is_some() { return (t.p2p_interrupted.clone(), false, true) }
+        if f.reconnecting { return (if v.role == desk.Role.Host { words.fill(t.reconnecting_stream_with, peer) } else { strings.common.reconnecting_stream.clone() }, true, true) }
+        if f.connecting { return (strings.common.connecting_stream.clone(), true, false) }
+    }
+    if v.buffering { return (strings.common.loading_video.clone(), true, false) }
+    if v.peer_buffering { return (words.fill(t.waiting_peer_load, peer), true, false) }
+    (t.loading_to_resume.clone(), true, false)
+}
+
+priv fn loading_detail(strings: words.Strings, v: desk.View) -> Option<str> {
+    let .Some(f) = live_flow(v) else { return .None }
+    if f.error.is_some() { return f.error }
+    if f.total == 0 { return .None }
+    let parts: Vec<str> = [words.fill(strings.common.cached, percent(f.fraction())), format_bps(f.bps)]
+    if f.seconds() is .Some(ahead) { parts.push(words.fill(strings.common.ahead, rounded(ahead))) }
+    .Some(std.text.join(parts, " · "))
+}
+
+priv fn loading_card(a: App, mut v: ui.View<Msg>, wide: f32) {
+    let strings = a.text()
+    let c = Palette.player()
+    let (title, busy, warn) = loading_title(strings, a.view)
+    let look = v.style(ui.Style { bg: .Some(ui.Color.srgb(22, 22, 22, 0.91)), border_w: 1.0, border: .Some(c.border), radius: 8.0, pad: ui.Insets.xy(16.0, 12.0) })
+    let widest: f32 = (wide - 16.0).clamp(200.0, 380.0)
+    let detail = loading_detail(strings, a.view)
+    let natural: f32 = std.num.max<f32>(v.measure_text(title, medium(15.0)) + 28.0, v.measure_text(detail ?? "", sans(13.0))) + 36.0
+    let broken = !busy && a.view.can_stream && a.view.role == desk.Role.Guest
+    v.col("loading", ui.Box { style: look, w: pt(natural.clamp(std.num.min<f32>(200.0, widest), widest)), h: .Hug, gap: 6.0 }) { mut v =>
+        v.row("line", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+            glyph(mut v, "mark", if busy { .Spinner } else { .Alert }, 18.0, 16.0, if warn { c.warning } else { c.accent })
+            wrapped(mut v, "title", title, medium(15.0), white(1.0))
+        }
+        if detail is .Some(words) { wrapped(mut v, "detail", words, sans(13.0), c.muted) }
+        if broken { button(mut v, "retry", Button { kind: .Primary, label: strings.common.reconnect_p2p, scale: .Small, lead: .Some(.Refresh) }, c, .Order(.StartStream)) }
+    }
+}

@@ -1,0 +1,147 @@
+namespace screens
+
+priv struct Offer {
+    title: str
+    label: str
+    kind: Kind
+    start: bool
+}
+
+priv fn offer(strings: words.Strings, view: desk.View) -> Offer {
+    let t = strings.stream
+    let peer = view.peer_name ?? strings.common.other_person.clone()
+    if view.role == desk.Role.Guest {
+        let title = if view.stream_invite { words.fill(t.guest_invited, peer) } else { t.guest_offer_title.clone() }
+        return Offer { title, label: t.guest_offer_button.clone(), kind: .Primary, start: true }
+    }
+    if !view.stream_invite { return Offer { title: t.host_offer_title.clone(), label: t.host_offer_button.clone(), kind: .Secondary, start: true } }
+    Offer { title: words.fill(t.invite_sent, view.peer_name ?? strings.common.other_person_object.clone()), label: t.cancel_invite.clone(), kind: .Ghost, start: false }
+}
+
+priv fn frame(mut v: ui.View<Msg>, line: ui.Color) -> ui.StyleId {
+    v.style(ui.Style { border_w: 1.0, border: .Some(line), radius: 8.0, pad: ui.Insets.all(14.0) })
+}
+
+priv fn stream_strip(a: App, mut v: ui.View<Msg>, r: Room, c: Palette) {
+    let strings = a.text()
+    let t = strings.stream
+    let view = a.view
+    if view.stream.active { return active_stream(a, mut v, r, c) }
+    if view.stream.phase is .Error(why) { return broken_stream(a, mut v, why, c) }
+    if view.role == desk.Role.Guest && view.peer_web && !view.can_stream && view.peer_verified && view.file.is_none() && !view.loading {
+        return wrapped(mut v, "hint", t.web_host_hint, sans(13.0), c.muted)
+    }
+    let known = if view.role == desk.Role.Host { view.verified } else { view.peer_verified }
+    if view.peer_outdated && known && !view.matched {
+        return wrapped(mut v, "outdated", words.fill(t.peer_outdated, view.peer_name ?? strings.common.other_person), sans(13.0), c.muted)
+    }
+    if !view.can_stream || view.matched { return }
+    let o = offer(strings, view)
+    let wide = r.width >= 548.0
+    let b = Button { kind: o.kind, label: o.label, scale: .Medium, width: if wide { .Hug } else { .Fill } }
+    let order: Msg = .Order(if o.start { .StartStream } else { .StopStream })
+    let look = frame(mut v, c.border)
+    if wide {
+        v.row("offer", ui.Box { style: look, w: .Fill, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+            wrapped(mut v, "title", o.title, medium(13.5), c.text)
+            button(mut v, "do", b, c, order)
+        }
+    } else {
+        v.col("offer", ui.Box { style: look, w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+            wrapped(mut v, "title", o.title, medium(13.5), c.text)
+            button(mut v, "do", b, c, order)
+        }
+    }
+}
+
+priv fn broken_stream(a: App, mut v: ui.View<Msg>, why: str, c: Palette) {
+    let t = a.text().stream
+    let look = frame(mut v, c.warning.scale_alpha(0.5))
+    v.row("broken", ui.Box { style: look, w: .Fill, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+        v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+            wrapped(mut v, "title", t.unavailable, medium(13.5), c.text)
+            wrapped(mut v, "why", why, sans(12.5), c.muted)
+        }
+        if a.view.can_stream && a.view.role == desk.Role.Guest {
+            button(mut v, "retry", Button { kind: .Secondary, label: t.retry, scale: .Small }, c, .Order(.StartStream))
+        }
+    }
+}
+
+priv fn phase_label(strings: words.Strings, view: desk.View, f: Flow) -> (str, bool, bool) {
+    let t = strings.stream
+    match f.phase {
+        .Offering if f.sender => (words.fill(t.peer_asked, view.peer_name ?? strings.common.other_person.clone()), true, false),
+        .Offering => (strings.common.preparing_stream.clone(), true, false),
+        .Connecting => (t.opening.clone(), true, false),
+        .Probing => (t.probing.clone(), true, false),
+        .Reconnecting => (strings.common.reconnecting_stream.clone(), true, true),
+        .Streaming if f.sender => (words.fill(t.sending, view.peer_name ?? strings.common.other_person_object.clone()), false, false),
+        .Streaming => (t.receiving.clone(), false, false),
+        .Complete => (t.complete.clone(), false, false),
+        .Idle | .Error(_) => (t.streaming.clone(), false, false),
+    }
+}
+
+priv fn flow_metrics(strings: words.Strings, f: Flow) -> str {
+    let t = strings.stream
+    let parts: Vec<str> = [words.fill(if f.sender && !f.reported { t.sent } else { strings.common.cached }, percent(f.fraction()))]
+    if f.seconds() is .Some(ahead) { parts.push(words.fill(strings.common.ahead, rounded(ahead))) }
+    if f.link is .Some(link) { parts.push(words.fill(t.link, format_bps(link))) }
+    if f.bitrate is .Some(rate) { parts.push(words.fill(t.movie_rate, format_bps(rate))) }
+    parts.push(words.fill(t.now, format_bps(f.bps)))
+    std.text.join(parts, " · ")
+}
+
+priv fn advice_line(t: words.Stream, advice: desk.Advice, c: Palette) -> Option<(str, ui.Color)> {
+    match advice {
+        .Unknown => .None,
+        .Ready => .Some((t.advice_ready.clone(), c.success)),
+        .Tight => .Some((t.advice_tight.clone(), c.warning)),
+        .Prebuffer(seconds) => .Some((words.fill(t.advice_prebuffer, "${(seconds + 59) / 60}"), c.warning)),
+    }
+}
+
+priv fn active_stream(a: App, mut v: ui.View<Msg>, r: Room, c: Palette) {
+    let strings = a.text()
+    let f = flow(a.view)
+    let (label, busy, warn) = phase_label(strings, a.view, f)
+    let ink = if warn { c.warning } else if busy { c.accent } else { c.success }
+    let look = frame(mut v, if warn { c.warning.scale_alpha(0.45) } else { c.border })
+    v.col("streaming", ui.Box { style: look, w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+        v.row("line", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
+            status(mut v, "phase", .Some(if busy { Glyph.Spinner } else { Glyph.Check }), label, ink, r.width - 160.0)
+            v.spacer("gap", .Fill, pt(1.0))
+            button(mut v, "stop", Button { kind: .Ghost, label: strings.stream.stop.clone(), scale: .Small }, c, .Order(.StopStream))
+        }
+        if f.total > 0 {
+            progress(mut v, "progress", f.fraction(), r.width - 28.0, c)
+            wrapped(mut v, "metrics", flow_metrics(strings, f), sans(12.5), c.muted)
+        }
+        if advice_line(strings.stream, a.view.stream.advice, c) is .Some((words, tint)) { wrapped(mut v, "advice", words, sans(12.5), tint) }
+    }
+}
+
+priv fn room_stream(a: App, mut v: ui.View<Msg>, width: f32, c: Palette) {
+    let strings = a.text()
+    let t = strings.stream
+    let .Some(f) = live_flow(a.view) else { return }
+    section(mut v, "stream", t.direct_title, c)
+    if f.error is .Some(why) { wrapped(mut v, "stream-why", why, sans(12.5), c.warning) } else if f.phase == desk.StreamPhase.Reconnecting {
+        status(mut v, "stream-again", .Some(.Spinner), strings.common.reconnecting_stream, c.warning, width)
+    }
+    if f.total > 0 {
+        progress(mut v, "stream-progress", f.fraction(), width, c)
+        let parts: Vec<str> = [words.fill(strings.common.cached, percent(f.fraction()))]
+        if f.phase != desk.StreamPhase.Complete {
+            parts.push(format_bps(f.bps))
+            if f.seconds() is .Some(ahead) { parts.push(words.fill(strings.common.ahead, rounded(ahead))) }
+        }
+        wrapped(mut v, "stream-metrics", std.text.join(parts, " · "), sans(12.5), c.muted)
+    }
+    if a.view.stream.direct is .Some(address) { wrapped(mut v, "stream-direct", words.fill(t.direct, address), sans(12.0), c.faint) }
+    if f.error.is_some() && a.view.role == desk.Role.Guest && a.view.can_stream {
+        button(mut v, "stream-retry", Button { kind: .Secondary, label: strings.common.reconnect_p2p, scale: .Small }, c, .Order(.StartStream))
+    }
+    if a.view.stream.active { button(mut v, "stream-stop", Button { kind: .Ghost, label: t.stop_streaming, scale: .Small }, c, .Order(.StopStream)) }
+}

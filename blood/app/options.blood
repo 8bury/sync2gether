@@ -1,0 +1,166 @@
+namespace app
+
+pub struct Options {
+    pub diagnostics: bool = false
+    pub file: Option<str> = .None
+    pub internet: bool = false
+    pub code: Option<str> = .None
+    pub relay: str = ""
+    pub web_url: Option<str> = .None
+    pub host: Option<str> = .None
+    pub port: u16 = 0
+    pub join: Option<str> = .None
+    pub language: Option<words.Language> = .None
+    pub demo: bool = false
+    pub scenario: screens.Scenario = .Waiting
+    pub shot: Option<str> = .None
+    pub light: bool = false
+    pub room_panel: bool = false
+    pub reveal: Option<str> = .None
+    pub size: Option<(f32, f32)> = .None
+}
+
+@derive(Eq)
+pub enum Asked { Help, Version, Wrong(str) }
+
+pub struct Stopped { pub asked: Asked }
+
+pub const VERSION: str = "0.9.0"
+
+pub const USAGE: str = """
+sync2gether: assista ao mesmo filme com outra pessoa, cada um no seu PC.
+
+Uso: sync2gether [OPÇÕES]
+
+  --diagnostics            grava um log de diagnóstico
+  --file ARQUIVO           abre um filme
+  --internet               cria uma sala pela internet
+  --code CÓDIGO            entra numa sala pela internet
+  --relay NOME[:PORTA]     servidor das salas (SYNC2GETHER_RELAY)
+  --web-url URL            página do navegador (SYNC2GETHER_WEB_URL)
+  --host [IP[:PORTA]]      cria uma sala na rede local
+  --port PORTA             porta da sala na rede local, com --host
+  --join IP[:PORTA]        entra numa sala na rede local
+  --lang en|pt-BR          idioma (SYNC2GETHER_LANG)
+  --demo                   mostra telas fictícias, sem rede nem filmes
+  --demo-state CENÁRIO     cenário inicial do modo demo
+  --demo-shot PNG          salva uma captura do cenário e sai
+                           (exige --headless-daemon, que não abre janela)
+  --demo-light             modo demo com o tema claro
+  --demo-room-panel        modo demo com o painel da sala aberto
+  --demo-open PARTE        abre settings, tracks, volume, scenarios, leave,
+                           details ou lan
+  --demo-size LxA          tamanho da janela do modo demo
+  --help, --version
+"""
+
+priv struct Reader {
+    words: Vec<str>
+    at: u64
+    inline: Option<str>
+}
+
+priv fn wrong(why: str) -> Stopped { Stopped { asked: .Wrong(why.clone()) } }
+
+priv fn Reader.value(mut r: Reader, name: str) -> str fails { Stopped } {
+    let inline = std.mem.replace(mut r.inline, .None)
+    if inline is .Some(given) { return given.clone() }
+    if r.at >= r.words.len() || r.words[r.at].starts_with("--") { fail wrong("falta o valor de ${name}") }
+    r.at += 1
+    r.words[r.at - 1].clone()
+}
+
+priv fn Reader.maybe(mut r: Reader, otherwise: str) -> str {
+    let inline = std.mem.replace(mut r.inline, .None)
+    if inline is .Some(given) { return given.clone() }
+    if r.at >= r.words.len() || r.words[r.at].starts_with("--") { return otherwise.clone() }
+    r.at += 1
+    r.words[r.at - 1].clone()
+}
+
+priv fn parse_port(text: str) -> u16 fails { Stopped } {
+    let port = std.num.parse_u64(text) ?? 0
+    if port == 0 || port > 65535 { fail wrong("porta inválida: ${text}") }
+    port.to_u16()
+}
+
+priv fn parse_language(text: str) -> words.Language fails { Stopped } {
+    if words.Language.from_locale(text) is .Some(language) { return language }
+    fail wrong("idioma inválido: ${text}")
+}
+
+priv fn parse_size(text: str) -> (f32, f32) fails { Stopped } {
+    let sides = std.text.split_once(text, "x") catch { _ => fail wrong("tamanho inválido: ${text}") }
+    let wide = std.num.parse_u64(sides.before) ?? 0
+    let high = std.num.parse_u64(sides.after) ?? 0
+    if wide == 0 || high == 0 || wide > 8192 || high > 8192 { fail wrong("tamanho inválido: ${text}") }
+    (wide.to_f32(), high.to_f32())
+}
+
+pub fn Options.parse(args: Vec<str>, relay: Option<str>, web_url: Option<str>, language: Option<str>) -> Options fails { Stopped } {
+    let o = Options { relay: relay.clone() ?? net.DEFAULT_RELAY, web_url: web_url.clone(), port: room.PORT }
+    if language is .Some(tag) { o.language = .Some(parse_language(tag)?) }
+    let r = Reader { words: args.clone(), at: 0, inline: .None }
+    let port_given = false
+    let demo_given = false
+    while r.at < r.words.len() {
+        let word = r.words[r.at].clone()
+        r.at += 1
+        let name = word.clone()
+        if word.starts_with("--") {
+            if (try std.text.split_once(word, "=")) is .Ok(pair) {
+                name = pair.before
+                r.inline = .Some(pair.after)
+            }
+        }
+        if name.starts_with("--demo-") { demo_given = true }
+        match name {
+            "--help" | "-h" => fail Stopped { asked: .Help },
+            "--version" | "-V" => fail Stopped { asked: .Version },
+            "--diagnostics" => o.diagnostics = true,
+            "--file" => o.file = .Some(r.value(name)?),
+            "--internet" => o.internet = true,
+            "--code" => o.code = .Some(r.value(name)?),
+            "--relay" => o.relay = r.value(name)?,
+            "--web-url" => o.web_url = .Some(r.value(name)?),
+            "--host" => o.host = .Some(r.maybe("auto")),
+            "--port" => {
+                o.port = parse_port(r.value(name)?)?
+                port_given = true
+            },
+            "--join" => o.join = .Some(r.value(name)?),
+            "--lang" => o.language = .Some(parse_language(r.value(name)?)?),
+            "--headless-daemon" => {},
+            "--demo" => o.demo = true,
+            "--demo-state" => {
+                let state = r.value(name)?
+                let .Some(scenario) = screens.Scenario.parse(state) else { fail wrong("cenário desconhecido: ${state}") }
+                o.scenario = scenario
+            },
+            "--demo-shot" => o.shot = .Some(r.value(name)?),
+            "--demo-light" => o.light = true,
+            "--demo-room-panel" => o.room_panel = true,
+            "--demo-open" => o.reveal = .Some(r.value(name)?),
+            "--demo-size" => o.size = .Some(parse_size(r.value(name)?)?),
+            _ => fail wrong("opção desconhecida: ${word}"),
+        }
+        if r.inline.is_some() { fail wrong("${name} não recebe valor") }
+    }
+    let rooms: u64 = 0
+    for asked in [o.internet, o.code.is_some(), o.host.is_some(), o.join.is_some()] { if asked { rooms += 1 } }
+    if rooms > 1 { fail wrong("use só uma entre --internet, --code, --host e --join") }
+    if port_given && o.host.is_none() { fail wrong("--port só vale com --host") }
+    if demo_given && !o.demo { fail wrong("as opções --demo-* só valem com --demo") }
+    if o.demo && (rooms > 0 || o.file.is_some()) { fail wrong("--demo não aceita filmes nem salas") }
+    o
+}
+
+pub fn Options.commands(o: Options) -> Vec<desk.Command> {
+    let out: Vec<desk.Command> = []
+    if o.file is .Some(path) { out.push(.OpenPath(path.clone())) }
+    if o.host is .Some(address) { out.push(if address == "auto" { .HostAuto(o.port) } else { .HostRoom(address.clone()) }) }
+    if o.join is .Some(address) { out.push(.RequestJoin(address.clone())) }
+    if o.internet { out.push(.HostInternet(o.relay.clone())) }
+    if o.code is .Some(code) { out.push(.JoinCode { relay: o.relay.clone(), code: code.clone() }) }
+    out
+}

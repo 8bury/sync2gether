@@ -1,0 +1,26 @@
+namespace app
+
+priv fn options() -> Options needs { std.sys.Env } fails { Stopped } {
+    Options.parse(std.os.args(), std.sys.Env.var("SYNC2GETHER_RELAY"), std.sys.Env.var("SYNC2GETHER_WEB_URL"), std.sys.Env.var("SYNC2GETHER_LANG"))?
+}
+
+priv fn say(text: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out("${text}\n") }
+
+priv fn explain(asked: Asked) -> u8 needs { std.sys.Stdio } {
+    match asked {
+        .Help => say(USAGE.trim()),
+        .Version => say("sync2gether ${VERSION}"),
+        .Wrong(why) => {
+            std.sys.Stdio.eprintln("erro: ${why}")
+            return 2
+        },
+    }
+    0
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost, Assets } {
+        let o = options() catch { stopped => return explain(stopped.asked) }
+        demo(o, o.language ?? words.Language.from_system())
+    }
+}

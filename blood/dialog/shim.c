@@ -4,14 +4,15 @@
 #include <string.h>
 
 #ifndef __linux__
-int s2g_dialog_open(const char *title, int subtitles, uint8_t *out, size_t size) {
-    (void)title, (void)subtitles, (void)out, (void)size;
+int s2g_dialog_open(const char *title, int subtitles, uint64_t turn, uint8_t *out, size_t size) {
+    (void)title, (void)subtitles, (void)turn, (void)out, (void)size;
     return -1;
 }
-void s2g_dialog_cancel(void) {}
+void s2g_dialog_cancel(uint64_t turn) { (void)turn; }
 #else
 #include <dlfcn.h>
 #include <stdatomic.h>
+#include <threads.h>
 #include <time.h>
 
 typedef struct sd_bus sd_bus;
@@ -38,11 +39,11 @@ static struct {
     void (*error_free)(sd_bus_error *);
 } bus;
 
-static bool load_bus(void) {
-    static void *library;
-    if (library) return bus.error_free;
-    library = dlopen("libsystemd.so.0", RTLD_NOW | RTLD_LOCAL);
-    if (!library) return false;
+static bool bus_ready;
+
+static void load_symbols(void) {
+    void *library = dlopen("libsystemd.so.0", RTLD_NOW | RTLD_LOCAL);
+    if (!library) return;
     struct { const char *name; void *slot; } symbols[] = {
         {"sd_bus_open_user", &bus.open},
         {"sd_bus_flush_close_unref", &bus.close},
@@ -62,10 +63,16 @@ static bool load_bus(void) {
     };
     for (size_t i = 0; i < sizeof symbols / sizeof *symbols; i++) {
         void *found = dlsym(library, symbols[i].name);
-        if (!found) return false;
+        if (!found) return;
         memcpy(symbols[i].slot, &found, sizeof found);
     }
-    return true;
+    bus_ready = true;
+}
+
+static bool load_bus(void) {
+    static once_flag once = ONCE_FLAG_INIT;
+    call_once(&once, load_symbols);
+    return bus_ready;
 }
 
 struct answer {
@@ -96,9 +103,9 @@ static int responded(sd_bus_message *m, void *data, sd_bus_error *error) {
     return 0;
 }
 
-static atomic_uint cancelled;
+static _Atomic uint64_t cancelled;
 
-void s2g_dialog_cancel(void) { atomic_fetch_add(&cancelled, 1); }
+void s2g_dialog_cancel(uint64_t turn) { atomic_store(&cancelled, turn); }
 
 static int hex(char c) {
     if (c >= '0' && c <= '9') return c - '0';
@@ -148,14 +155,12 @@ static int ask(sd_bus *b, const char *title, int subtitles, struct answer *a) {
     return sent < 0 ? -1 : 0;
 }
 
-int s2g_dialog_open(const char *title, int subtitles, uint8_t *out, size_t size) {
-    unsigned turn = atomic_load(&cancelled);
+int s2g_dialog_open(const char *title, int subtitles, uint64_t turn, uint8_t *out, size_t size) {
     sd_bus *b = NULL;
     if (!load_bus() || bus.open(&b) < 0) return -1;
-    static struct answer a;
-    a = (struct answer){0};
+    struct answer a = {0};
     int result = ask(b, title, subtitles, &a);
-    while (result == 0 && !a.done && atomic_load(&cancelled) == turn) {
+    while (result == 0 && !a.done && atomic_load(&cancelled) < turn) {
         int moved = bus.process(b, NULL);
         if (moved < 0) result = -1;
         if (moved == 0) bus.wait(b, 100000);

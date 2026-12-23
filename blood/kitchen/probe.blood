@@ -1,0 +1,265 @@
+namespace kitchen
+
+priv const TARGET_MS: u64 = 4_000
+
+@derive(Copy, Eq, Show)
+pub enum TextCodec { Srt, Ass }
+
+pub fn text_codec(name: str) -> Option<TextCodec> {
+    match name {
+        "ass" | "ssa" => .Some(.Ass),
+        "subrip" | "srt" | "webvtt" | "text" | "mov_text" => .Some(.Srt),
+        _ => .None,
+    }
+}
+
+pub struct Audio {
+    pub info: room.AudioTrackInfo
+    pub stream: u64
+    pub copy: bool
+}
+
+pub struct Text {
+    pub info: room.SubtitleTrackInfo
+    pub stream: u64
+    pub codec: TextCodec
+}
+
+pub struct Segment {
+    pub start: f64
+    pub end: Option<f64>
+    pub start_ms: u64
+    pub duration_ms: u32
+}
+
+pub struct Probe {
+    pub video: u64
+    pub video_codec: str
+    pub origin: f64
+    pub duration: f64
+    pub audio: Vec<Audio>
+    pub default_audio: Option<u8>
+    pub texts: Vec<Text>
+    pub segments: Vec<Segment>
+    pub needs_remux: bool
+}
+
+@derive(std.Json)
+priv struct Disposition { default: i64 = 0 }
+
+@derive(std.Json)
+priv struct Stream {
+    index: u64
+    codec_type: str = ""
+    codec_name: str = ""
+    profile: Option<str> = .None
+    level: Option<i64> = .None
+    pix_fmt: Option<str> = .None
+    channels: Option<u64> = .None
+    disposition: Disposition = Disposition {}
+    tags: Map<str, str> = Map.new()
+}
+
+@derive(std.Json)
+priv struct Format {
+    format_name: str = ""
+    duration: Option<str> = .None
+}
+
+@derive(std.Json)
+priv struct Seen {
+    streams: Vec<Stream> = []
+    format: Format = Format {}
+}
+
+priv fn cut_text(text: str, most: u64) -> str {
+    let out: str = ""
+    for c in std.text.chars(text) {
+        let next: str = ""
+        next.push_char(c)
+        if out.len() + next.len() > most { return out }
+        out.push(next)
+    }
+    out
+}
+
+priv fn tag(stream: Stream, name: str, most: u64) -> Option<str> {
+    for (key, value) in stream.tags.entries() {
+        if std.text.eq_ignore_ascii_case(key, name) && !value.is_empty() { return .Some(cut_text(value, most)) }
+    }
+    .None
+}
+
+priv fn has_any(text: str, parts: Vec<str>) -> bool { parts.any { part => text.contains(part) } }
+
+pub fn h264_codec(profile: Option<str>, level: Option<i64>, pixels: Option<str>) -> Option<str> {
+    if profile is .Some(name) && has_any(std.text.ascii_lower_str(name), ["10", "4:2:2", "4:4:4"]) { return .None }
+    if pixels is .Some(name) && has_any(std.text.ascii_lower_str(name), ["10", "12", "422", "444"]) { return .None }
+    let kind = match profile ?? "High" {
+        "Constrained Baseline" => "42e0",
+        "Baseline" => "4200",
+        "Main" => "4d40",
+        "Extended" => "5800",
+        _ => "6400",
+    }
+    let known = level ?? 31
+    let sane = if known >= 10 && known <= 62 { known } else { 31 }
+    let byte: [u8; 1] = [sane.to_u8()]
+    .Some("avc1.${kind}${std.enc.hex_str(byte)}")
+}
+
+priv fn video_codec(stream: Stream) -> Option<str> {
+    match stream.codec_name {
+        "h264" => h264_codec(stream.profile, stream.level, stream.pix_fmt),
+        "hevc" => .Some("hvc1.1.6.L93.B0"),
+        "vp9" => .Some("vp09.00.10.08"),
+        "av1" => .Some("av01.0.04M.08"),
+        _ => .None,
+    }
+}
+
+pub fn may_copy_aac(codec: str, channels: u8, profile: Option<str>) -> bool {
+    codec == "aac" && channels >= 1 && channels <= 2 && std.text.eq_ignore_ascii_case(profile ?? "LC", "LC")
+}
+
+pub fn wants_remux(path: str, format: str, video: str, audio: Vec<Audio>) -> bool {
+    let is_mp4 = format.contains("mp4") || format.contains("mov")
+    let is_webm = format.contains("webm") && std.text.ascii_lower_str(path).ends_with(".webm")
+    if !(is_mp4 || is_webm) || audio.len() > 1 { return true }
+    if is_mp4 { return !(video is "h264" | "vp9" | "av1" && audio.all({ a => a.info.codec is "aac" | "opus" | "mp3" && a.info.channels <= 2 })) }
+    !(video is "vp8" | "vp9" | "av1" && audio.all({ a => a.info.codec is "opus" | "vorbis" }))
+}
+
+priv fn listed_keyframes(tools: Tools, path: str, stopped: || -> bool) -> Vec<f64> needs { std.sys.Process } {
+    let args: Vec<str> = ["-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts_time,dts_time,flags", "-of", "csv=p=0", path.clone()]
+    let .Some(said) = capture(tools.ffprobe, args, stopped) else { return [] }
+    let keys: Vec<f64> = []
+    for line in std.text.from_utf8_lossy(said).lines() {
+        let parts = std.text.split(line, ",")
+        if parts.len() < 3 || !parts[2].contains("K") { continue }
+        let at = std.num.parse_f64(parts[0].trim()) ?? std.num.parse_f64(parts[1].trim()) ?? -1.0
+        if at.is_finite() && at >= 0.0 { keys.push(at) }
+    }
+    keys.sort_by { a, b => if a < b { std.Ordering.Less } else if a > b { std.Ordering.Greater } else { std.Ordering.Equal } }
+    keys.dedup_by { a, b => (a - b).abs() < 0.0005 }
+    keys
+}
+
+priv fn keyframes(tools: Tools, path: str, format: str, stopped: || -> bool) -> Vec<f64> needs { std.sys.Process, std.sys.Fs } {
+    if (try std.sys.Fs.stat(path)) is .Ok(seen) {
+        let indexed: Option<Vec<f64>> = provide { OnDisk(path, seen.len) } {
+            if format.contains("matroska") { remux.keyframes() } else if format.contains("mp4") { remux.mp4_keyframes() } else { .None }
+        }
+        if indexed is .Some(keys) { return keys }
+    }
+    listed_keyframes(tools, path, stopped)
+}
+
+pub fn plan(keys: Vec<f64>, origin: f64, duration: f64) -> Vec<Segment> {
+    let total = std.num.max((duration * 1000.0).round(), 1.0).to_u64()
+    if keys.is_empty() { return [Segment { start: origin, end: .None, start_ms: 0, duration_ms: std.num.min(total, 4_294_967_295).to_u32() }] }
+    let starts: Vec<f64> = []
+    let marks: Vec<u64> = []
+    for key in keys {
+        let ms = (std.num.max(key - origin, 0.0) * 1000.0).round().to_u64()
+        if !marks.is_empty() && ms.saturating_sub(marks[marks.len() - 1]) < TARGET_MS { continue }
+        if marks.len() >= room.MAX_MSE_SEGMENTS.to_u64() { break }
+        starts.push(key)
+        marks.push(ms)
+    }
+    let out: Vec<Segment> = []
+    for i in 0..starts.len() {
+        let last = i + 1 == starts.len()
+        let end: Option<f64> = if last { .None } else { .Some(starts[i + 1]) }
+        let until = if last { std.num.max(total, marks[i] + 1) } else { marks[i + 1] }
+        out.push(Segment { start: starts[i], end, start_ms: marks[i], duration_ms: std.num.max(until - marks[i], 1).to_u32() })
+    }
+    out
+}
+
+priv fn audio_of(stream: Stream, index: u64) -> Audio {
+    let channels = std.num.min(stream.channels ?? 0, 255).to_u8()
+    Audio {
+        info: room.AudioTrackInfo {
+            index: index.to_u8(),
+            language: tag(stream, "language", 32),
+            title: tag(stream, "title", 128),
+            codec: cut_text(stream.codec_name, 32),
+            channels,
+            default: stream.disposition.default != 0,
+        },
+        stream: stream.index,
+        copy: may_copy_aac(stream.codec_name, channels, stream.profile),
+    }
+}
+
+priv fn text_of(stream: Stream, index: u64, codec: TextCodec) -> Text {
+    Text {
+        info: room.SubtitleTrackInfo {
+            index: index.to_u8(),
+            language: tag(stream, "language", 32),
+            title: tag(stream, "title", 128),
+            codec: cut_text(stream.codec_name, 32),
+            default: stream.disposition.default != 0,
+        },
+        stream: stream.index,
+        codec,
+    }
+}
+
+pub fn Probe.take(tools: Tools, path: str, stopped: || -> bool) -> Option<Probe> needs { std.sys.Process, std.sys.Fs } {
+    let said = capture(tools.ffprobe, ["-v", "error", "-show_format", "-show_streams", "-of", "json", path.clone()], stopped)?
+    let text: str = std.text.from_utf8_lossy(said)
+    let seen = std.json.decode<Seen>(text) catch { _ => return .None }
+    let video: Option<(u64, str, str)> = .None
+    let audio: Vec<Audio> = []
+    let texts: Vec<Text> = []
+    for stream in seen.streams {
+        match stream.codec_type {
+            "video" => if video.is_none() && video_codec(stream) is .Some(codec) { video = .Some((stream.index, stream.codec_name.clone(), codec)) },
+            "audio" => if audio.len() < room.MAX_AUDIO_TRACKS { audio.push(audio_of(stream, audio.len())) },
+            "subtitle" => if texts.len() < room.MAX_SUBTITLE_TRACKS && text_codec(stream.codec_name) is .Some(codec) { texts.push(text_of(stream, texts.len(), codec)) },
+            _ => {},
+        }
+    }
+    let (video_stream, video_name, codec) = video?
+    let default_audio: Option<u8> = .None
+    for each in audio { if default_audio.is_none() && each.info.default { default_audio = .Some(each.info.index) } }
+    if default_audio.is_none() && !audio.is_empty() { default_audio = .Some(0) }
+    let needs_remux = wants_remux(path, seen.format.format_name, video_name, audio)
+    let keys = if needs_remux { keyframes(tools, path, seen.format.format_name, stopped) } else { [] }
+    if stopped() { return .None }
+    let origin = if keys.is_empty() { 0.0 } else { keys[0] }
+    let duration = std.num.parse_f64(seen.format.duration ?? "") ?? 0.0
+    if !duration.is_finite() || duration < 0.0 { duration = 0.0 }
+    if duration == 0.0 && !keys.is_empty() { duration = std.num.max(keys[keys.len() - 1] - origin, 0.0) + TARGET_MS.to_f64() / 1000.0 }
+    .Some(Probe {
+        video: video_stream,
+        video_codec: codec,
+        origin,
+        duration,
+        audio,
+        default_audio,
+        texts,
+        segments: if needs_remux { plan(keys, origin, duration) } else { [] },
+        needs_remux,
+    })
+}
+
+pub fn Probe.mse(p: Probe) -> Option<room.WebStreamMse> {
+    if !p.needs_remux || p.segments.is_empty() { return .None }
+    let sound = p.default_audio.is_some()
+    let transcoded = p.audio.any { a => p.default_audio == Option<u8>.Some(a.info.index) && !a.copy }
+    .Some(room.WebStreamMse {
+        mime: "video/mp4; codecs=\"${p.video_codec}${if sound { ", mp4a.40.2" } else { "" }}\"",
+        duration: p.duration,
+        segments: p.segments.len().to_u32(),
+        audio_tracks: p.audio.map { a => a.info.clone() },
+        default_audio: p.default_audio,
+        audio_transcoded: transcoded,
+    })
+}
+
+pub fn Probe.index(p: Probe) -> Vec<u8> {
+    room.data.encode_mse_index(p.segments.map { s => room.data.MseSegmentInfo { start_ms: s.start_ms, duration_ms: s.duration_ms } })
+}

@@ -18,6 +18,22 @@ pub struct Reply {
     pub ips: Vec<str>
 }
 
+pub struct Meal {
+    pub dish: stream.Dish
+    pub labels: Option<kitchen.Labels>
+}
+
+pub struct Extract {
+    pub track: u8
+    pub id: u64
+    pub language: words.Language
+}
+
+pub struct Reading {
+    pub labels: Option<kitchen.Labels>
+    pub extract: Extract
+}
+
 pub struct Haul {
     pub order: desk.StreamOrder
     pub language: words.Language
@@ -33,6 +49,12 @@ pub struct Wires {
     pub filed: std.sync.Channel<desk.FileNews>
     pub hauls: std.sync.Channel<Haul>
     pub streamed: std.sync.Channel<desk.StreamNews>
+    pub chores: std.sync.Channel<stream.Chore>
+    pub meals: std.sync.Channel<Meal>
+    pub extracts: std.sync.Channel<Extract>
+    pub readings: std.sync.Channel<Reading>
+    pub turn: std.sync.Atomic<u64>
+    pub remux: std.sync.Atomic<bool>
     pub asks: std.sync.Channel<Ask>
     pub replies: std.sync.Channel<Reply>
     pub pictures: std.sync.Channel<Picture>
@@ -56,6 +78,12 @@ pub fn Wires.new() -> Wires {
         filed: std.sync.Channel.unbounded(),
         hauls: std.sync.Channel.unbounded(),
         streamed: std.sync.Channel.unbounded(),
+        chores: std.sync.Channel.unbounded(),
+        meals: std.sync.Channel.unbounded(),
+        extracts: std.sync.Channel.unbounded(),
+        readings: std.sync.Channel.unbounded(),
+        turn: std.sync.Atomic.new(0u64),
+        remux: std.sync.Atomic.new(false),
         asks: std.sync.Channel.unbounded(),
         replies: std.sync.Channel.unbounded(),
         pictures: std.sync.Channel.unbounded(),
@@ -77,13 +105,15 @@ pub fn Wires.finish(w: Wires) needs { dialog.Portal } {
     std.sync.Channel.close(w.orders)
     std.sync.Channel.close(w.films)
     std.sync.Channel.close(w.papers)
+    std.sync.Channel.close(w.chores)
+    std.sync.Channel.close(w.readings)
     std.sync.Channel.close(w.asks)
 }
 
 priv const ALL: u64 = 18_446_744_073_709_551_615
 
 pub fn Wires.release(move w: Wires) {
-    let Wires { commands, views, orders, played, films, papers, filed, hauls, streamed, asks, replies, pictures, spares, pulse, stop, drawing, mpv, size, dismissed } = w
+    let Wires { commands, views, orders, played, films, papers, filed, hauls, streamed, chores, meals, extracts, readings, turn, remux, asks, replies, pictures, spares, pulse, stop, drawing, mpv, size, dismissed } = w
     std.sync.Channel.release(move commands)
     std.sync.Channel.release(move views)
     std.sync.Channel.release(move orders)
@@ -93,6 +123,12 @@ pub fn Wires.release(move w: Wires) {
     std.sync.Channel.release(move filed)
     std.sync.Channel.release(move hauls)
     std.sync.Channel.release(move streamed)
+    std.sync.Channel.release(move chores)
+    std.sync.Channel.release(move meals)
+    std.sync.Channel.release(move extracts)
+    std.sync.Channel.release(move readings)
+    let _ = std.sync.Atomic.into_inner(move turn)
+    let _ = std.sync.Atomic.into_inner(move remux)
     std.sync.Channel.release(move asks)
     std.sync.Channel.release(move replies)
     std.sync.Channel.release(move pictures)

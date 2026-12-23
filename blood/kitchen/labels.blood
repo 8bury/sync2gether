@@ -1,0 +1,108 @@
+namespace kitchen
+
+pub struct Labels {
+    pub path: str
+    pub origin_ms: i64
+    pub texts: Vec<Text>
+}
+
+pub fn Labels.of(path: str, p: Probe) -> Labels {
+    let shifted = p.mse().is_some()
+    Labels { path: path.clone(), origin_ms: if shifted { (p.origin * 1000.0).round().to_i64() } else { 0 }, texts: p.texts.clone() }
+}
+
+pub fn clock_ms(raw: str) -> Option<i64> {
+    let parts = std.text.split(raw.trim(), ":")
+    if parts.len() != 3 { return .None }
+    let hours = (try std.num.parse_i64(parts[0].trim())).ok()?
+    let minutes = (try std.num.parse_i64(parts[1].trim())).ok()?
+    let rest = parts[2].trim().replace(",", ".")
+    let pair = (try std.text.split_once(rest, ".")).ok()?
+    let seconds = (try std.num.parse_i64(pair.before.trim())).ok()?
+    let fraction = "${pair.after}000"
+    let millis = (try std.num.parse_i64(fraction[..3])).ok()?
+    .Some(hours * 3_600_000 + minutes * 60_000 + seconds * 1000 + millis)
+}
+
+pub fn ass_times(line: str) -> Option<(i64, i64)> {
+    let fields = std.text.split(line, ",")
+    if fields.len() < 3 { return .None }
+    let start = clock_ms(fields[1])?
+    let end = clock_ms(fields[2])?
+    if end > start { .Some((start, end)) } else { .None }
+}
+
+priv fn srt_times(line: str) -> Option<(i64, i64)> {
+    let pair = (try std.text.split_once(line, "-->")).ok()?
+    let start = clock_ms(pair.before)?
+    let end = clock_ms(std.text.split(pair.after.trim(), " ")[0])?
+    if end > start { .Some((start, end)) } else { .None }
+}
+
+priv fn cue(start: i64, end: i64, origin: i64, text: str) -> room.subtitle.Cue {
+    let from = std.num.max(start - origin, 0)
+    room.subtitle.Cue { start_ms: from, end_ms: std.num.max(end - origin, from + 1), text: text.clone() }
+}
+
+pub fn ass_cues(text: str, origin: i64) -> Vec<room.subtitle.Cue> {
+    let cues: Vec<room.subtitle.Cue> = []
+    for raw in text.lines() {
+        let line = raw.trim_start()
+        if !line.starts_with("Dialogue:") { continue }
+        let .Some((start, end)) = ass_times(line) else { continue }
+        let clean = room.subtitle.sanitize_ass(line)
+        if !clean.is_empty() { cues.push(cue(start, end, origin, clean)) }
+    }
+    cues
+}
+
+pub fn srt_cues(text: str, origin: i64) -> Vec<room.subtitle.Cue> {
+    let cues: Vec<room.subtitle.Cue> = []
+    let lines = text.lines()
+    let at: u64 = 0
+    while at < lines.len() {
+        let times = srt_times(lines[at].trim())
+        at += 1
+        let .Some((start, end)) = times else { continue }
+        let body: Vec<str> = []
+        while at < lines.len() && !lines[at].trim().is_empty() {
+            body.push(lines[at].clone())
+            at += 1
+        }
+        let clean = room.subtitle.sanitize_srt(std.text.join(body, "\n"))
+        if !clean.is_empty() { cues.push(cue(start, end, origin, clean)) }
+    }
+    cues
+}
+
+priv fn is_unsafe(c: std.text.Char) -> bool {
+    let code: u32 = c
+    code < 0x20 || (code >= 0x7f && code <= 0x9f) || code == 0x2f || code == 0x5c || (code >= 0x202a && code <= 0x202e) || (code >= 0x2066 && code <= 0x2069)
+}
+
+pub fn display_name(info: room.SubtitleTrackInfo, untitled: str) -> str {
+    let plain = words.fill(untitled, "${info.index.to_u64() + 1}")
+    let raw = match (info.title.clone(), info.language.clone()) {
+        (.Some(title), .Some(language)) => "${title} (${language})",
+        (.Some(title), .None) => title,
+        (.None, .Some(language)) => language,
+        (.None, .None) => plain.clone(),
+    }
+    let clean: str = ""
+    for c in std.text.chars(raw) { if is_unsafe(c) { clean.push(" ") } else { clean.push_char(c) } }
+    let name = clean.trim()
+    if room.valid_file_name(name) { name.clone() } else { plain }
+}
+
+pub fn Labels.extract(l: Labels, tools: Tools, track: u8, id: u64, untitled: str, stopped: || -> bool) -> Option<Vec<room.SubtitleChunk>> needs { std.sys.Process } {
+    let at = l.texts.find_index { each => each.info.index == track }?
+    let text = l.texts[at].clone()
+    let args: Vec<str> = ["-hide_banner", "-loglevel", "error", "-i", l.path.clone(), "-map", "0:${text.stream}"]
+    if text.codec == .Ass { add(mut args, ["-c:s", "copy", "-f", "ass"]) } else { add(mut args, ["-f", "srt"]) }
+    args.push("pipe:1")
+    let raw = capture(tools.ffmpeg, args, stopped)?
+    let said = (try room.subtitle.decode_bytes(raw)).ok()?
+    let cues = if text.codec == .Ass { ass_cues(said, l.origin_ms) } else { srt_cues(said, l.origin_ms) }
+    let vtt = (try room.subtitle.build(cues)).ok()?
+    (try room.subtitle.split(id, display_name(text.info, untitled), vtt, .Some(track))).ok()
+}

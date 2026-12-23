@@ -145,6 +145,7 @@ priv fn hand_out(w: Wires, mut e: Engine) needs { net.LanSys, secure.Sodium, dia
                     e.film = generation
                     let _ = w.films.try_send(work)
                 },
+                .ExtractSubtitle { track, id } => { let _ = w.extracts.try_send(Extract { track, id, language: work.language }) },
                 _ => { let _ = w.papers.try_send(work) },
             }
         }
@@ -246,6 +247,7 @@ pub fn engine(w: Wires, language: words.Language, origin: u64) needs { net.LanSy
         }
         if now >= beat_at {
             beat_at = now + BEAT_MS
+            e.d.allow_remux(w.remux.load(.Acquire))
             e.d.heartbeat()
             e.show = true
         }

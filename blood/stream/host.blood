@@ -56,6 +56,7 @@ pub struct Host {
     priv prepared: Option<Outgoing>
     priv cooking: Option<room.data.Item>
     priv ordered: Option<room.data.Item>
+    priv cancelled: bool
     priv started: f64
     priv blocked: Option<(f64, u64)>
     priv unique: std.Set<u32>
@@ -88,6 +89,7 @@ pub fn Host.open(id: u64, move peer: rtc.Peer, move film: Film, now: f64, text: 
         prepared: .None,
         cooking: .None,
         ordered: .None,
+        cancelled: false,
         started: now,
         blocked: .None,
         unique: std.Set.new(),
@@ -138,6 +140,7 @@ priv fn listen(mut h: Host, channel: i32, mut scratch: Vec<u8>) -> bool needs { 
                 h.prepared = .None
                 h.cooking = .None
                 h.ordered = .None
+                h.cancelled = true
             },
             .Accepted => {},
             .Invalid => { return false },
@@ -269,3 +272,5 @@ pub fn Host.pump(mut h: Host, now: f64, mut scratch: Vec<u8>, text: words.String
 pub fn Host.id(h: Host) -> u64 { h.id }
 
 pub fn Host.is(h: Host, id: u64) -> bool { h.id == id }
+
+pub fn Host.take_cancel(mut h: Host) -> bool { std.mem.replace(mut h.cancelled, false) }

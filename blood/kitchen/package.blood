@@ -1,0 +1,9 @@
+Package {
+    name: "kitchen"
+    entry: "kitchen.check.main"
+    deps: [
+        Dep { name: "remux" }
+        Dep { name: "room" }
+        Dep { name: "words" }
+    ]
+}

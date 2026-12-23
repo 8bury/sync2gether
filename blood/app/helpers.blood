@@ -17,13 +17,63 @@ pub fn lookups(w: Wires) needs { std.sys.Dns } {
 
 pub fn streaming(w: Wires, base: str, language: words.Language, origin: u64) needs { rtc.Native, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Clock } {
     let carrier = stream.Carrier.new(base, language)
+    let labels: Option<kitchen.Labels> = .None
     while !w.is_stopped() {
         while true {
             let haul = w.hauls.try_recv() catch { _ => break }
             carrier.obey(haul.order, haul.language, net.clock_ms(origin))
         }
+        while true {
+            let meal = w.meals.try_recv() catch { _ => break }
+            if meal.labels.is_some() { labels = meal.labels.clone() }
+            carrier.serve(meal.dish)
+        }
+        while true {
+            let extract = w.extracts.try_recv() catch { _ => break }
+            let _ = w.readings.try_send(Reading { labels: labels.clone(), extract })
+        }
         for news in move carrier.pump(net.clock_ms(origin)) { let _ = w.streamed.try_send(news) }
+        w.turn.store(carrier.turn(), .Release)
+        for chore in move carrier.take_chores() { let _ = w.chores.try_send(chore) }
         std.sys.Clock.sleep(std.time.millis(carrier.pause_ms().to_i64()))
     }
     carrier.close()
+}
+
+priv fn prepare(w: Wires, mut k: kitchen.Kitchen, chore: stream.Chore) -> Meal needs { std.sys.Fs, std.sys.Process } {
+    match chore {
+        .Probe { turn, id, path } => {
+            let probe = k.probe(path, || w.is_stopped() || w.turn.load(.Acquire) > turn)
+            let .Some(seen) = probe else { return Meal { dish: .Menu { id, menu: stream.Menu {} }, labels: .None } }
+            let menu = stream.Menu { mse: seen.mse(), subtitles: seen.texts.map { each => each.info.clone() } }
+            Meal { dish: .Menu { id, menu }, labels: .Some(kitchen.Labels.of(path, seen)) }
+        },
+        .Cook { turn, id, path, item } => {
+            let data = k.cook(path, item, || w.is_stopped() || w.turn.load(.Acquire) > turn)
+            Meal { dish: .Served { turn, id, item, data }, labels: .None }
+        },
+    }
+}
+
+pub fn cooking(w: Wires, tools_dir: Option<str>) needs { std.sys.Fs, std.sys.Process } {
+    let tools = kitchen.Tools.find(tools_dir) ?? kitchen.Tools { ffmpeg: "", ffprobe: "" }
+    w.remux.store(!tools.ffmpeg.is_empty(), .Release)
+    let k = kitchen.Kitchen.new(tools)
+    while true {
+        let chore = w.chores.recv() catch { _ => return }
+        let _ = w.meals.try_send(prepare(w, mut k, chore))
+    }
+}
+
+pub fn captions(w: Wires, tools_dir: Option<str>) needs { std.sys.Fs, std.sys.Process } {
+    while true {
+        let reading = w.readings.recv() catch { _ => return }
+        let Extract { track, id, language } = reading.extract
+        let chunks: Option<Vec<room.SubtitleChunk>> = .None
+        if reading.labels is .Some(labels) && kitchen.Tools.find(tools_dir) is .Some(tools) {
+            chunks = labels.extract(tools, track, id, language.text().player.track, || w.is_stopped())
+        }
+        let news = if chunks is .Some(found) { desk.FileNews.Extracted { id, track, chunks: found.clone() } } else { desk.FileNews.NotExtracted { id, track } }
+        let _ = w.filed.try_send(news)
+    }
 }

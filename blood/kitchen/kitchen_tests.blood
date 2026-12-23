@@ -1,0 +1,93 @@
+namespace kitchen
+
+test "only decodable H.264 is announced" {
+    assert h264_codec(.Some("High"), .Some(41), .Some("yuv420p")) == .Some("avc1.640029")
+    assert h264_codec(.Some("Constrained Baseline"), .Some(13), .Some("yuv420p")) == .Some("avc1.42e00d")
+    assert h264_codec(.Some("Main"), .Some(-99), .None) == .Some("avc1.4d401f")
+    assert h264_codec(.Some("High 10"), .Some(41), .Some("yuv420p10le")) == .None
+    assert h264_codec(.Some("High 4:2:2"), .None, .None) == .None
+    assert h264_codec(.None, .None, .Some("yuv444p")) == .None
+}
+
+test "only stereo AAC-LC is copied" {
+    assert may_copy_aac("aac", 2, .Some("LC"))
+    assert may_copy_aac("aac", 1, .None)
+    assert !may_copy_aac("aac", 6, .Some("LC"))
+    assert !may_copy_aac("aac", 0, .Some("LC"))
+    assert !may_copy_aac("aac", 2, .Some("HE-AAC"))
+    assert !may_copy_aac("ac3", 2, .None)
+}
+
+priv fn sounds(codec: str, channels: u8) -> Vec<Audio> {
+    let info = room.AudioTrackInfo { index: 0, language: .None, title: .None, codec: codec.clone(), channels, default: false }
+    [Audio { info, stream: 1, copy: false }]
+}
+
+test "browser-friendly files are sent as they are" {
+    assert !wants_remux("a.mp4", "mov,mp4,m4a", "h264", sounds("aac", 2))
+    assert wants_remux("a.mp4", "mov,mp4,m4a", "h264", sounds("aac", 6))
+    assert wants_remux("a.mp4", "mov,mp4,m4a", "h264", sounds("ac3", 2))
+    assert wants_remux("a.mp4", "mov,mp4,m4a", "hevc", sounds("aac", 2))
+    assert !wants_remux("a.WEBM", "matroska,webm", "vp9", sounds("opus", 2))
+    assert wants_remux("a.mkv", "matroska,webm", "vp9", sounds("opus", 2))
+    assert wants_remux("a.webm", "matroska,webm", "vp9", sounds("aac", 2))
+}
+
+test "segments follow keyframes four seconds apart" {
+    let one = plan([], 0.0, 12.0)
+    assert one.len() == 1 && one[0].duration_ms == 12_000 && one[0].end == .None
+    let many = plan([0.5, 2.5, 4.5, 6.5, 8.5], 0.5, 10.0)
+    assert many.len() == 3
+    assert many[0].start_ms == 0 && many[0].duration_ms == 4000 && many[0].end == .Some(4.5)
+    assert many[2].start_ms == 8000 && many[2].duration_ms == 2000 && many[2].end == .None
+    assert plan([0.0], 0.0, 0.0)[0].duration_ms == 1
+}
+
+test "text subtitles are kept and pictures are not" {
+    for name in ["hdmv_pgs_subtitle", "dvd_subtitle", "dvb_subtitle", "xsub"] { assert text_codec(name) == .None }
+    for name in ["subrip", "srt", "webvtt", "text", "mov_text"] { assert text_codec(name) == .Some(.Srt) }
+    for name in ["ass", "ssa"] { assert text_codec(name) == .Some(.Ass) }
+}
+
+test "subtitle clocks" {
+    assert clock_ms("0:00:01.00") == .Some(1000)
+    assert clock_ms("01:02:03,456") == .Some(3_723_456)
+    assert clock_ms("0:00:01.5") == .Some(1500)
+    assert clock_ms("00:01") == .None
+    assert clock_ms("x:00:01.00") == .None
+    assert ass_times("Dialogue: 0,0:00:04.00,0:00:01.00,Default") == .None
+    assert ass_times("Dialogue: 0,0:00:01.00,0:00:04.00,Default") == .Some((1000i64, 4000i64))
+}
+
+test "a cue never starts before the film" {
+    let cues = srt_cues("1\r\n00:00:01,000 --> 00:00:04,000\r\n<i>Oi</i>\r\n\r\n2\r\n00:00:00,100 --> 00:00:00,200\r\nantes\r\n", 500)
+    assert cues.len() == 2
+    assert cues[0].start_ms == 500 && cues[0].end_ms == 3500 && cues[0].text == "<i>Oi</i>"
+    assert cues[1].start_ms == 0 && cues[1].end_ms == 1
+}
+
+priv fn info(title: Option<str>, language: Option<str>) -> room.SubtitleTrackInfo { room.SubtitleTrackInfo { index: 2, language: language.clone(), title: title.clone(), codec: "ass", default: false } }
+
+test "a subtitle track gets a safe name" {
+    assert display_name(info(.Some("Sinais/2"), .Some("por")), "Track {}") == "Sinais 2 (por)"
+    assert display_name(info(.None, .Some("eng")), "Track {}") == "eng"
+    assert display_name(info(.None, .None), "Track {}") == "Track 3"
+    assert display_name(info(.Some("//"), .None), "Track {}") == "Track 3"
+}
+
+test "a missing or cancelled tool gives nothing" {
+    provide { std.sys.Host } {
+        assert Tools.find(.Some("/nonexistent/ffmpeg-dir")).is_none()
+        assert capture("/nonexistent/tool", [], || false).is_none()
+        let started = std.sys.Clock.now()
+        let turns: u64 = 0
+        let stopped = capture("sleep", ["20"]) {
+            turns += 1
+            turns > 3
+        }
+        assert stopped.is_none()
+        assert std.sys.Clock.now() - started < 5_000_000_000
+        assert capture("printf", ["abc"], || false) == .Some(std.slice.to_vec(std.bytes.of_str("abc").view_of()))
+        assert capture("false", [], || false).is_none()
+    }
+}

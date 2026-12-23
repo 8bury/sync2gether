@@ -1,0 +1,63 @@
+namespace kitchen
+
+priv const POLL_NS: u64 = 15_000_000
+priv const VERSION_NS: u64 = 10_000_000_000
+
+pub struct Tools {
+    pub ffmpeg: str
+    pub ffprobe: str
+}
+
+priv fn suffix() -> str { if std.os.target() is .Windows { ".exe" } else { "" } }
+
+priv fn runs(program: str) -> bool needs { std.sys.Process } {
+    let command = std.sys.command(program)
+    command.args.push("-version")
+    command.stdout = .Null
+    command.stderr = .Null
+    command.timeout_ns = VERSION_NS
+    match (try std.sys.Process.run_status(command)) {
+        .Ok(output) => output.status is .Code { code: 0 },
+        .Err(_) => false,
+    }
+}
+
+priv fn pair_in(prefix: str) -> Option<Tools> needs { std.sys.Process } {
+    let tools = Tools { ffmpeg: "${prefix}ffmpeg${suffix()}", ffprobe: "${prefix}ffprobe${suffix()}" }
+    if runs(tools.ffmpeg) && runs(tools.ffprobe) { .Some(tools) } else { .None }
+}
+
+pub fn Tools.find(chosen: Option<str>) -> Option<Tools> needs { std.sys.Process, std.sys.Fs } {
+    if chosen is .Some(dir) { return pair_in("${dir}/") }
+    let own = std.sys.Process.self_path() ?? ""
+    if (try std.text.rsplit_once(own, "/")) is .Ok(place) {
+        let beside = "${place.before}/"
+        let shipped = std.sys.Fs.exists("${beside}ffmpeg${suffix()}") ?? false
+        if shipped && pair_in(beside) is .Some(tools) { return .Some(tools) }
+    }
+    pair_in("")
+}
+
+pub fn capture(program: str, move args: Vec<str>, stopped: || -> bool) -> Option<Vec<u8>> needs { std.sys.Process } {
+    if stopped() { return .None }
+    let command = std.sys.command(program)
+    command.args = args
+    let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true }
+    let spawned = try std.sys.spawn_io(command, options)
+    let .Ok(child) = move spawned else { return .None }
+    let out = std.bytes.Bytes.new()
+    let whole = loop {
+        if stopped() { break false }
+        match (try child.read_stdout_within(mut out, POLL_NS)) {
+            .Ok(0) => { break true },
+            .Ok(_) => {},
+            .Err(error) => { if !(error.kind is .TimedOut) { break false } },
+        }
+    }
+    if !whole {
+        child.abort()
+        return .None
+    }
+    let ended = child.close_exit() catch { _ => return .None }
+    if ended is .Code { code: 0 } { .Some(out.into_vec()) } else { .None }
+}

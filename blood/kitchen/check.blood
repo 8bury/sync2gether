@@ -1,0 +1,40 @@
+namespace kitchen.check
+
+priv fn say(line: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out("${line}\n") }
+
+priv fn digest(bytes: Option<Vec<u8>>) -> str {
+    match bytes {
+        .Some(data) => "${data.len()} ${std.enc.hex_str(std.hash.blake3(data))}",
+        .None => "refused",
+    }
+}
+
+pub fn main() {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() != 1 { return say("usage: check FILM") }
+        let film = args[0].clone()
+        let .Some(tools) = kitchen.Tools.find(.None) else { return say("no ffmpeg") }
+        let k = kitchen.Kitchen.new(tools)
+        let .Some(probe) = k.probe(film, || false) else { return say("no probe") }
+        if probe.mse() is .Some(mse) {
+            say("mse ${std.json.encode(mse)}")
+            say("index ${digest(k.cook(film, .MseIndex, || false))}")
+            let tracks: Vec<u8> = [room.data.NO_AUDIO_TRACK]
+            for each in mse.audio_tracks { tracks.push(each.index) }
+            for track in tracks {
+                say("init ${track} ${digest(k.cook(film, .MseInit(track), || false))}")
+                for index in 0..mse.segments { say("segment ${track} ${index} ${digest(k.cook(film, .MseSegment { track, segment: index }, || false))}") }
+            }
+        } else {
+            say("plain")
+        }
+        let labels = kitchen.Labels.of(film, probe)
+        for text in labels.texts {
+            say("text ${std.json.encode(text.info)}")
+            if labels.extract(tools, text.info.index, 1, "Faixa {}", || false) is .Some(chunks) {
+                for chunk in chunks { say("chunk ${std.json.encode(chunk)}") }
+            }
+        }
+    }
+}

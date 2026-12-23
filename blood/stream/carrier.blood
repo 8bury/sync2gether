@@ -4,8 +4,8 @@ priv const GATHER_MS: f64 = 3000.0
 priv const STATS_MS: f64 = 400.0
 
 pub enum Chore {
-    Probe { id: u64, path: str }
-    Cook { id: u64, path: str, item: room.data.Item }
+    Probe { turn: u64, id: u64, path: str }
+    Cook { turn: u64, id: u64, path: str, item: room.data.Item }
 }
 
 pub struct Menu {
@@ -15,7 +15,7 @@ pub struct Menu {
 
 pub enum Dish {
     Menu { id: u64, menu: Menu }
-    Served { id: u64, item: room.data.Item, data: Option<Vec<u8>> }
+    Served { turn: u64, id: u64, item: room.data.Item, data: Option<Vec<u8>> }
 }
 
 priv struct Reply {
@@ -45,6 +45,7 @@ pub struct Carrier {
     priv chores: Vec<Chore>
     priv scratch: Vec<u8>
     priv stats_at: f64
+    priv turn: u64
 }
 
 pub fn Carrier.new(base: str, language: words.Language) -> Carrier {
@@ -57,6 +58,7 @@ pub fn Carrier.new(base: str, language: words.Language) -> Carrier {
         chores: [],
         scratch: Vec.filled(65536, 0u8),
         stats_at: 0.0,
+        turn: 1,
     }
 }
 
@@ -95,12 +97,15 @@ pub fn Carrier.pause_ms(c: Carrier) -> u64 {
     if c.link is .Off | .Waiting { .. } { 4 } else { 1 }
 }
 
+pub fn Carrier.turn(c: Carrier) -> u64 { c.turn }
+
 pub fn Carrier.take_chores(mut c: Carrier) -> Vec<Chore> { std.mem.take(mut c.chores) }
 
 priv fn complain(mut c: Carrier, id: u64, why: str) { c.news.push(.Failed { id, error: why.clone() }) }
 
 priv fn offer(mut c: Carrier, id: u64, stun: bool, now: f64) needs { rtc.Native, std.sys.Fs } {
     let text = c.language.text()
+    c.turn += 1
     hook(mut c, Link.Off)
     let opened = try rtc.Peer.open(stun)
     let .Ok(peer) = move opened else { return complain(mut c, id, text.stream_errors.no_udp_port) }
@@ -113,6 +118,7 @@ priv fn offer(mut c: Carrier, id: u64, stun: bool, now: f64) needs { rtc.Native,
 
 priv fn answer(mut c: Carrier, asked: room.WebStreamOffer, move film: Film, name: str, stun: bool, for_browser: bool, now: f64) needs { rtc.Native, std.sys.Fs } {
     let text = c.language.text()
+    c.turn += 1
     hook(mut c, Link.Off)
     let opened = try rtc.Peer.open(stun)
     let .Ok(peer) = move opened else { return complain(mut c, asked.id, text.stream_errors.no_udp_port) }
@@ -121,7 +127,7 @@ priv fn answer(mut c: Carrier, asked: room.WebStreamOffer, move film: Film, name
         return complain(mut c, asked.id, text.stream_errors.web_answer)
     }
     let menu: Option<Menu> = .None
-    if for_browser { c.chores.push(.Probe { id: asked.id, path: film.path.clone() }) } else { menu = .Some(Menu {}) }
+    if for_browser { c.chores.push(.Probe { turn: c.turn, id: asked.id, path: film.path.clone() }) } else { menu = .Some(Menu {}) }
     hook(mut c, Link.Answering { reply: Reply { id: asked.id, peer, since: now, film, name: name.clone(), menu } })
 }
 
@@ -155,7 +161,10 @@ pub fn Carrier.obey(mut c: Carrier, order: desk.StreamOrder, language: words.Lan
             answer(mut c, asked, film, name, stun, for_browser, now)
         },
         .Connect { answer: given, reuse } => connect(mut c, given, reuse, now),
-        .Halt => hook(mut c, Link.Off),
+        .Halt => {
+            c.turn += 1
+            hook(mut c, Link.Off)
+        },
         .Forget => keep(mut c, Option<Held>.None),
         .CloseCache(why) => {
             if std.mem.replace(mut c.held, Option<Held>.None) is .Some(held) {
@@ -173,7 +182,7 @@ pub fn Carrier.serve(mut c: Carrier, move dish: Dish) needs { rtc.Native, std.sy
             hook(mut c, Link.Answering { reply })
         },
         .Serving { host, path } => {
-            if dish is .Served { id, item, data } && host.is(id) { host.served(item, data) }
+            if dish is .Served { turn, id, item, data } && host.is(id) && turn == c.turn { host.served(item, data) }
             hook(mut c, Link.Serving { host, path })
         },
         other => hook(mut c, move other),
@@ -254,7 +263,8 @@ priv fn step_link(mut c: Carrier, now: f64) needs { rtc.Native, std.sys.Fs, std.
         .Serving { host, path } => {
             let text = c.language.text()
             let news = host.pump(now, mut c.scratch, text)
-            if host.take_order() is .Some(item) { c.chores.push(.Cook { id: host.id(), path: path.clone(), item }) }
+            if host.take_cancel() { c.turn += 1 }
+            if host.take_order() is .Some(item) { c.chores.push(.Cook { turn: c.turn, id: host.id(), path: path.clone(), item }) }
             let over = news is .Some(.Ended { .. } | .Failed { .. })
             if news is .Some(each) { c.news.push(each) }
             if over { host.close() } else { hook(mut c, Link.Serving { host, path }) }

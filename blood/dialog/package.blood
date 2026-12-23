@@ -1,0 +1,8 @@
+Package {
+    name: "dialog"
+    ffi: Ffi {
+        symbols: ["s2g_dialog_*"]
+        common: Link { c_sources: ["shim.c"], c_flags: ["-std=c23", "-Wall", "-Wextra", "-O2"] }
+        linux: Link { libs: ["dl"] }
+    }
+}

@@ -1,1 +1,1 @@
-Workspace { members: ["room", "link", "compare", "secure", "rtc", "video", "web", "vendor/abi", "vendor/ui", "vendor/ui/authority", "vendor/ui/doc", "vendor/ui/handoff", "vendor/ui/render_plan", "vendor/ui/tokens"] }
+Workspace { members: ["room", "link", "compare", "remux", "secure", "rtc", "video", "web", "vendor/abi", "vendor/ui", "vendor/ui/authority", "vendor/ui/doc", "vendor/ui/handoff", "vendor/ui/render_plan", "vendor/ui/tokens"] }

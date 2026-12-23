@@ -107,6 +107,11 @@ pub fn main() -> u8 {
     provide { std.sys.Host } {
         let args = std.os.args()
         try {
+            if args[0] == "--each" {
+                let _ = args.remove(0)?
+                compare.remux.each(args)?
+                return 0
+            }
             let input = std.bytes.Bytes.to_str(std.sys.Fs.read_regular_bounded(args[0], 256 * 1024 * 1024)?)?
             for line in input.lines() {
                 let space = line.find(" ") ?? 0

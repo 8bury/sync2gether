@@ -1,0 +1,217 @@
+namespace remux
+
+priv const MAX_MOOV_BYTES: u64 = 128 * 1024 * 1024
+priv const MAX_SAMPLES: u64 = 20_000_000
+
+@derive(Copy)
+priv struct Part {
+    kind: u32
+    from: u64
+    to: u64
+}
+
+priv fn fourcc(kind: str) -> u32 { big_endian(kind).to_u32() }
+
+priv fn part_at(bytes: [u8], at: u64, end: u64) -> Option<Part> {
+    if end - at < 8 { return .None }
+    let size = big_endian(bytes[at..at + 4])
+    let kind = big_endian(bytes[at + 4..at + 8]).to_u32()
+    let from = at + 8
+    if size == 1 {
+        if end - at < 16 { return .None }
+        size = big_endian(bytes[at + 8..at + 16])
+        from += 8
+    } else if size == 0 {
+        size = end - at
+    }
+    if size < from - at || size > end - at { return .None }
+    .Some(Part { kind, from, to: at + size })
+}
+
+priv fn find_part(bytes: [u8], inside: Part, kind: str) -> Option<Part> {
+    let at = inside.from
+    let wanted = fourcc(kind)
+    while part_at(bytes, at, inside.to) is .Some(part) {
+        if part.kind == wanted { return .Some(part) }
+        at = part.to
+    }
+    .None
+}
+
+priv struct Table {
+    version: u8
+    rows: Vec<[u64; 4]>
+}
+
+priv fn read_table(bytes: [u8], part: Part, widths: [u64]) -> Option<Table> {
+    if part.to - part.from < 8 { return .None }
+    let count = big_endian(bytes[part.from + 4..part.from + 8])
+    let width: u64 = 0
+    for w in widths { width += w }
+    if count > (part.to - part.from - 8) / width { return .None }
+    let rows: Vec<[u64; 4]> = Vec.with_capacity(count)
+    let at = part.from + 8
+    for _ in 0..count {
+        let row: [u64; 4] = [0; 4]
+        for i in 0..widths.len() {
+            row[i] = big_endian(bytes[at..at + widths[i]])
+            at += widths[i]
+        }
+        rows.push(row)
+    }
+    .Some(Table { version: bytes[part.from], rows: move rows })
+}
+
+priv fn read_timescale(bytes: [u8], part: Part) -> Option<u64> {
+    if part.to == part.from { return .None }
+    let at = part.from + if bytes[part.from] == 1 { 20 } else { 12 }
+    if at + 4 > part.to { return .None }
+    let scale = big_endian(bytes[at..at + 4])
+    if scale == 0 { .None } else { .Some(scale) }
+}
+
+priv fn read_moov() -> Option<Vec<u8>> needs { Film } {
+    let size = Film.size()
+    let at: u64 = 0
+    while at < size {
+        let head = Film.read(at, 16)
+        if head.len() < 8 { return .None }
+        let length = big_endian(head[..4])
+        if length == 1 {
+            if head.len() < 16 { return .None }
+            length = big_endian(head[8..16])
+        } else if length == 0 {
+            length = size - at
+        }
+        if length < 8 || length > size - at { return .None }
+        if head[4..8] == b"moov" {
+            if length > MAX_MOOV_BYTES { return .None }
+            let moov = Film.read(at, length)
+            return if moov.len() == length { .Some(move moov) } else { .None }
+        }
+        at += length
+    }
+    .None
+}
+
+@derive(Copy)
+pub struct Edit {
+    delay: f64
+    start: i64
+    end: Option<i64>
+}
+
+pub fn Edit.shows(e: Edit, tick: i64) -> bool { tick >= e.start && tick < (e.end ?? std.i64.MAX) }
+
+priv fn read_edit(table: Table, movie: u64, media: u64) -> Option<Edit> {
+    let wait: u64 = 0
+    let played: Option<[u64; 4]> = .None
+    for row in table.rows {
+        let empty = row[1] == if table.version == 1 { std.u64.MAX } else { 0xffffffff }
+        if empty && played.is_none() {
+            wait = wait.saturating_add(row[0])
+        } else {
+            if played.is_some() { return .None }
+            played = .Some(row)
+        }
+    }
+    let row = played?
+    let start = if table.version == 1 { row[1].to_i64() } else { row[1].to_u32().to_i32().to_i64() }
+    if start < 0 || start > MAX_TICK.to_i64() || row[2] != 0x10000 { return .None }
+    let length = (row[0] / movie).saturating_mul(media).saturating_add(row[0] % movie * media / movie)
+    if length > MAX_TICK { return .None }
+    .Some(Edit {
+        delay: wait.to_f64() / movie.to_f64(),
+        start,
+        end: if row[0] > 0 { .Some(start + length.to_i64()) } else { .None },
+    })
+}
+
+priv fn sample_times(durations: Table, offsets: Option<Table>) -> Option<Vec<i64>> {
+    let total: u64 = 0
+    for row in durations.rows { total += row[0] }
+    if total > MAX_SAMPLES { return .None }
+    let out: Vec<i64> = Vec.with_capacity(total)
+    let decoded: i64 = 0
+    for row in durations.rows {
+        for _ in 0..row[0] {
+            out.push(decoded)
+            decoded += row[1].to_i64()
+        }
+    }
+    if offsets is .Some(table) {
+        let at: u64 = 0
+        for row in table.rows {
+            for _ in 0..row[0] {
+                if at >= out.len() { return .Some(move out) }
+                out[at] += row[1].to_u32().to_i32().to_i64()
+                at += 1
+            }
+        }
+    }
+    .Some(move out)
+}
+
+pub fn mp4_keyframes() -> Option<Vec<f64>> needs { Film } {
+    let bytes = read_moov()?
+    let moov = part_at(bytes, 0, bytes.len())?
+    if find_part(bytes, moov, "mvex").is_some() { return .None }
+    let movie = read_timescale(bytes, find_part(bytes, moov, "mvhd")?)?
+    let (trak, mdia) = find_video(bytes, moov)?
+    let media = read_timescale(bytes, find_part(bytes, mdia, "mdhd")?)?
+    let stbl = find_part(bytes, find_part(bytes, mdia, "minf")?, "stbl")?
+    let edit: Option<Edit> = .None
+    if find_part(bytes, trak, "edts") is .Some(edts) {
+        let elst = find_part(bytes, edts, "elst")?
+        if elst.to == elst.from { return .None }
+        let wide = bytes[elst.from] == 1
+        let table = read_table(bytes, elst, if wide { [8, 8, 4] } else { [4, 4, 4] })?
+        edit = .Some(read_edit(table, movie, media)?)
+    }
+    let durations = read_table(bytes, find_part(bytes, stbl, "stts")?, [4, 4])?
+    let offsets: Option<Table> = match find_part(bytes, stbl, "ctts") {
+        .Some(part) => .Some(read_table(bytes, part, [4, 4])?),
+        .None => .None,
+    }
+    let samples = sample_times(durations, offsets)?
+    let keys: Vec<i64> = []
+    if find_part(bytes, stbl, "stss") is .Some(part) {
+        for row in read_table(bytes, part, [4])?.rows {
+            if row[0] == 0 || row[0] > samples.len() { return .None }
+            keys.push(samples[row[0] - 1])
+        }
+    } else {
+        keys = samples.clone()
+    }
+    let origin: i64 = 0
+    let delay = 0.0
+    if edit is .Some(e) {
+        keys.retain { tick => e.shows(tick) }
+        let first: Option<i64> = .None
+        for tick in samples {
+            if e.shows(tick) && tick < (first ?? std.i64.MAX) { first = .Some(tick) }
+        }
+        origin = first?
+        delay = e.delay
+    }
+    keys.sort()
+    keys.dedup()
+    if keys.is_empty() { return .None }
+    let out: Vec<f64> = Vec.with_capacity(keys.len())
+    for tick in keys { out.push(delay + (tick - origin).to_f64() / media.to_f64()) }
+    .Some(move out)
+}
+
+priv fn find_video(bytes: [u8], moov: Part) -> Option<(Part, Part)> {
+    let at = moov.from
+    while part_at(bytes, at, moov.to) is .Some(part) {
+        if part.kind == fourcc("trak") && find_part(bytes, part, "mdia") is .Some(mdia) {
+            let hdlr = find_part(bytes, mdia, "hdlr")
+            if hdlr is .Some(h) && h.to - h.from >= 12 && bytes[h.from + 8..h.from + 12] == b"vide" {
+                return .Some((part, mdia))
+            }
+        }
+        at = part.to
+    }
+    .None
+}

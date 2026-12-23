@@ -1,0 +1,175 @@
+namespace remux
+
+priv const TIMESTAMP: u64 = 0xe7
+priv const BLOCK_GROUP: u64 = 0xa0
+priv const BLOCK: u64 = 0xa1
+priv const SIMPLE_BLOCK: u64 = 0xa3
+priv const REFERENCE: u64 = 0xfb
+priv const MAX_BLOCK_BYTES: u64 = 32 * 1024 * 1024
+
+pub struct Frame {
+    track: u64
+    at: u64
+    key: bool
+    data: Vec<u8>
+}
+
+pub struct Frames {
+    reader: Reader
+    cluster: u64
+    time: u64 = 0
+    ready: std.VecDeque<Frame>
+    ended: bool = false
+}
+
+pub fn Frames.start(move reader: Reader, at: u64) -> Frames {
+    reader.at = at
+    Frames { reader: move reader, cluster: at, ready: std.VecDeque.new() }
+}
+
+pub fn Frames.next(mut f: Frames) -> Option<Frame> needs { Film } {
+    loop {
+        if f.ready.pop_front() is .Some(frame) { return .Some(move frame) }
+        if f.ended { return .None }
+        if !read_more(mut f) { f.ended = true }
+    }
+}
+
+priv fn read_more(mut f: Frames) -> bool needs { Film } {
+    let .Some(e) = f.reader.element() else { return false }
+    match e.id {
+        CLUSTER => {
+            f.cluster = e.start
+            f.time = 0
+        }
+        TIMESTAMP if e.size <= 8 => {
+            if f.reader.uint(e.size) is .Some(time) { f.time = time }
+        }
+        BLOCK_GROUP => {
+            if e.open_ended() { return false }
+            read_group(mut f, e.end())
+        }
+        SIMPLE_BLOCK if e.size <= MAX_BLOCK_BYTES => {
+            let .Some(block) = f.reader.take(e.size) else { return false }
+            let frames = parse_block(block, f.time, true)
+            for frame in move frames { f.ready.push_back(move frame) }
+        }
+        CUES | TAGS | CHAPTERS | ATTACHMENTS => return false,
+        _ => {
+            if e.open_ended() { return false }
+            f.reader.at = e.end()
+        }
+    }
+    true
+}
+
+priv fn read_group(mut f: Frames, end: u64) needs { Film } {
+    let frames: Vec<Frame> = []
+    let referenced = false
+    while f.reader.at < end {
+        let .Some(e) = f.reader.element() else { break }
+        if e.id == BLOCK && e.size <= MAX_BLOCK_BYTES {
+            if f.reader.take(e.size) is .Some(block) {
+                for frame in move parse_block(block, f.time, false) { frames.push(move frame) }
+            }
+        } else {
+            if e.id == REFERENCE { referenced = true }
+            if e.open_ended() { break }
+            f.reader.at = e.end()
+        }
+    }
+    f.reader.at = end
+    for frame in move frames {
+        let kept = move frame
+        kept.key = !referenced
+        f.ready.push_back(move kept)
+    }
+}
+
+pub struct Spot {
+    at: u64
+}
+
+pub fn Spot.vint(mut s: Spot, bytes: [u8]) -> Option<(u64, u64)> {
+    if s.at >= bytes.len() || bytes[s.at] == 0 { return .None }
+    let first = bytes[s.at]
+    let width = first.leading_zeros().to_u64() + 1
+    if width > bytes.len() - s.at { return .None }
+    let mask: u64 = (1u64 << (8 - width)) - 1
+    let value = first.to_u64() & mask
+    for i in 1..width { value = (value << 8) | bytes[s.at + i].to_u64() }
+    s.at += width
+    .Some((value, width))
+}
+
+priv fn parse_block(bytes: [u8], cluster: u64, simple: bool) -> Vec<Frame> {
+    let out: Vec<Frame> = []
+    let s = Spot { at: 0 }
+    let .Some((track, _)) = s.vint(bytes) else { return out }
+    if bytes.len() - s.at < 3 { return out }
+    let relative = (bytes[s.at].to_u64() << 8) | bytes[s.at + 1].to_u64()
+    let flags = bytes[s.at + 2]
+    s.at += 3
+    let at = if relative < 0x8000 { cluster.saturating_add(relative) } else { cluster.saturating_sub(0x10000 - relative) }
+    let key = simple && flags & 0x80 != 0
+    let lacing = (flags >> 1) & 3
+    if lacing == 0 {
+        let data: Vec<u8> = []
+        data.push_bytes(bytes[s.at..])
+        out.push(Frame { track, at, key, data: move data })
+        return out
+    }
+    let .Some(sizes) = lace_sizes(bytes, mut s, lacing) else { return out }
+    for size in sizes {
+        if size > bytes.len() - s.at { break }
+        let data: Vec<u8> = []
+        data.push_bytes(bytes[s.at..s.at + size])
+        out.push(Frame { track, at, key, data: move data })
+        s.at += size
+    }
+    out
+}
+
+priv fn lace_sizes(bytes: [u8], mut s: Spot, lacing: u8) -> Option<Vec<u64>> {
+    if s.at >= bytes.len() { return .None }
+    let count = bytes[s.at].to_u64() + 1
+    s.at += 1
+    let sizes: Vec<u64> = []
+    if lacing == 2 {
+        let left = bytes.len() - s.at
+        if left % count != 0 { return .None }
+        for _ in 0..count { sizes.push(left / count) }
+        return .Some(move sizes)
+    }
+    let used: u64 = 0
+    if lacing == 1 {
+        for _ in 1..count {
+            let total: u64 = 0
+            loop {
+                if s.at >= bytes.len() { return .None }
+                let b = bytes[s.at].to_u64()
+                s.at += 1
+                total += b
+                if b < 255 { break }
+            }
+            sizes.push(total)
+            used += total
+        }
+    } else {
+        let (first, _) = s.vint(bytes)?
+        let size = first.to_i64()
+        sizes.push(first)
+        used = first
+        for _ in 2..count {
+            let (raw, width) = s.vint(bytes)?
+            size += raw.to_i64() - ((1i64 << (width * 7 - 1).to_i64()) - 1)
+            if size < 0 || size > MAX_BLOCK_BYTES.to_i64() { return .None }
+            sizes.push(size.to_u64())
+            used = used.saturating_add(size.to_u64())
+        }
+    }
+    let left = bytes.len() - s.at
+    if used > left { return .None }
+    sizes.push(left - used)
+    .Some(move sizes)
+}

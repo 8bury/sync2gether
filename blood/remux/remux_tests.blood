@@ -1,0 +1,121 @@
+namespace remux
+
+priv const MILLIS: u64 = 1_000_000
+
+priv fn three_keys() -> Vec<Key> {
+    [Key { at: 0, cluster: 100 }, Key { at: 10_000, cluster: 200 }, Key { at: 20_000, cluster: 300 }]
+}
+
+test "cues without a duration estimate the end of the file" {
+    let keys = three_keys()
+    let duration = guess_duration(0, keys, MILLIS)
+    assert (duration - 30.0).abs() < 0.001
+    let segments = plan(keys, MILLIS, duration)
+    assert segments.len() == 3
+    assert segments[2].start_ms == 20_000
+    assert segments[2].duration_ms == 10_000
+}
+
+test "the cluster scan supplies the duration when there is no info" {
+    let keys = three_keys()
+    let duration = guess_duration(25_000, keys, MILLIS)
+    assert (duration - 25.0).abs() < 0.001
+    assert plan(keys, MILLIS, duration).len() == 3
+}
+
+test "a single cue still gets a playable duration" {
+    let keys: Vec<Key> = [Key { at: 0, cluster: 100 }]
+    let duration = guess_duration(0, keys, MILLIS)
+    assert (duration - 4.0).abs() < 0.001
+    assert plan(keys, MILLIS, duration)[0].duration_ms == 4000
+}
+
+test "the track default duration follows the file timestamp scale" {
+    let scales: [u64; 3] = [1, 1_000, MILLIS]
+    for scale in scales {
+        assert rescale(default_ticks(40_000_000, scale), scale, VIDEO_TIMESCALE) == 3_600
+    }
+}
+
+test "reordered pictures get increasing decode times and no negative shift when there is room" {
+    let (decoded, shifts) = decode_order([9000, 18000, 12000, 15000])
+    assert decoded == [6000, 9000, 12000, 15000]
+    assert shifts == [3000, 9000, 0, 0]
+    let (straight, none) = decode_order([1, 2, 3])
+    assert straight == [1, 2, 3] && none == [0, 0, 0]
+}
+
+test "every lacing splits a block into its frames" {
+    let sizes: [u64; 3] = [300, 2, 5]
+    for lacing in 1..=3u8 {
+        let block: Vec<u8> = [0x82, 0xff, 0xff, lacing << 1, 2]
+        if lacing == 1 { block.push_bytes([255, 45, 2]) }
+        if lacing == 3 { block.push_bytes([0x41, 0x2c, 0x5e, 0xd5]) }
+        for i in 0..3u64 {
+            let size = if lacing == 2 { 4 } else { sizes[i] }
+            for _ in 0..size { block.push(i.to_u8()) }
+        }
+        let frames = parse_block(block, 10, true)
+        assert frames.len() == 3
+        for i in 0..3u64 {
+            assert frames[i].track == 2 && frames[i].at == 9 && !frames[i].key
+            assert frames[i].data.len() == if lacing == 2 { 4 } else { sizes[i] }
+            assert frames[i].data.all({ b => b == i.to_u8() })
+        }
+    }
+    assert parse_block([0x82, 0, 0, 2, 200, 255], 0, true).is_empty()
+    assert parse_block([], 0, true).is_empty()
+}
+
+test "sample times follow variable durations and signed offsets" {
+    let durations = Table { version: 0, rows: [[3, 100, 0, 0], [2, 50, 0, 0], [10, 100, 0, 0]] }
+    let offsets = Table { version: 0, rows: [[4, 200, 0, 0], [1, 0xffffffce, 0, 0], [10, 0, 0, 0]] }
+    let shifted = sample_times(durations, .Some(offsets)) ?? []
+    assert shifted[..8] == [200i64, 300, 400, 500, 300, 400, 500, 600]
+    let plain = sample_times(durations, .None) ?? []
+    assert plain[..6] == [0i64, 100, 200, 300, 350, 400]
+    let hostile = Table { version: 0, rows: [[0xffffffff, 1, 0, 0]] }
+    assert sample_times(hostile, .None).is_none()
+}
+
+test "only a single played edit is understood" {
+    let delayed = read_edit(Table { version: 0, rows: [[500, 0xffffffff, 0x10000, 0], [2000, 1024, 0x10000, 0]] }, 1000, 12_800)
+    let .Some(edit) = delayed else {
+        assert false
+        return
+    }
+    assert edit.delay == 0.5
+    assert !edit.shows(1023) && edit.shows(1024) && edit.shows(26_623) && !edit.shows(26_624)
+    assert read_edit(Table { version: 0, rows: [[500, 0xffffffff, 0x10000, 0]] }, 1000, 12_800).is_none()
+    assert read_edit(Table { version: 0, rows: [[1, 0, 0x10000, 0], [1, 50, 0x10000, 0]] }, 1000, 12_800).is_none()
+    assert read_edit(Table { version: 0, rows: [[1000, 0, 0x20000, 0]] }, 1000, 12_800).is_none()
+}
+
+test "damaged files are refused" {
+    let files: Vec<Vec<u8>> = [
+        [],
+        [97, 98, 99],
+        [0, 0, 0, 100, 109, 111, 111, 118],
+        [0, 0, 0, 8, 109, 111, 111, 118],
+        [0, 0, 0, 4, 102, 114, 101, 101],
+        [0x1a, 0x45, 0xdf, 0xa3, 0x80, 0x18, 0x53, 0x80, 0x67, 0xff],
+    ]
+    for file in move files {
+        provide { Film.Memory(move file) } {
+            assert mp4_keyframes().is_none()
+            assert keyframes().is_none()
+            assert (try Remuxer.open()) is .Err(.NotMatroska)
+        }
+    }
+}
+
+test "an H.264 High profile header without its extension is still used" {
+    let config = avc_config([1, 100, 0, 40, 3, 1, 0, 2, 7, 8, 1, 0, 1, 9])
+    let .Some(found) = config else {
+        assert false
+        return
+    }
+    assert found.codec == "avc1.640028"
+    assert found.data == [1, 100, 0, 40, 0xff, 0xe1, 0, 2, 7, 8, 1, 0, 1, 9]
+    assert avc_config([1, 100, 0, 40, 3, 1, 0, 9, 7]).is_none()
+}

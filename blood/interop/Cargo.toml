@@ -3,7 +3,8 @@ name = "interop"
 version = "0.0.0"
 edition = "2024"
 [dependencies]
-sync2gether-core = { path = "../../core" }
+sync2gether-core = { path = "../../core", features = ["remux"] }
+blake3 = "1"
 serde = "1"
 serde_json = "1"
 [workspace]

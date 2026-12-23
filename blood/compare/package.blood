@@ -1,5 +1,5 @@
 Package {
     name: "compare"
     entry: "compare.main"
-    deps: [Dep { name: "room" }]
+    deps: [Dep { name: "room" }, Dep { name: "remux" }]
 }

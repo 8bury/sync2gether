@@ -1,0 +1,164 @@
+namespace remux
+
+priv const EBML: u64 = 0x1a45dfa3
+priv const SEGMENT: u64 = 0x18538067
+priv const SEEK_HEAD: u64 = 0x114d9b74
+priv const SEEK: u64 = 0x4dbb
+priv const SEEK_ID: u64 = 0x53ab
+priv const SEEK_POSITION: u64 = 0x53ac
+priv const INFO: u64 = 0x1549a966
+priv const TRACKS: u64 = 0x1654ae6b
+priv const CLUSTER: u64 = 0x1f43b675
+priv const CUES: u64 = 0x1c53bb6b
+priv const CUE_POINT: u64 = 0xbb
+priv const CUE_TIME: u64 = 0xb3
+priv const CUE_POSITIONS: u64 = 0xb7
+priv const CUE_TRACK: u64 = 0xf7
+priv const CUE_CLUSTER: u64 = 0xf1
+priv const TAGS: u64 = 0x1254c367
+priv const CHAPTERS: u64 = 0x1043a770
+priv const ATTACHMENTS: u64 = 0x1941a469
+
+priv const MAX_HEADER_ELEMENTS: u64 = 64
+priv const MAX_HEADER_BYTES: u64 = 512 * 1024
+priv const MAX_CUES_BYTES: u64 = 32 * 1024 * 1024
+
+@derive(Copy)
+priv struct Cue {
+    time: u64
+    cluster: u64
+    track: Option<u64>
+}
+
+priv struct Layout {
+    segment: u64
+    first_cluster: u64
+    info: Option<u64>
+    tracks: Option<u64>
+    cues: Vec<Cue>
+}
+
+@derive(Copy)
+priv struct Positions {
+    info: Option<u64> = .None
+    tracks: Option<u64> = .None
+    cluster: Option<u64> = .None
+    cues: Option<u64> = .None
+}
+
+priv fn scan_layout(mut r: Reader) -> Option<Layout> needs { Film } {
+    r.at = 0
+    let ebml = r.element()?
+    if ebml.id != EBML || ebml.open_ended() { return .None }
+    r.at = ebml.end()
+    let segment = r.element()?
+    if segment.id != SEGMENT { return .None }
+    let start = segment.body
+    let found = scan_header(mut r, start)
+    let cues: Vec<Cue> = []
+    if found.cues is .Some(at) { read_cues(mut r, at, start, mut cues) }
+    let first: Option<u64> = if cues.is_empty() { .None } else { .Some(cues[0].cluster) }
+    .Some(Layout {
+        segment: start,
+        first_cluster: found.cluster ?? (first ?? start),
+        info: found.info,
+        tracks: found.tracks,
+        cues: move cues,
+    })
+}
+
+priv fn scan_header(mut r: Reader, start: u64) -> Positions needs { Film } {
+    let found = Positions {}
+    for _ in 0..MAX_HEADER_ELEMENTS {
+        if r.at.saturating_sub(start) > MAX_HEADER_BYTES { break }
+        let .Some(e) = r.element() else { break }
+        match e.id {
+            SEEK_HEAD => {
+                if !e.open_ended() { read_seek_head(mut r, e.end(), start, mut found) }
+            }
+            INFO => found.info = .Some(e.start),
+            TRACKS => found.tracks = .Some(e.start),
+            CUES => found.cues = .Some(e.start),
+            CLUSTER => {
+                if found.cluster.is_none() { found.cluster = .Some(e.start) }
+                break
+            }
+            _ => {}
+        }
+        if e.open_ended() { break }
+        r.at = e.end()
+    }
+    found
+}
+
+priv fn read_seek_head(mut r: Reader, end: u64, start: u64, mut found: Positions) needs { Film } {
+    while r.at < end {
+        let .Some(e) = r.element() else { return }
+        if e.id == SEEK {
+            let id: Option<u64> = .None
+            let position: Option<u64> = .None
+            while r.at < e.end() {
+                let .Some(f) = r.element() else { return }
+                if f.id == SEEK_ID && f.size <= 8 {
+                    id = r.uint(f.size)
+                } else if f.id == SEEK_POSITION && f.size <= 8 {
+                    position = r.uint(f.size)
+                } else {
+                    r.at = f.end()
+                }
+            }
+            if id is .Some(id) && position is .Some(position) {
+                let at = start.saturating_add(position)
+                match id {
+                    CUES => found.cues = .Some(at),
+                    CLUSTER => if found.cluster.is_none() { found.cluster = .Some(at) },
+                    INFO => if found.info.is_none() { found.info = .Some(at) },
+                    TRACKS => if found.tracks.is_none() { found.tracks = .Some(at) },
+                    _ => {}
+                }
+            }
+        }
+        r.at = e.end()
+    }
+}
+
+priv fn read_cues(mut r: Reader, at: u64, start: u64, mut out: Vec<Cue>) needs { Film } {
+    r.at = at
+    let .Some(cues) = r.element() else { return }
+    if cues.id != CUES || cues.size > MAX_CUES_BYTES { return }
+    while r.at < cues.end() {
+        let .Some(e) = r.element() else { return }
+        if e.id == CUE_POINT { read_cue(mut r, e.end(), start, mut out) }
+        r.at = e.end()
+    }
+}
+
+priv fn read_cue(mut r: Reader, end: u64, start: u64, mut out: Vec<Cue>) needs { Film } {
+    let time: Option<u64> = .None
+    let places: Vec<Cue> = []
+    while r.at < end {
+        let .Some(e) = r.element() else { break }
+        if e.id == CUE_TIME && e.size <= 8 {
+            time = r.uint(e.size)
+        } else if e.id == CUE_POSITIONS {
+            let track: Option<u64> = .None
+            let cluster: Option<u64> = .None
+            while r.at < e.end() {
+                let .Some(p) = r.element() else { break }
+                if p.id == CUE_TRACK && p.size <= 8 {
+                    track = r.uint(p.size)
+                } else if p.id == CUE_CLUSTER && p.size <= 8 {
+                    cluster = r.uint(p.size)
+                } else {
+                    r.at = p.end()
+                }
+            }
+            if cluster is .Some(at) { places.push(Cue { time: 0, cluster: start.saturating_add(at), track }) }
+        } else {
+            r.at = e.end()
+        }
+    }
+    if time is .Some(time) {
+        for place in places { out.push(Cue { time, ..place }) }
+    }
+}

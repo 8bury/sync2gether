@@ -1,0 +1,97 @@
+namespace jobs
+
+priv fn scratch(name: str) -> str needs { std.sys.Fs } {
+    let dir = "../.cache/jobs-test/${name}"
+    let _ = try std.sys.Fs.remove_tree(dir)
+    let _ = try std.sys.Fs.make_dir_all(dir)
+    dir
+}
+
+priv fn fixture(path: str, text: str) needs { std.sys.Fs } {
+    assert (try std.sys.Fs.write_atomic(path, std.bytes.of_str(text))).is_ok()
+}
+
+priv fn whole(path: str) -> desk.Identified needs { std.sys.Fs } fails { Trouble } {
+    let found = identify(path) { _, _ => true }?
+    found ?? desk.Identified { path: "", media: room.Media { hash: "", bytes: 0 }, hashes: [] }
+}
+
+test "identity depends only on the content" {
+    provide { std.sys.Host } {
+        let dir = scratch("identity")
+        fixture("${dir}/a", "synthetic fixture")
+        fixture("${dir}/b", "synthetic fixture")
+        fixture("${dir}/c", "different fixture")
+        let a = whole("${dir}/a")?
+        let b = whole("${dir}/b")?
+        let c = whole("${dir}/c")?
+        assert a.media == b.media
+        assert a.media != c.media
+        assert a.hashes.len() == 1
+        assert a.path.starts_with("/")
+    }
+}
+
+test "verification reports progress and stops between blocks" {
+    provide { std.sys.Host } {
+        let dir = scratch("progress")
+        let path = "${dir}/film"
+        let film: Vec<u8> = Vec.filled(600 * 1024, 42u8)
+        assert (try std.sys.Fs.write_atomic(path, film)).is_ok()
+        let steps: Vec<u64> = []
+        let .Some(film_id) = (identify(path) { bytes, _ =>
+            steps.push(bytes)
+            true
+        }?) else { return }
+        assert steps == [0u64, 262144, 524288, 614400]
+        assert film_id.hashes.len() == 3
+        steps.clear()
+        let stopped = try identify(path) { bytes, _ =>
+            steps.push(bytes)
+            bytes == 0
+        }
+        assert stopped is .Ok(.None)
+        assert steps == [0u64, 262144]
+    }
+}
+
+test "a folder is refused" {
+    provide { std.sys.Host } {
+        let dir = scratch("folder")
+        let refused = try identify(dir) { _, _ => true }
+        assert refused is .Err(Trouble { fault: .NotRegular })
+    }
+}
+
+test "shared names omit folders and hidden characters" {
+    assert display_name("/private/movies/Filme.1080p.mkv", "?") == "Filme.1080p.mkv"
+    assert display_name("/private/a\nb.mkv", "?") == "a_b.mkv"
+    assert display_name("/private/\\film.mkv", "?") == "_film.mkv"
+    assert display_name("/private/", "local file") == "local file"
+    let long: str = "/private/"
+    for _ in 0..1024u64 { long.push("é") }
+    assert display_name(long, "?").len() == 1024
+}
+
+test "the language survives a restart and broken files fall back" {
+    provide { std.sys.Host } {
+        let dir = scratch("preferences")
+        assert load_language(dir).is_none()
+        save_language(dir, words.Language.PtBr)?
+        assert load_language(dir) == .Some(words.Language.PtBr)
+        assert language_of("{ broken").is_none()
+        assert language_of("{\"language\":\"xx\",\"future\":1}").is_none()
+    }
+}
+
+test "subtitles are read, named and refused when they are not subtitles" {
+    provide { std.sys.Host } {
+        let dir = scratch("subtitles")
+        fixture("${dir}/ok.srt", "1\n00:00:01,000 --> 00:00:02,000\nHello\n")
+        fixture("${dir}/bad.srt", "nothing here")
+        let good = subtitle("${dir}/ok.srt", 7, "?")?
+        assert good.name == "ok.srt"
+        assert good.chunks.len() == 1
+        assert (try subtitle("${dir}/bad.srt", 7, "?")) is .Err(Trouble { fault: .BadSubtitle })
+    }
+}

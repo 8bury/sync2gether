@@ -1,0 +1,72 @@
+namespace jobs
+
+pub struct Trouble { pub fault: desk.FileFault }
+
+priv fn unreadable() -> Trouble { Trouble { fault: .Unreadable } }
+
+priv fn is_hidden_or_separator(c: std.text.Char) -> bool {
+    let code: u32 = c
+    code < 0x20 || (code >= 0x7f && code <= 0x9f) || code == 0x2f || code == 0x5c || (code >= 0x202a && code <= 0x202e) || (code >= 0x2066 && code <= 0x2069)
+}
+
+pub fn display_name(path: str, fallback: str) -> str {
+    let last = match (try std.text.rsplit_once(path, "/")) {
+        .Ok(pair) => pair.after,
+        .Err(_) => path.clone(),
+    }
+    let name: str = ""
+    for c in std.text.chars(last) {
+        let kept: str = ""
+        if is_hidden_or_separator(c) { kept.push("_") } else { kept.push_char(c) }
+        if name.len() + kept.len() > 1024 { break }
+        name.push(kept)
+    }
+    if name.trim().is_empty() { fallback.clone() } else { name }
+}
+
+priv fn regular(path: str) -> std.sys.Stat needs { std.sys.Fs } fails { Trouble } {
+    let seen = std.sys.Fs.stat(path) catch { _ => fail unreadable() }
+    if seen.kind != std.sys.FileKind.File { fail Trouble { fault: .NotRegular } }
+    seen
+}
+
+pub fn identify(path: str, step: |u64, u64| -> bool) -> Option<desk.Identified> needs { std.sys.Fs } fails { Trouble } {
+    let before = regular(path)?
+    let full = std.sys.Fs.resolve(path) catch { _ => fail unreadable() }
+    let fd = std.sys.Fs.open(full, .Read) catch { _ => fail unreadable() }
+    defer std.sys.Fs.close_quiet(fd)
+    let id = room.Identifier.new(room.CHUNK_SIZE)
+    let block = std.bytes.Bytes.new()
+    let size = room.CHUNK_SIZE.to_u64()
+    let done: u64 = 0
+    if !step(0, before.len) { return .None }
+    while true {
+        block.clear()
+        let read = std.sys.Fs.read_at(fd, done, size, mut block) catch { _ => fail unreadable() }
+        if read == 0 { break }
+        id.update(block)
+        done += read
+        if !step(std.num.min(done, before.len), before.len) { return .None }
+    }
+    let after = std.sys.Fs.stat_fd(fd) catch { _ => fail unreadable() }
+    if done != before.len || after.len != before.len || after.modified != before.modified { fail Trouble { fault: .Changed } }
+    let (media, hashes) = id.finish()
+    .Some(desk.Identified { path: full, media, hashes })
+}
+
+pub fn subtitle(path: str, id: u64, fallback: str) -> desk.SubtitleFile needs { std.sys.Fs } fails { Trouble } {
+    let seen = regular(path)?
+    if seen.len > room.MAX_SUBTITLE_BYTES { fail Trouble { fault: .TooLarge } }
+    let bytes = std.sys.Fs.read(path) catch { _ => fail unreadable() }
+    let name = display_name(path, fallback)
+    let vtt = room.subtitle.from_bytes(bytes) catch { why => fail Trouble { fault: subtitle_fault(why) } }
+    let chunks = room.subtitle.split(id, name, vtt, .None) catch { why => fail Trouble { fault: subtitle_fault(why) } }
+    desk.SubtitleFile { path: std.sys.Fs.resolve(path) ?? path.clone(), name, chunks }
+}
+
+priv fn subtitle_fault(why: room.subtitle.Error) -> desk.FileFault {
+    match why {
+        .TooLarge => .TooLarge,
+        _ => .BadSubtitle,
+    }
+}

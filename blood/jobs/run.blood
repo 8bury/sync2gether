@@ -1,0 +1,69 @@
+namespace jobs
+
+pub struct Work {
+    pub job: desk.FileJob
+    pub language: words.Language
+}
+
+priv const PROGRESS_NS: u64 = 100_000_000
+
+priv fn chosen(path: Option<str>, title: str, subtitles: bool, turn: u64) -> Option<str> needs { dialog.Portal } {
+    if path is .Some(given) { return .Some(given.clone()) }
+    match dialog.choose(title, subtitles, turn) {
+        .Picked(picked) => .Some(picked),
+        _ => .None,
+    }
+}
+
+pub fn dismiss(cancelled: std.sync.Atomic<u64>, turn: u64) needs { dialog.Portal } {
+    cancelled.store(turn, .Release)
+    dialog.dismiss(turn)
+}
+
+priv fn open_film(path: Option<str>, turn: u64, text: words.Strings, cancelled: std.sync.Atomic<u64>, say: |desk.FileNews| -> ()) needs { dialog.Portal, std.sys.Fs, std.sys.Clock } {
+    let gone = cancelled.load(.Acquire) >= turn
+    if gone { return }
+    let picked = chosen(path, text.errors.pick_title, false, turn)
+    if cancelled.load(.Acquire) >= turn { return }
+    let .Some(film) = picked else { return say(.NothingPicked { generation: turn }) }
+    say(.Selected { generation: turn, name: display_name(film, text.errors.local_file) })
+    let last: Option<u64> = .None
+    let found = try identify(film) { bytes, total =>
+        let now = std.sys.Clock.now()
+        let due = match last {
+            .Some(at) => now - at >= PROGRESS_NS,
+            .None => true,
+        }
+        if due || bytes == total {
+            say(.Progress { generation: turn, verification: room.Verification { bytes, total } })
+            last = .Some(now)
+        }
+        cancelled.load(.Acquire) < turn
+    }
+    match found {
+        .Ok(.Some(file)) => say(.Identified { generation: turn, file }),
+        .Err(Trouble { fault }) => say(.Unidentified { generation: turn, fault }),
+        .Ok(.None) => {},
+    }
+}
+
+priv fn open_subtitle(path: Option<str>, id: u64, text: words.Strings, say: |desk.FileNews| -> ()) needs { dialog.Portal, std.sys.Fs } {
+    let .Some(picked) = chosen(path, text.errors.pick_subtitle_title, true, 18_446_744_073_709_551_615) else { return say(.NoSubtitle { id }) }
+    match (try subtitle(picked, id, text.errors.local_file)) {
+        .Ok(file) => say(.Subtitle { id, file }),
+        .Err(Trouble { fault }) => say(.BadSubtitle { id, fault }),
+    }
+}
+
+pub fn run(work: Work, cancelled: std.sync.Atomic<u64>, say: |desk.FileNews| -> ()) needs { dialog.Portal, std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let text = work.language.text()
+    match work.job {
+        .Identify { path, generation } => open_film(path, generation, text, cancelled, say),
+        .CancelIdentify => {},
+        .LoadSubtitle { path, id } => open_subtitle(path, id, text, say),
+        .ExtractSubtitle { track, id } => say(.NotExtracted { id, track }),
+        .SaveLanguage(language) => {
+            if config_dir() is .Some(dir) { let _ = try save_language(dir, language) }
+        },
+    }
+}

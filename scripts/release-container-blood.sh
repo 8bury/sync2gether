@@ -9,7 +9,7 @@ skip=${SKIP_CHECKS:-0}
 case "$kind" in
   arch)
     pacman -Syu --noconfirm --needed git clang lld python python-xlib curl mpv ffmpeg libdatachannel libsodium wayland \
-      libxkbcommon libxcb harfbuzz fontconfig freetype2 dbus vulkan-icd-loader vulkan-swrast ttf-dejavu xdg-desktop-portal \
+      libxkbcommon libxcb harfbuzz fontconfig freetype2 libglvnd dbus vulkan-icd-loader vulkan-swrast ttf-dejavu xdg-desktop-portal \
       xorg-server-xvfb xorg-xauth pulseaudio
     ((skip)) || bash scripts/check-blood.sh
     id release-builder &>/dev/null || useradd --system --create-home release-builder
@@ -23,7 +23,7 @@ case "$kind" in
     apt-get update
     apt-get install -y --no-install-recommends -o Acquire::Retries=5 build-essential clang-19 lld-19 cmake curl ca-certificates \
       dpkg-dev git python3 python3-xlib libssl-dev libsodium-dev libwayland-dev libxkbcommon-dev libxcb1-dev \
-      libxcb-randr0-dev libharfbuzz-dev libfontconfig-dev libfreetype-dev libdbus-1-dev libmpv-dev ffmpeg pulseaudio \
+      libxcb-randr0-dev libharfbuzz-dev libfontconfig-dev libfreetype-dev libdbus-1-dev libegl-dev libgles-dev libmpv-dev ffmpeg pulseaudio \
       pulseaudio-utils xvfb xauth
     ((skip)) || bash scripts/check-blood.sh
     bash scripts/package-blood.sh deb

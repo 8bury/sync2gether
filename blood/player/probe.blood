@@ -37,6 +37,26 @@ priv fn wait(mut b: Bench, what: str) -> bool needs { player.Mpv, std.sys.Clock,
     false
 }
 
+priv fn paints(mut b: Bench) -> bool needs { player.Mpv, std.sys.Clock, std.sys.Stdio } {
+    for (width, height) in [(320u64, 180u64), (321, 181), (640, 480)] {
+        let pixels: Vec<u8> = Vec.filled(width * height * 4, 7u8)
+        step(mut b)
+        let _ = player.has_frame(b.raw)
+        if !player.draw(b.raw, mut pixels, width, height) { return false }
+        let solid = true
+        let lit: u64 = 0
+        for i in 0..width * height {
+            if pixels[i * 4 + 3] != 255 { solid = false }
+            if pixels[i * 4] > 128 || pixels[i * 4 + 1] > 128 || pixels[i * 4 + 2] > 128 { lit += 1 }
+        }
+        let centre = (height / 2 * width + width / 12) * 4
+        let red = pixels[centre] > 200 && pixels[centre + 1] < 90 && pixels[centre + 2] < 90
+        std.sys.Stdio.eprintln("drew ${width}x${height} on the ${if player.on_card(b.raw) { "card" } else { "processor" }}: solid ${solid}, lit ${lit}, red ${red}")
+        if !solid || lit < width * height / 2 || !red { return false }
+    }
+    true
+}
+
 priv fn rehearse(mut b: Bench, film: str, subtitle: str) -> bool needs { player.Mpv, std.sys.Clock, std.sys.Stdio } {
     b.player.obey(.Load { path: film.clone(), generation: 3 }, now(b))
     if !wait(mut b, "loaded") { return false }
@@ -52,6 +72,7 @@ priv fn rehearse(mut b: Bench, film: str, subtitle: str) -> bool needs { player.
     let moved = b.last.status.position - 2.5
     std.sys.Stdio.eprintln("moved ${moved} s in one second")
     if moved < 0.7 || moved > 1.3 || b.last.status.paused { return false }
+    if !paints(mut b) { return false }
     b.player.obey(.AddSubtitle(subtitle.clone()), now(b))
     b.player.obey(.Seek(1000.0), now(b))
     for _ in 0..400 { step(mut b) }
@@ -64,7 +85,7 @@ priv fn rehearse(mut b: Bench, film: str, subtitle: str) -> bool needs { player.
 pub fn main() -> u8 {
     provide { std.sys.Host, player.Mpv } {
         let args = std.os.args()
-        let raw = player.open("no") catch { _ => return 3 }
+        let raw = player.open("auto-copy") catch { _ => return 3 }
         let bench = Bench { raw, player: player.Player.new(raw), origin: std.sys.Clock.now(), seen: [], last: desk.Playing {} }
         let passed = rehearse(mut bench, args.get(0) ?? "", args.get(1) ?? "")
         player.close_render(raw)

@@ -12,6 +12,7 @@ priv const EVENT_RESTART: i32 = 21
 pub shareable extern service Mpv {
     priv fn open(hwdec: std.ffi.CStr, mut fault: [i32]) -> u64 = "s2g_mpv_open"
     priv fn close_render(p: u64) = "s2g_mpv_close_render"
+    priv fn on_card(p: u64) -> i32 = "s2g_mpv_on_card"
     priv fn close(p: u64) = "s2g_mpv_close"
     priv fn command(p: u64, a: std.ffi.CStr, b: std.ffi.CStr, c: std.ffi.CStr, d: std.ffi.CStr) -> i32 = "s2g_mpv_command"
     priv fn number(p: u64, name: std.ffi.CStr) -> f64 = "s2g_mpv_number"
@@ -75,6 +76,8 @@ pub fn Player.new(raw: u64) -> Player { Player { raw } }
 pub fn close(raw: u64) needs { Mpv } { Mpv.close(raw) }
 
 pub fn close_render(raw: u64) needs { Mpv } { Mpv.close_render(raw) }
+
+pub fn on_card(raw: u64) -> bool needs { Mpv } { Mpv.on_card(raw) == 1 }
 
 pub fn has_frame(raw: u64) -> bool needs { Mpv } { Mpv.has_frame(raw) == 1 }
 

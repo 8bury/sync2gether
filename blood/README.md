@@ -16,7 +16,10 @@ testes de `interop/`. As duas versões conversam entre si pelo mesmo protocolo.
 - `words/`: idiomas e todos os textos visíveis (português do Brasil e inglês).
 - `peer/`: endereços de rede. `net/`: salas pelo relay e na rede local, com
   aprovação, entrada direta por chave e descoberta.
-- `player/`: libmpv carregada em tempo de execução, com desenho por software.
+- `player/`: libmpv carregada em tempo de execução. `card.c` cria um contexto
+  OpenGL sem janela, onde o vídeo é decodificado e desenhado na placa, e copia a
+  imagem pronta para a janela Vulkan. Sem placa ou driver, `shim.c` desenha no
+  processador. `SYNC2GETHER_VIDEO_DRAWING=software` força esse caminho.
 - `rtc/`: canal de dados WebRTC sobre libdatachannel.
 - `stream/`: streaming P2P, cache em disco e proxy HTTP. `kitchen/`: conversão
   para o navegador com os programas `ffmpeg` e `ffprobe`.
@@ -43,7 +46,7 @@ conferido por SHA-256. Onde não há pacote de libdatachannel, como no Ubuntu
 No Arch Linux:
 
 ```sh
-sudo pacman -S --needed clang lld mpv ffmpeg libdatachannel libsodium wayland libxkbcommon libxcb harfbuzz fontconfig freetype2 vulkan-icd-loader
+sudo pacman -S --needed clang lld mpv ffmpeg libdatachannel libsodium wayland libxkbcommon libxcb harfbuzz fontconfig freetype2 libglvnd vulkan-icd-loader
 bash scripts/check-blood.sh
 ```
 
@@ -88,7 +91,7 @@ Os testes de `interop/` usam mídia sintética e, quando há janela, uma sessão
 | `stream.sh` | streaming entre app Rust e Blood nos dois sentidos |
 | `page.sh` | página em Blood contra a em Rust, e salas misturando as duas |
 | `browser.sh` | `tests/browser.rs` do Rust com a página em Blood |
-| `player.sh` | libmpv real sem janela |
+| `player.sh` | libmpv real sem janela, com desenho na placa e no processador |
 | `app.sh` | dois apps em Blood com janela, com cópia própria e streaming |
 | `web.sh` | app em Blood com Firefox e Chrome reais |
 
@@ -109,8 +112,10 @@ Diferenças conhecidas e intencionais:
   TLS 1.3. O app o usa para chegar ao relay público. No relay, termine TLS num
   proxy à frente. O conteúdo da sala continua cifrado de ponta a ponta por
   dentro, mas esse código também não tem auditoria.
-- **Vídeo:** o desenho por software fica em cerca de 15 quadros por segundo num
-  filme 4K, com imagem limitada a 2560 x 1440.
+- **Vídeo:** a imagem é limitada a 2560 x 1440. Num ThinkPad T480 (Intel UHD 620),
+  um filme 4K a 24 quadros por segundo fica em 24 numa janela 1920 x 1080, cerca
+  de 23 em 2560 x 1440 e cerca de 16 em 3840 x 2160. No processador, fica em cerca
+  de 8 em 2560 x 1440. NVIDIA e AMD não foram testadas.
 - **Processadores:** os pacotes são gerados para x86-64 comum. Compilar sem
   `BLOOD_CPU` exige AVX2.
 - **Testes:** `interop/` usa a versão Rust como referência.

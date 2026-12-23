@@ -7,7 +7,7 @@ Package {
     ]
     ffi: Ffi {
         symbols: ["s2g_mpv_*"]
-        common: Link { c_sources: ["shim.c"], c_flags: ["-std=c23", "-Wall", "-Wextra", "-O3"] }
+        common: Link { c_sources: ["shim.c", "card.c"], c_flags: ["-std=c23", "-Wall", "-Wextra", "-O3"] }
         linux: Link { libs: ["dl"] }
     }
 }

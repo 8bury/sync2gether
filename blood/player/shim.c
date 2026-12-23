@@ -1,7 +1,9 @@
 #define _GNU_SOURCE
+#include "card.h"
 #include <limits.h>
 #include <mpv/client.h>
 #include <mpv/render.h>
+#include <mpv/render_gl.h>
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -98,11 +100,54 @@ static int load_api(void) {
 struct player {
     mpv_handle *mpv;
     mpv_render_context *render;
+    struct card *card;
+    bool entered;
     atomic_bool changed;
 };
 
 static void wake(void *data) {
     atomic_store(&((struct player *)data)->changed, true);
+}
+
+static int prepare_card(struct player *p) {
+    int advanced = 1;
+    mpv_opengl_init_params start = {card_find, p->card};
+    mpv_opengl_drm_params_v2 device = {.fd = -1, .render_fd = card_device(p->card)};
+    mpv_render_param params[] = {
+        {MPV_RENDER_PARAM_API_TYPE, MPV_RENDER_API_TYPE_OPENGL},
+        {MPV_RENDER_PARAM_OPENGL_INIT_PARAMS, &start},
+        {MPV_RENDER_PARAM_ADVANCED_CONTROL, &advanced},
+        {device.render_fd >= 0 ? MPV_RENDER_PARAM_DRM_DISPLAY_V2 : MPV_RENDER_PARAM_INVALID, &device},
+        {0},
+    };
+    return api.render_create(&p->render, p->mpv, params);
+}
+
+static int prepare_software(struct player *p) {
+    int advanced = 1;
+    mpv_render_param params[] = {
+        {MPV_RENDER_PARAM_API_TYPE, MPV_RENDER_API_TYPE_SW},
+        {MPV_RENDER_PARAM_ADVANCED_CONTROL, &advanced},
+        {0},
+    };
+    return api.render_create(&p->render, p->mpv, params);
+}
+
+static int prepare_render(struct player *p, bool decode_on_card) {
+    p->card = card_open();
+    if (p->card && prepare_card(p) >= 0) {
+        if (decode_on_card) api.option(p->mpv, "hwdec", "auto-safe");
+        card_leave(p->card);
+        return 0;
+    }
+    if (p->card) card_close(p->card);
+    p->card = NULL;
+    p->render = NULL;
+    return prepare_software(p);
+}
+
+static void enter(struct player *p) {
+    if (p->card && !p->entered) p->entered = card_enter(p->card);
 }
 
 static int configure(struct player *p, const char *hwdec) {
@@ -127,13 +172,7 @@ static int configure(struct player *p, const char *hwdec) {
     const char *output = getenv("SYNC2GETHER_AUDIO_OUTPUT");
     if (output && *output) api.option(p->mpv, "ao", output);
     if (api.initialize(p->mpv) < 0) return INIT;
-    int advanced = 1;
-    mpv_render_param params[] = {
-        {MPV_RENDER_PARAM_API_TYPE, MPV_RENDER_API_TYPE_SW},
-        {MPV_RENDER_PARAM_ADVANCED_CONTROL, &advanced},
-        {0},
-    };
-    if (api.render_create(&p->render, p->mpv, params) < 0) return RENDERER;
+    if (prepare_render(p, strcmp(hwdec, "no") != 0) < 0) return RENDERER;
     api.callback(p->render, wake, p);
     return 0;
 }
@@ -163,11 +202,19 @@ static struct player *player(uint64_t raw) { return (struct player *)(uintptr_t)
 
 void s2g_mpv_close_render(uint64_t raw) {
     struct player *p = player(raw);
+    if (!p->render) return;
+    enter(p);
     api.callback(p->render, NULL, NULL);
     api.render_free(p->render);
+    p->render = NULL;
+    if (p->card) card_close(p->card);
+    p->card = NULL;
 }
 
+int s2g_mpv_on_card(uint64_t raw) { return player(raw)->card != NULL; }
+
 void s2g_mpv_close(uint64_t raw) {
+    s2g_mpv_close_render(raw);
     api.destroy(player(raw)->mpv);
     free(player(raw));
 }
@@ -211,11 +258,27 @@ int s2g_mpv_event(uint64_t raw) {
 int s2g_mpv_has_frame(uint64_t raw) {
     struct player *p = player(raw);
     if (!atomic_exchange(&p->changed, false)) return 0;
+    enter(p);
     return (api.update(p->render) & MPV_RENDER_UPDATE_FRAME) != 0;
+}
+
+static int draw_on_card(struct player *p, uint8_t *pixels, int width, int height) {
+    enter(p);
+    int no_wait = 0;
+    mpv_opengl_fbo canvas = {(int)card_canvas(p->card, width, height), width, height, 0};
+    if (!canvas.fbo) return -1;
+    mpv_render_param params[] = {
+        {MPV_RENDER_PARAM_OPENGL_FBO, &canvas},
+        {MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME, &no_wait},
+        {0},
+    };
+    int result = api.render(p->render, params);
+    return card_read(p->card, pixels) ? result : -1;
 }
 
 int s2g_mpv_draw(uint64_t raw, uint8_t *pixels, size_t size, int width, int height) {
     if (width < 1 || height < 1 || (size_t)width * (size_t)height * 4 > size) return -1;
+    if (player(raw)->card) return draw_on_card(player(raw), pixels, width, height);
     size_t stride = (size_t)width * 4;
     int no_wait = 0;
     mpv_render_param params[] = {

@@ -1,4 +1,4 @@
-"""usage: films.py web|kitchen FOLDER TOOL FILM...: checks the parts of each film against the film itself."""
+"""usage: films.py web|kitchen FOLDER TOOL FILM[=ORIGINAL]...: checks the parts of each film against the film itself or the one it was made from."""
 import collections, json, os, shutil, subprocess, sys
 from concurrent.futures import ThreadPoolExecutor
 
@@ -106,7 +106,8 @@ def judge(film, folder, said):
     return facts, bad
 
 
-def attempt(film):
+def attempt(given):
+    film, _, original = given.partition("=")
     name = os.path.basename(film)
     folder = f"{work}/{name}"
     shutil.rmtree(folder, ignore_errors=True)
@@ -115,7 +116,7 @@ def attempt(film):
     if code:
         return name, [f"exit {code}: {err.strip()[-200:]}"]
     try:
-        _, bad = judge(film, folder, said)
+        _, bad = judge(original or film, folder, said)
     except Exception as error:
         return name, [f"{type(error).__name__}: {error}"]
     if not bad:

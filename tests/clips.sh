@@ -10,6 +10,7 @@ make h264-main.mkv "${video[@]}" "${high[@]}" -t 9 "${x264[@]}" -profile:v main 
 make tracks.mkv "${video[@]}" "${tone[@]}" "${high[@]}" "${tone[@]}" -map 0:v -map 1:a -map 2:a -map 3:a -t 9 "${x264[@]}" -g 48 -c:a:0 ac3 -c:a:1 aac -c:a:2 aac -metadata:s:a:1 language=por -metadata:s:a:1 "title=Português" -metadata:s:a:2 language=eng -disposition:a:0 0 -disposition:a:2 default &
 make hevc-opus.mkv "${video[@]}" "${tone[@]}" -t 9 -c:v libx265 -preset ultrafast -x265-params log-level=error:pools=2 -g 48 -c:a libopus &
 make vp9-opus.mkv "${video[@]}" "${tone[@]}" -t 6 -c:v libvpx-vp9 -deadline realtime -cpu-used 8 -b:v 300k -g 48 -c:a libopus &
+export SVT_LOG=1
 make av1-mp3.mkv "${video[@]}" "${high[@]}" -t 6 -c:v libsvtav1 -preset 12 -g 48 -c:a libmp3lame &
 make silent.mkv "${video[@]}" -t 9 "${x264[@]}" -profile:v baseline -g 24 &
 make ac3-only.mkv "${video[@]}" "${tone[@]}" -t 5 "${x264[@]}" -c:a ac3 &

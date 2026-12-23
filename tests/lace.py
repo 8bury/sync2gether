@@ -45,7 +45,11 @@ while at < end:
                 cluster += coded(0xa3, laced(waiting, 2) if len(waiting) > 1 else waiting[0]); waiting = []
             waiting.append(raw[data:inner])
             if len(waiting) == group: cluster += coded(0xa3, laced(waiting, kind)); waiting = []
-        else: cluster += raw[begin:inner]
+        else:
+            if name == 0xa0:
+                for frame in waiting: cluster += coded(0xa3, frame)
+                waiting = []
+            cluster += raw[begin:inner]
     for frame in waiting: cluster += coded(0xa3, frame)
     body += coded(0x1f43b675, cluster)
 open(sys.argv[2], "wb").write(out + coded(0x18538067, body))

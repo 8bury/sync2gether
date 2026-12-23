@@ -245,7 +245,6 @@ priv struct Pair {
     readies: u64
     phases: Vec<desk.StreamPhase>
     last: desk.Telemetry
-    host_last: desk.Telemetry
     failure: str
     lost: bool
     host_over: bool
@@ -267,7 +266,6 @@ priv fn pair_up(name: str, bytes: Vec<u8>) -> Pair needs { std.sys.Fs, std.sys.C
         readies: 0,
         phases: [],
         last: desk.Telemetry {},
-        host_last: desk.Telemetry {},
         failure: "",
         lost: false,
         host_over: false,
@@ -323,7 +321,7 @@ priv fn Pair.turn(mut p: Pair, reuse: bool) needs { rtc.Native, std.sys.Fs, std.
                 p.guest.obey(.Connect { answer: answer.clone(), reuse }, EN, now)
             },
             .Ended { .. } => p.host_over = true,
-            .Telemetry { telemetry, .. } => p.host_last = telemetry.clone(),
+            .Telemetry { telemetry, .. } => assert telemetry.is_sender,
             .Failed { error, .. } => p.failure = "host: ${error}",
             _ => {},
         }
@@ -358,7 +356,6 @@ test "a film crosses, plays by range and outlives the host" {
         assert p.last.cached_bytes == film.len()
         assert p.last.cached_ranges.len() == 1
         assert p.last.direct.is_some()
-        assert p.host_last.is_sender
         p.host.obey(.Halt, EN, p.now())
         let whole = Browser.ask(p.url, "GET", "")
         while !whole.is_done() { p.turn(false) }

@@ -1,0 +1,36 @@
+namespace compare.film
+
+priv fn say(line: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.write_out("$line\n") catch { std.sys.IoError { .. } => {} }
+}
+
+priv fn keep(folder: Option<str>, name: str, made: Result<Vec<u8>, reel.Failure>) needs { std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
+    match made {
+        .Ok(bytes) => {
+            say("$name ${bytes.len()}")
+            if folder is .Some(folder) { std.sys.Fs.write("$folder/$name", bytes)? }
+        }
+        .Err(error) => say("$name failed: ${error.pt_br()}"),
+    }
+}
+
+pub fn dump(path: str, folder: Option<str>) needs { std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
+    provide { remux.file.OnDisk(path) } {
+        match reel.keyframes() {
+            .Some(keys) => say("keys ${std.json.encode(keys)}"),
+            .None => say("keys none"),
+        }
+        let film = reel.Reel.open() catch { error => return say("refused ${std.json.encode(error)}") }
+        let mse = film.mse()
+        say("mse ${std.json.encode(mse)}")
+        say("skipped ${std.json.encode(film.skipped_audio())}")
+        keep(folder, "index", .Ok(film.index()))?
+        let tracks: Vec<u8> = []
+        for i in 0..=mse.audio_tracks.len() { tracks.push(i.to_u8()) }
+        tracks.push(room.data.NO_AUDIO_TRACK)
+        for track in tracks {
+            keep(folder, "init-$track", try film.init(track))?
+            for segment in 0..=std.num.min(mse.segments, 20) { keep(folder, "segment-$track-$segment", try film.segment(track, segment))? }
+        }
+    }
+}

@@ -1,0 +1,92 @@
+namespace app
+
+pub struct Picture {
+    pub pixels: Vec<u8>
+    pub width: u64
+    pub height: u64
+}
+
+pub struct Ask {
+    pub line: u64
+    pub id: u64
+    pub host: str
+}
+
+pub struct Reply {
+    pub line: u64
+    pub id: u64
+    pub ips: Vec<str>
+}
+
+pub struct Wires {
+    pub commands: std.sync.Channel<desk.Command>
+    pub views: std.sync.Channel<desk.View>
+    pub orders: std.sync.Channel<desk.PlayerOrder>
+    pub played: std.sync.Channel<desk.PlayerNews>
+    pub films: std.sync.Channel<jobs.Work>
+    pub papers: std.sync.Channel<jobs.Work>
+    pub filed: std.sync.Channel<desk.FileNews>
+    pub asks: std.sync.Channel<Ask>
+    pub replies: std.sync.Channel<Reply>
+    pub pictures: std.sync.Channel<Picture>
+    pub spares: std.sync.Channel<Picture>
+    pub stop: std.sync.Atomic<bool>
+    pub drawing: std.sync.Atomic<bool>
+    pub mpv: std.sync.Atomic<u64>
+    pub size: std.sync.Atomic<u64>
+    pub dismissed: std.sync.Atomic<u64>
+}
+
+pub fn Wires.new() -> Wires {
+    Wires {
+        commands: std.sync.Channel.unbounded(),
+        views: std.sync.Channel.unbounded(),
+        orders: std.sync.Channel.unbounded(),
+        played: std.sync.Channel.unbounded(),
+        films: std.sync.Channel.unbounded(),
+        papers: std.sync.Channel.unbounded(),
+        filed: std.sync.Channel.unbounded(),
+        asks: std.sync.Channel.unbounded(),
+        replies: std.sync.Channel.unbounded(),
+        pictures: std.sync.Channel.unbounded(),
+        spares: std.sync.Channel.unbounded(),
+        stop: std.sync.Atomic.new(false),
+        drawing: std.sync.Atomic.new(false),
+        mpv: std.sync.Atomic.new(0u64),
+        size: std.sync.Atomic.new(0u64),
+        dismissed: std.sync.Atomic.new(0u64),
+    }
+}
+
+pub fn Wires.is_stopped(w: Wires) -> bool { w.stop.load(.Acquire) }
+
+pub fn Wires.finish(w: Wires) needs { dialog.Portal } {
+    w.stop.store(true, .Release)
+    jobs.dismiss(w.dismissed, ALL)
+    std.sync.Channel.close(w.orders)
+    std.sync.Channel.close(w.films)
+    std.sync.Channel.close(w.papers)
+    std.sync.Channel.close(w.asks)
+}
+
+priv const ALL: u64 = 18_446_744_073_709_551_615
+
+pub fn Wires.release(move w: Wires) {
+    let Wires { commands, views, orders, played, films, papers, filed, asks, replies, pictures, spares, stop, drawing, mpv, size, dismissed } = w
+    std.sync.Channel.release(move commands)
+    std.sync.Channel.release(move views)
+    std.sync.Channel.release(move orders)
+    std.sync.Channel.release(move played)
+    std.sync.Channel.release(move films)
+    std.sync.Channel.release(move papers)
+    std.sync.Channel.release(move filed)
+    std.sync.Channel.release(move asks)
+    std.sync.Channel.release(move replies)
+    std.sync.Channel.release(move pictures)
+    std.sync.Channel.release(move spares)
+    let _ = std.sync.Atomic.into_inner(move stop)
+    let _ = std.sync.Atomic.into_inner(move drawing)
+    let _ = std.sync.Atomic.into_inner(move mpv)
+    let _ = std.sync.Atomic.into_inner(move size)
+    let _ = std.sync.Atomic.into_inner(move dismissed)
+}

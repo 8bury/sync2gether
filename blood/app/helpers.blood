@@ -1,0 +1,16 @@
+namespace app
+
+pub fn file_work(w: Wires, work: std.sync.Channel<jobs.Work>, config: Option<str>) needs { dialog.Portal, std.sys.Fs, std.sys.Clock } {
+    while true {
+        let next = work.recv() catch { _ => return }
+        jobs.run(next, config, w.dismissed) { news => let _ = w.filed.try_send(news.clone()) }
+    }
+}
+
+pub fn lookups(w: Wires) needs { std.sys.Dns } {
+    while true {
+        let ask = w.asks.recv() catch { _ => return }
+        let ips = std.sys.Dns.resolve(ask.host) ?? []
+        let _ = w.replies.try_send(Reply { line: ask.line, id: ask.id, ips })
+    }
+}

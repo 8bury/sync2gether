@@ -1,0 +1,378 @@
+namespace screens
+
+priv struct Bench {
+    a: App
+    scene: ui.Scene<Msg>
+    shell: ui.FakeShell
+    wide: f32
+    high: f32
+    clock: u64
+}
+
+priv fn Bench.sized(language: words.Language, wide: f32, high: f32) -> Bench {
+    let scene = ui.Scene.open<Msg>(1024, wide, high)
+    scene.prefer(.Instant)
+    Bench { a: App.new(language), scene, shell: ui.FakeShell {}, wide, high, clock: 1_000_000_000 }
+}
+
+priv fn Bench.new() -> Bench { Bench.sized(.En, 960.0, 640.0) }
+
+priv fn Bench.paint(mut b: Bench) {
+    b.scene.invalidate()
+    let _ = b.scene.step(b.a, mut b.shell, ui.OutlineText {})
+}
+
+priv fn example(scenario: Scenario) -> desk.View {
+    let shown = App.new(.En)
+    shown.show(scenario)
+    shown.view.clone()
+}
+
+priv fn Bench.adopt(mut b: Bench, move view: desk.View) {
+    b.a.adopt(view)
+    b.a.position = b.a.view.player.status.position
+    b.paint()
+}
+
+priv fn Bench.see(mut b: Bench, scenario: Scenario) { b.adopt(example(scenario)) }
+
+priv fn Bench.named(b: Bench, name: str) -> Option<ui.Rect> {
+    let d = b.scene.slab.v.decl
+    let wanted = std.bytes.of_str(name)
+    for i in 0..d.marks.len() {
+        let mark = d.marks[i]
+        let from = mark.value_at.to_u64()
+        if mark.decorative || (mark.flags & ui.DISABLED) != 0 { continue }
+        if d.bytes[from..from + mark.value_len.to_u64()] == wanted[..] {
+            let .Some(at) = b.scene.slab.shown.find(d.id[mark.node.to_u64()]) else { continue }
+            return .Some(b.scene.slab.shown.presented[at])
+        }
+    }
+    .None
+}
+
+priv fn Bench.has(b: Bench, name: str) -> bool { b.named(name).is_some() }
+
+priv fn Bench.mouse(mut b: Bench, x: f32, y: f32) { b.scene.input(mut b.a, .Move { x, y }) }
+
+priv fn Bench.click_at(mut b: Bench, x: f32, y: f32) {
+    b.mouse(x, y)
+    b.scene.input(mut b.a, .Down { x, y })
+    b.scene.input(mut b.a, .Up { x, y })
+    b.paint()
+}
+
+priv fn Bench.click(mut b: Bench, name: str) -> bool {
+    let .Some(at) = b.named(name) else { return false }
+    b.click_at(at.x + 4.0, at.y + at.h * 0.5)
+    true
+}
+
+priv fn Bench.press(mut b: Bench, key: ui.KeyIn) {
+    b.scene.input(mut b.a, .Key { key })
+    b.paint()
+}
+
+priv fn Bench.write(mut b: Bench, text: str) {
+    b.scene.input(mut b.a, .Commit { text: text.clone() })
+    b.paint()
+}
+
+priv fn Bench.wait(mut b: Bench, ms: u64) {
+    b.scene.input(mut b.a, .Tick { now_ns: b.clock })
+    b.clock += ms * 1_000_000
+    b.scene.input(mut b.a, .Tick { now_ns: b.clock })
+    b.paint()
+}
+
+priv fn Bench.asked(mut b: Bench) -> str {
+    let out: Vec<str> = []
+    for order in std.mem.take(mut b.a.orders) { out.push(order_name(order)) }
+    std.text.join(out, ", ")
+}
+
+priv fn order_name(order: desk.Command) -> str {
+    match order {
+        .Control(.Play) => "play",
+        .Control(.Pause) => "pause",
+        .Control(.Seek(at)) => "seek ${at.round().to_i64()}",
+        .Open => "open",
+        .CancelOpen => "cancel open",
+        .HostInternet(relay) => "internet ${relay}",
+        .JoinCode { code, .. } => "join ${code}",
+        .HostAuto(port) => "host ${port}",
+        .Discover => "discover",
+        .CancelDiscovery => "stop search",
+        .RequestJoin(address) => "ask ${address}",
+        .Approve { id, accept } => "approve ${id} ${accept}",
+        .Leave => "leave",
+        .StartStream => "stream",
+        .StopStream => "stop stream",
+        .Volume(level) => "volume ${level.round().to_i64()}",
+        .AudioTrack(id) => "audio ${id}",
+        .SubtitleTrack(id) => "subtitle ${id ?? 0}",
+        .ShareSubtitle => "share",
+        .SetLanguage(language) => "language ${language.tag()}",
+        _ => "other",
+    }
+}
+
+priv fn playing() -> desk.View {
+    desk.View {
+        watching: true,
+        file: .Some("Filme.mkv"),
+        player: desk.Playing { status: room.PlayerStatus { loaded: true, paused: false, position: 20.0, duration: 120.0 } },
+    }
+}
+
+test "the start button works from edge to edge after having been disabled" {
+    let b = Bench.new()
+    b.see(.Choosing)
+    b.see(.Stabilizing)
+    b.see(.Ready)
+    assert b.click("Start watching")
+    assert b.asked() == "play"
+}
+
+test "every home action asks for the right thing" {
+    let b = Bench.new()
+    b.paint()
+    assert b.click("Create room")
+    assert b.asked() == "internet ${net.DEFAULT_RELAY}"
+    assert b.click("Watch a movie alone")
+    assert b.asked() == "open"
+    assert b.click("Join with code")
+    assert b.a.place == Place.Join
+}
+
+test "the code is typed, checked, sent with enter and kept after a refusal" {
+    let b = Bench.new()
+    b.paint()
+    assert b.click("Join with code")
+    b.write("4821")
+    b.press(.Enter)
+    assert b.asked() == ""
+    b.write("-gato-lua")
+    b.press(.Enter)
+    assert b.asked() == "join 4821-gato-lua"
+    b.adopt(desk.View { role: .Guest, internet: true })
+    assert b.a.body() == Body.Join
+    b.adopt(desk.View { error: .Some("Esse código não existe.") })
+    assert b.a.place == Place.Join && b.a.code.value == "4821-gato-lua"
+    b.press(.Escape)
+    assert b.a.place == Place.Home
+}
+
+test "a pasted room link becomes the code" {
+    let b = Bench.new()
+    b.paint()
+    assert b.click("Join with code")
+    b.write("https://sync2gether.example/#4821-gato-lua")
+    assert b.a.code.value == "4821-gato-lua"
+}
+
+test "the invite is copied and never shows the local address" {
+    let b = Bench.new()
+    let view = example(.Waiting)
+    view.room_code = .Some("4821-gato-lua")
+    view.internet = true
+    b.adopt(view)
+    assert b.click("Copy code")
+    assert b.a.clipboard == .Some("4821-gato-lua")
+    assert b.has("Copied")
+    b.wait(2100)
+    assert b.has("Copy code")
+}
+
+test "leaving asks first only when someone is there" {
+    let b = Bench.new()
+    b.see(.Ready)
+    b.press(.Escape)
+    assert b.asked() == ""
+    assert b.a.confirm
+    b.press(.Escape)
+    assert !b.a.confirm
+    b.adopt(desk.View { role: .Host, internet: true, room_code: .Some("4821-gato-lua") })
+    assert b.click("End room")
+    assert b.asked() == "leave"
+}
+
+test "a visitor is let in or refused by the host" {
+    let b = Bench.new()
+    b.see(.Approval)
+    let id = if b.a.view.join_request is .Some(request) { request.id } else { 0 }
+    assert b.click("Accept")
+    assert b.asked() == "approve ${id} true"
+}
+
+test "each file name is copied by a click" {
+    let b = Bench.new()
+    b.see(.Ready)
+    assert b.click("Copy your file name")
+    assert b.a.clipboard == b.a.view.file
+    assert b.asked() == ""
+}
+
+test "controls hide after three quiet seconds and any movement brings them back" {
+    let b = Bench.new()
+    b.adopt(playing())
+    b.mouse(320.0, 130.0)
+    assert b.a.controls
+    b.wait(3100)
+    assert !b.a.controls
+    b.mouse(330.0, 130.0)
+    assert b.a.controls
+    let paused = playing()
+    paused.player.status.paused = true
+    b.adopt(paused)
+    b.wait(3100)
+    assert b.a.controls
+}
+
+test "player keys act on playback only when the room allows it" {
+    let b = Bench.new()
+    b.adopt(playing())
+    b.press(.Space)
+    assert b.asked() == "pause"
+    b.press(.Right)
+    assert b.asked() == "seek 30"
+    b.press(.Left)
+    assert b.asked() == "seek 10"
+    b.press(.Char { ch: 102 })
+    assert b.a.fullscreen
+    b.press(.Escape)
+    assert !b.a.fullscreen
+    b.press(.Char { ch: 109 })
+    assert b.asked() == "volume 0"
+    b.press(.Char { ch: 109 })
+    assert b.asked() == "volume 100"
+    let waiting = playing()
+    waiting.role = .Guest
+    waiting.connected = true
+    waiting.player.status.paused = true
+    b.adopt(waiting)
+    b.press(.Space)
+    b.press(.Right)
+    assert b.asked() == ""
+}
+
+test "dragging the bar seeks once, on release" {
+    let b = Bench.new()
+    b.adopt(playing())
+    let .Some(bar) = b.named(timestamp(20.0)) else { fail Missing {} }
+    let y = bar.y + bar.h * 0.5
+    b.mouse(bar.x + 100.0, y)
+    b.scene.input(mut b.a, .Down { x: bar.x + 100.0, y })
+    b.mouse(bar.x + bar.w * 0.5, y)
+    assert b.a.seek.is_some()
+    assert b.asked() == ""
+    b.scene.input(mut b.a, .Up { x: bar.x + bar.w * 0.5, y })
+    assert b.asked() == "seek 60"
+    assert b.a.seek.is_none()
+}
+
+test "a pending drag is dropped once seeking is refused" {
+    let b = Bench.new()
+    b.adopt(playing())
+    b.a.seek = .Some(42.0)
+    let refused = playing()
+    refused.role = .Guest
+    b.adopt(refused)
+    assert b.a.seek.is_none()
+}
+
+test "the volume bar takes the arrows when focused" {
+    let b = Bench.new()
+    b.adopt(playing())
+    let .Some(bar) = b.named(b.a.text().common.volume_here) else { fail Missing {} }
+    b.click_at(bar.x + bar.w * 0.5, bar.y + bar.h * 0.5)
+    assert b.asked() == "volume 50"
+    b.press(.Right)
+    assert b.asked() == "volume 55"
+}
+
+test "a click on the picture pauses, and one on the controls does not" {
+    let b = Bench.new()
+    b.adopt(playing())
+    b.click_at(480.0, 300.0)
+    assert b.asked() == "pause"
+    let name = b.a.text().player.fullscreen.clone()
+    assert b.click(name)
+    assert "${b.a.fullscreen} ${b.asked()}" == "true "
+}
+
+test "settings change the theme and the language at once" {
+    let b = Bench.new()
+    b.paint()
+    assert b.click("Settings")
+    assert b.click("Light")
+    assert b.a.light
+    assert b.click("Português")
+    assert b.asked() == "language pt-BR"
+    assert b.a.view.language == words.Language.PtBr
+    b.press(.Escape)
+    assert b.a.menu == Menu.Nothing
+}
+
+test "tracks are chosen by name" {
+    let b = Bench.new()
+    let view = playing()
+    view.player.tracks = [desk.Track { id: 1, kind: .Audio, language: .Some("eng"), selected: true }, desk.Track { id: 3, kind: .Subtitle, title: .Some("Portuguese") }]
+    b.adopt(view)
+    b.a.reveal("tracks")
+    b.paint()
+    assert b.click("Portuguese")
+    assert b.asked() == "subtitle 3"
+}
+
+test "streaming is an invite from the host and a request from the guest" {
+    let b = Bench.new()
+    for role in [desk.Role.Host, desk.Role.Guest] {
+        let hosting = role == desk.Role.Host
+        let view = desk.View { role, connected: true, internet: true, can_stream: true, verified: hosting, peer_verified: !hosting, peer_name: .Some("ana") }
+        if hosting { view.file = .Some("a.mkv") } else { view.peer_file = .Some("a.mkv") }
+        b.adopt(view)
+        let label = offer(b.a.text(), b.a.view).label
+        assert b.click(label)
+        assert b.asked() == "stream"
+    }
+}
+
+test "browser links need a safe base and an internet room hosted here" {
+    let view = desk.View { role: .Host, internet: true, room_code: .Some("4821-gato-lua") }
+    assert web_link(.Some("https://a.example/"), view) == .Some("https://a.example/#4821-gato-lua")
+    assert web_link(.Some("http://localhost:8080"), view) == .Some("http://localhost:8080/#4821-gato-lua")
+    for bad in ["http://a.example", "https://a.example/#x", ""] { assert web_link(.Some(bad.clone()), view).is_none() }
+    view.role = .Guest
+    assert web_link(.Some("https://a.example/"), view).is_none()
+}
+
+test "the published page is the default only for the default relay" {
+    assert web_base(.None, net.DEFAULT_RELAY) == .Some(net.DEFAULT_WEB_URL)
+    assert web_base(.None, "relay.example.com").is_none()
+    assert web_base(.Some(" https://b.example "), "relay.example.com") == .Some("https://b.example")
+    assert web_base(.Some(""), net.DEFAULT_RELAY).is_none()
+}
+
+test "a finished film is not a blocked player" {
+    let view = playing()
+    view.player.status.blocked = true
+    view.player.status.ended = true
+    assert !hard_blocked(view)
+    view.player.status.ended = false
+    assert hard_blocked(view)
+}
+
+test "no example leaks the room key and english has no portuguese left" {
+    let b = Bench.new()
+    for (_, scenario) in SCENARIOS {
+        let view = example(scenario)
+        view.room_key = "private-token-never-visible"
+        b.adopt(view)
+        let shown = std.text.from_utf8_lossy(b.scene.slab.v.decl.bytes[..])
+        assert !shown.contains("private-token")
+        for word in ["Sala", "sala", "Filme", "Aguardando", "Abrir"] { assert !shown.contains(word) }
+    }
+}
+
+priv struct Missing {}

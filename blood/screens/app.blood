@@ -405,7 +405,7 @@ priv fn App.handle_home(mut a: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         },
         .OpenJoin => {
             a.place = .Join
-            cmds.focus(ui.key("shell").child("page").child("code"))
+            cmds.focus(ui.Id.root().child("root").child("frame").child("page").child("body").child("field").child("code"))
         },
         .WatchAlone => a.do(.Open),
         .HostLan => if a.lan_port() is .Some(port) { a.do(.HostAuto(port)) },

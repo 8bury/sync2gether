@@ -89,13 +89,13 @@ priv fn network_settings(a: App, mut v: ui.View<Msg>, c: Palette) {
     let mark = v.style(ui.Style { border_w: 1.0, border: .Some(c.border_strong), radius: 4.0, bg: .Some(c.inset) })
     let row = v.style(ui.Style { bg: .Some(ui.Color.clear()), pad: ui.Insets.zero() })
     v.row("advanced", ui.Box { style: row, w: .Fill, h: .Hug, min_h: 24.0, gap: 8.0, align: .Center }) { mut v =>
+        if live { v.on_click(.Lan(!a.lan)) }
+        v.describe(if live { if a.lan { ui.CHECKED } else { 0 } } else { ui.DISABLED }, t.advanced_network)
         v.row("box", ui.Box { style: mark, w: pt(18.0), h: pt(18.0), align: .Center, justify: .Center }) { mut v =>
             if a.lan { glyph(mut v, "check", .Check, 14.0, 11.0, ink) }
         }
         wrapped(mut v, "words", t.advanced_network, sans(15.0), ink)
     }
-    if live { v.on_click(.Lan(!a.lan)) }
-    v.describe(if live { if a.lan { ui.CHECKED } else { 0 } } else { ui.DISABLED }, t.advanced_network)
     if a.lan {
         text(mut v, "port-label", t.lan_port, sans(13.0), c.muted)
         setting(mut v, "port", t.lan_port, a.port, live, c) { move change => .Port(change) }
@@ -127,12 +127,12 @@ priv fn shortcuts(a: App, mut v: ui.View<Msg>, c: Palette) {
 priv fn choice(mut v: ui.View<Msg>, key: str, label: str, chosen: bool, live: bool, width: f32, c: Palette, msg: Msg) {
     let look = v.style(ui.Style { bg: .Some(if chosen { c.raised } else { ui.Color.clear() }), hover_bg: .Some(if live { c.hover } else { ui.Color.clear() }), radius: 6.0, pad: ui.Insets.xy(8.0, 0.0) })
     v.row(key, ui.Box { style: look, w: .Fill, h: pt(30.0), gap: 8.0, align: .Center }) { mut v =>
+        if live { v.on_click(msg.clone()) }
+        v.describe(if !live { ui.DISABLED } else if chosen { ui.SELECTED } else { 0 }, label)
         single(mut v, "label", label, sans(14.0), if live { c.text } else { c.faint }, width - 40.0)
         v.spacer("gap", .Fill, pt(1.0))
         if chosen { glyph(mut v, "chosen", .Check, 14.0, 12.0, c.text) }
     }
-    if live { v.on_click(msg.clone()) }
-    v.describe(if !live { ui.DISABLED } else if chosen { ui.SELECTED } else { 0 }, label)
 }
 
 priv fn scenario_menu(a: App, mut v: ui.View<Msg>, c: Palette) {

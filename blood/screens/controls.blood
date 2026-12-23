@@ -5,10 +5,10 @@ priv fn control(mut v: ui.View<Msg>, key: str, which: Glyph, live: bool, active:
     let ink = color(room.theme.PLAYER_INK).scale_alpha(if live { 1.0 } else { 0.16 })
     let look = v.style(ui.Style { bg: .Some(if active { white(0.1) } else { ui.Color.clear() }), hover_bg: .Some(if live || active { white(0.1) } else { ui.Color.clear() }), radius: 8.0, pad: ui.Insets.zero() })
     v.row(key, ui.Box { style: look, w: pt(box), h: pt(box), align: .Center, justify: .Center }) { mut v =>
+        if live { v.on_click(msg.clone()) }
+        v.describe(if live { 0 } else { ui.DISABLED }, label)
         glyph(mut v, "glyph", which, 26.0, 16.0, ink)
     }
-    if live { v.on_click(msg.clone()) }
-    v.describe(if live { 0 } else { ui.DISABLED }, label)
 }
 
 pub fn peer_position(v: desk.View, position: f64) -> Option<f64> {
@@ -33,7 +33,9 @@ priv fn seek_bar(a: App, mut v: ui.View<Msg>, width: f32) {
     let active = live && (a.hover.is_some() || a.seek.is_some())
     let thick: f32 = if active { 4.0 } else { 2.0 }
     let accent = Palette.player().accent
+    let dragging = a.seek.is_some()
     v.stack("seek", ui.Box { w: pt(width), h: pt(18.0) }) { mut v =>
+        v.describe(if live { 0 } else { ui.DISABLED }, timestamp(a.seek ?? a.position))
         v.canvas_static("line", ui.Size { w: width, h: 18.0 }) { mut c =>
             bar(mut c, 0.0, width, thick, white(0.22))
             for (from, to) in spans { bar(mut c, width * from.to_f32(), width * to.to_f32(), thick, white(0.5)) }
@@ -42,7 +44,6 @@ priv fn seek_bar(a: App, mut v: ui.View<Msg>, width: f32) {
             disc(mut c, here, 9.0, if active { 7.0 } else { 6.0 }, white(if live { 0.86 } else { 0.5 }))
         }
     }
-    let dragging = a.seek.is_some()
     v.on_input { move e =>
         let at = duration * ((e.x - 7.0) / std.num.max<f32>(width - 14.0, 1.0)).clamp(0.0, 1.0).to_f64()
         if !live { return .Pass }
@@ -55,7 +56,6 @@ priv fn seek_bar(a: App, mut v: ui.View<Msg>, width: f32) {
             _ => .Pass,
         }
     }
-    v.describe(if live { 0 } else { ui.DISABLED }, timestamp(a.seek ?? a.position))
 }
 
 priv fn seek_bubble(a: App, mut v: ui.View<Msg>, width: f32) {
@@ -130,6 +130,7 @@ priv fn volume_bar(a: App, mut v: ui.View<Msg>, width: f32) {
     let x: f32 = 5.0 + (width - 10.0) * (a.volume / 100.0).clamp(0.0, 1.0).to_f32()
     let held = a.held_volume
     v.row("volume-bar", ui.Box { w: pt(width), h: pt(20.0) }) { mut v =>
+        v.describe(if live { 0 } else { ui.DISABLED }, a.text().common.volume_here)
         v.canvas_static("line", ui.Size { w: width, h: 20.0 }) { mut c =>
             c.line(ui.canvas.Pt.new(0.0, 10.0), ui.canvas.Pt.new(width, 10.0), ui.canvas.StrokeStyle { width: 2.0, ink: white(0.24) })
             c.line(ui.canvas.Pt.new(0.0, 10.0), ui.canvas.Pt.new(x, 10.0), ui.canvas.StrokeStyle { width: 2.0, ink: white(0.93) })
@@ -150,5 +151,4 @@ priv fn volume_bar(a: App, mut v: ui.View<Msg>, width: f32) {
             _ => .Pass,
         }
     }
-    v.describe(if live { 0 } else { ui.DISABLED }, a.text().common.volume_here)
 }

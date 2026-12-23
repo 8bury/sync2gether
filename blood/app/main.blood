@@ -18,9 +18,17 @@ priv fn explain(asked: Asked) -> u8 needs { std.sys.Stdio } {
     0
 }
 
+priv fn saved_language() -> Option<words.Language> needs { std.sys.Env, std.sys.Fs } {
+    let .Some(dir) = jobs.config_dir() else { return .None }
+    jobs.load_language(dir)
+}
+
 pub fn main() -> u8 {
-    provide { std.sys.Host, ui.WindowHost, Assets } {
+    provide { std.sys.Host, ui.WindowHost, Assets, player.Mpv, net.LanSys, secure.Sodium, peer.PeerName, dialog.Portal } {
         let o = options() catch { stopped => return explain(stopped.asked) }
-        demo(o, o.language ?? words.Language.from_system())
+        if o.demo { return demo(o, o.language ?? words.Language.from_system()) }
+        let language = o.language ?? saved_language() ?? words.Language.from_system()
+        let commands = o.commands()
+        provide { std.tasks.PoolTasks } { live(o, language, move commands) }
     }
 }

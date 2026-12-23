@@ -1,0 +1,33 @@
+namespace app
+
+priv fn parsed(words: Vec<str>) -> Options fails { Stopped } { Options.parse(words, .None, .None, .None)? }
+
+priv fn refused(words: Vec<str>) -> bool { (try parsed(words)) is .Err(_) }
+
+test "options accept both ways of writing a value" {
+    let o = parsed(["--file", "a b.mkv", "--code=4821-gato-lua", "--relay=r.example:9"])?
+    assert o.file == .Some("a b.mkv") && o.code == .Some("4821-gato-lua") && o.relay == "r.example:9"
+    let local = parsed(["--host", "--port", "9000"])?
+    assert local.host == .Some("auto") && local.port == 9000
+    assert parsed(["--host", "10.0.0.2"])?.host == .Some("10.0.0.2")
+    assert parsed(["--lang", "pt-BR"])?.language == .Some(words.Language.PtBr)
+}
+
+test "options that make no sense together are refused" {
+    for bad in ["--nope", "--file", "--port 9000", "--internet --code x", "--host --join 10.0.0.2", "--demo --file a.mkv", "--demo-light", "--port 0 --host", "--internet=1", "--lang xx", "--demo --demo-size 0x3"] {
+        assert refused(std.text.split(bad, " ").map { w => w.clone() })
+    }
+}
+
+test "the film opens after the room, which would drop it" {
+    let commands = parsed(["--file", "a.mkv", "--internet"])?.commands()
+    assert commands.len() == 2 && commands[0] is .HostInternet(_) && commands[1] is .OpenPath(_)
+}
+
+test "the picture follows the window up to what the processor can draw" {
+    assert fit_pixels(960, 640) == (960, 640)
+    let (wide, high) = fit_pixels(3840, 2160)
+    assert wide * high <= 2560 * 1440 && wide > 2500 && high > 1400
+    assert fit_pixels(0, 0) == (16, 16)
+    assert pack_size(3, 4) >> 32 == 3
+}

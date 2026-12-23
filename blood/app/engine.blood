@@ -1,0 +1,269 @@
+namespace app
+
+priv const STEP_MS: f64 = 20.0
+priv const BEAT_MS: f64 = 200.0
+priv const LISTEN_MS: f64 = 2000.0
+priv const WAIT_MS: u64 = 4
+
+priv enum Line { Off, On { id: u64, talk: net.Room } }
+
+priv enum Search { Off, Hearing { scout: net.Scout, until: f64 }, Asking { scout: net.Scout } }
+
+priv struct Engine {
+    d: desk.Desk
+    line: Line
+    next_line: u64
+    leaving: Vec<net.Room>
+    search: Search
+    origin: u64
+    name: str
+    film: u64
+    show: bool
+}
+
+priv fn host_name() -> str needs { std.sys.Fs } {
+    let read = std.sys.Fs.read_text("/proc/sys/kernel/hostname") ?? ""
+    let name = read.trim()
+    if name.is_empty() { "sync2gether" } else { name }
+}
+
+priv fn named(start: net.Start, name: str) -> net.Start {
+    match start {
+        .Internet { relay, .. } => .Internet { relay: relay.clone(), name: name.clone() },
+        .Code { relay, code, .. } => .Code { relay: relay.clone(), code: code.clone(), name: name.clone() },
+        .Approval { address, .. } => .Approval { address, name: name.clone() },
+        .Direct { address, key } => .Direct { address, key: key.clone() },
+        .Request { address } => .Request { address },
+        .Join { address, key } => .Join { address, key: key.clone() },
+    }
+}
+
+priv fn drop_line(move line: Line) needs { std.sys.Net, std.sys.Poll } { if move line is .On { talk, .. } { talk.close() } }
+
+priv fn drop_search(move search: Search) needs { std.sys.Net, std.sys.Poll } {
+    match move search {
+        .Off => {},
+        .Hearing { scout, .. } => scout.close(),
+        .Asking { scout } => scout.close(),
+    }
+}
+
+priv fn hold(mut e: Engine, move line: Line) needs { std.sys.Net, std.sys.Poll } { drop_line(std.mem.replace(mut e.line, move line)) }
+
+priv fn seek(mut e: Engine, move search: Search) needs { std.sys.Net, std.sys.Poll } { drop_search(std.mem.replace(mut e.search, move search)) }
+
+priv fn hang_up(mut e: Engine) needs { secure.Sodium, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    match std.mem.replace(mut e.line, Line.Off) {
+        .Off => {},
+        .On { talk, .. } => {
+            talk.leave()
+            e.leaving.push(move talk)
+        },
+    }
+}
+
+priv fn dial(mut e: Engine, start: net.Start) needs { net.LanSys, secure.Sodium, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    hang_up(mut e)
+    match (try net.Room.start(named(start, e.name), e.origin)) {
+        .Ok(talk) => {
+            let port = talk.port() ?? 0
+            e.next_line += 1
+            hold(mut e, Line.On { id: e.next_line, talk })
+            e.d.opened(port, if port == 0 { [] } else { net.local_addresses(port) })
+        },
+        .Err(_) => e.d.not_opened(),
+    }
+}
+
+priv fn stop_search(mut e: Engine) needs { std.sys.Net, std.sys.Poll } { seek(mut e, Search.Off) }
+
+priv fn start_search(mut e: Engine) needs { net.LanSys, secure.Sodium, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    stop_search(mut e)
+    match (try net.Scout.start(e.origin)) {
+        .Ok(scout) => seek(mut e, Search.Hearing { scout, until: net.clock_ms(e.origin) + LISTEN_MS }),
+        .Err(_) => e.d.found(.None),
+    }
+}
+
+priv fn hear(move scout: net.Scout, until: f64, now: f64) -> Search needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    scout.hear()
+    if now < until { return Search.Hearing { scout, until } }
+    scout.sweep()
+    Search.Asking { scout }
+}
+
+priv fn ask(move scout: net.Scout, mut d: desk.Desk) -> Search needs { net.LanSys, secure.Sodium, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, peer.PeerName } {
+    scout.pump()
+    if !scout.is_done() { return Search.Asking { scout } }
+    d.found(.Some(scout.found()))
+    scout.close()
+    Search.Off
+}
+
+priv fn step_search(mut e: Engine) needs { net.LanSys, secure.Sodium, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, peer.PeerName } {
+    let next = match std.mem.replace(mut e.search, Search.Off) {
+        .Off => Search.Off,
+        .Hearing { scout, until } => hear(move scout, until, net.clock_ms(e.origin)),
+        .Asking { scout } => ask(move scout, mut e.d),
+    }
+    seek(mut e, move next)
+}
+
+priv fn talk_line(mut e: Engine, order: desk.RoomOrder) needs { secure.Sodium, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    match std.mem.replace(mut e.line, Line.Off) {
+        .Off => {},
+        .On { id, talk } => {
+            match order {
+                .Send(message) => talk.send(message),
+                .Approve { id: visitor, accept } => talk.approve(visitor, accept),
+                _ => {},
+            }
+            hold(mut e, Line.On { id, talk })
+        },
+    }
+}
+
+priv fn obey_line(mut e: Engine, order: desk.RoomOrder) needs { net.LanSys, secure.Sodium, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    match order {
+        .Start(start) => dial(mut e, start),
+        .Leave => hang_up(mut e),
+        .Search => start_search(mut e),
+        .StopSearch => stop_search(mut e),
+        .Send(_) | .Approve { .. } => talk_line(mut e, order),
+    }
+}
+
+priv fn hand_out(w: Wires, mut e: Engine) needs { net.LanSys, secure.Sodium, dialog.Portal, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    while !(e.d.lines.is_empty() && e.d.player.is_empty() && e.d.files.is_empty() && e.d.streams.is_empty()) {
+        for order in move std.mem.take(mut e.d.player) { let _ = w.orders.try_send(order) }
+        for order in std.mem.take(mut e.d.lines) { obey_line(mut e, order) }
+        for job in move std.mem.take(mut e.d.files) {
+            let work = jobs.Work { job, language: e.d.view.language }
+            match work.job {
+                .CancelIdentify => jobs.dismiss(w.dismissed, e.film),
+                .Identify { generation, .. } => {
+                    e.film = generation
+                    let _ = w.films.try_send(work)
+                },
+                _ => { let _ = w.papers.try_send(work) },
+            }
+        }
+        for order in std.mem.take(mut e.d.streams) { refuse_stream(mut e, order) }
+    }
+}
+
+priv fn refuse_stream(mut e: Engine, order: desk.StreamOrder) {
+    let error = e.d.text().stream_errors.negotiation_timeout
+    match order {
+        .Offer { id, .. } => e.d.streamed(.Failed { id, error }),
+        .Answer { offer, .. } => e.d.streamed(.Failed { id: offer.id, error }),
+        _ => {},
+    }
+}
+
+priv fn listen(w: Wires, mut e: Engine) needs { secure.Sodium, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, peer.PeerName } {
+    match std.mem.replace(mut e.line, Line.Off) {
+        .Off => std.sys.Clock.sleep(std.time.millis(WAIT_MS.to_i64())),
+        .On { id, talk } => {
+            for each in move talk.take_lookups() { let _ = w.asks.try_send(Ask { line: id, id: each.id, host: each.host }) }
+            let news = talk.pump(WAIT_MS)
+            let over = talk.is_over()
+            if over { e.leaving.push(move talk) } else { hold(mut e, Line.On { id, talk }) }
+            e.d.now = net.clock_ms(e.origin)
+            for each in move news {
+                e.d.heard(move each)
+                e.show = true
+            }
+        },
+    }
+    while true {
+        let reply = w.replies.try_recv() catch { _ => break }
+        match std.mem.replace(mut e.line, Line.Off) {
+            .Off => {},
+            .On { id, talk } => {
+                if id == reply.line { talk.resolved(reply.id, reply.ips) }
+                hold(mut e, Line.On { id, talk })
+            },
+        }
+    }
+}
+
+priv fn say_goodbyes(mut e: Engine) needs { secure.Sodium, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, peer.PeerName } {
+    if e.leaving.is_empty() { return }
+    for talk in move std.mem.take(mut e.leaving) {
+        let _ = talk.pump(0)
+        if talk.is_over() { talk.close() } else { e.leaving.push(move talk) }
+    }
+}
+
+priv fn close_engine(move e: Engine) needs { std.sys.Net, std.sys.Poll } {
+    let Engine { line, leaving, search, .. } = e
+    drop_line(move line)
+    drop_search(move search)
+    for talk in move leaving { talk.close() }
+}
+
+priv fn take_news(w: Wires, mut e: Engine) needs { std.sys.Clock } {
+    e.d.now = net.clock_ms(e.origin)
+    while true {
+        let command = w.commands.try_recv() catch { _ => break }
+        e.d.command(command)
+        e.show = true
+    }
+    while true {
+        let news = w.played.try_recv() catch { _ => break }
+        e.show = e.show || !(news is .Status { .. })
+        e.d.played(news)
+    }
+    while true {
+        let news = w.filed.try_recv() catch { _ => break }
+        e.d.filed(news)
+        e.show = true
+    }
+}
+
+pub fn engine(w: Wires, language: words.Language, origin: u64) needs { net.LanSys, secure.Sodium, peer.PeerName, dialog.Portal, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Clock, std.sys.TlsRoots } {
+    let e = Engine {
+        d: desk.Desk.new(language, std.sys.Clock.now()),
+        line: Line.Off,
+        next_line: 0,
+        leaving: [],
+        search: Search.Off,
+        origin,
+        name: host_name(),
+        film: 0,
+        show: true,
+    }
+    let (step_at, beat_at): (f64, f64) = (0.0, 0.0)
+    while !w.is_stopped() {
+        listen(w, mut e)
+        take_news(w, mut e)
+        step_search(mut e)
+        say_goodbyes(mut e)
+        let now = net.clock_ms(origin)
+        e.d.now = now
+        if now >= step_at {
+            step_at = now + STEP_MS
+            let roomy = if e.line is .On { talk, .. } { talk.is_roomy() } else { false }
+            e.d.tick(roomy)
+        }
+        if now >= beat_at {
+            beat_at = now + BEAT_MS
+            e.d.heartbeat()
+            e.show = true
+        }
+        hand_out(w, mut e)
+        if e.show {
+            e.show = false
+            e.d.refresh()
+            let _ = w.views.try_send(e.d.view.clone())
+        }
+    }
+    hang_up(mut e)
+    let until = net.clock_ms(origin) + 400.0
+    while !e.leaving.is_empty() && net.clock_ms(origin) < until {
+        say_goodbyes(mut e)
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+    close_engine(move e)
+}

@@ -157,10 +157,10 @@ pub fn Options.parse(args: Vec<str>, relay: Option<str>, web_url: Option<str>, l
 
 pub fn Options.commands(o: Options) -> Vec<desk.Command> {
     let out: Vec<desk.Command> = []
-    if o.file is .Some(path) { out.push(.OpenPath(path.clone())) }
     if o.host is .Some(address) { out.push(if address == "auto" { .HostAuto(o.port) } else { .HostRoom(address.clone()) }) }
     if o.join is .Some(address) { out.push(.RequestJoin(address.clone())) }
     if o.internet { out.push(.HostInternet(o.relay.clone())) }
     if o.code is .Some(code) { out.push(.JoinCode { relay: o.relay.clone(), code: code.clone() }) }
+    if o.file is .Some(path) { out.push(.OpenPath(path.clone())) }
     out
 }

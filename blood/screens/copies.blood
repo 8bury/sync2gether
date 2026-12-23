@@ -129,8 +129,8 @@ priv fn copy_file(a: App, mut v: ui.View<Msg>, local: bool, state: CopyState, wi
         glyph(mut v, "film", .Film, 18.0, 20.0, if state.tone == Tone.Warning { c.warning } else { c.faint })
         let space: f32 = std.num.max<f32>(room - 34.0 - (if bar > 0.0 { bar + 8.0 } else { 0.0 }), 20.0)
         let label = if a.was_copied(name) { t.common.copied } else { shorten(mut v, name, mono(12.5), space) }
-        quiet_text(mut v, "name", label, mono(12.5), 0.0, c, .Copy(name.clone()))
-        v.describe(0, if local { t.copies.copy_your_file_name } else { t.copies.copy_peer_file_name })
+        let name_words = if local { t.copies.copy_your_file_name } else { t.copies.copy_peer_file_name }
+        quiet_text(mut v, "name", label, name_words, mono(12.5), 0.0, c, .Copy(name.clone()))
     } else {
         single(mut v, "none", if state.streamed && !local { t.copies.receiving_movie } else { t.copies.no_file_yet }, mono(12.5), c.faint, room)
     }

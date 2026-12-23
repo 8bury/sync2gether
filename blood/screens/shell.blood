@@ -100,8 +100,7 @@ priv fn header(a: App, mut v: ui.View<Msg>, body: Body, r: Room, c: Palette) {
 priv fn room_chip(a: App, mut v: ui.View<Msg>, code: str, c: Palette) {
     let t = a.text()
     let shown = if a.was_copied(code) { t.common.copied } else { code }
-    quiet_text(mut v, "chip", shown, mono(13.0), 10.0, c, .Copy(code.clone()))
-    v.describe(0, words.fill(t.settings.copy_room_code, code))
+    quiet_text(mut v, "chip", shown, words.fill(t.settings.copy_room_code, code), mono(13.0), 10.0, c, .Copy(code.clone()))
 }
 
 priv fn copy_button(a: App, mut v: ui.View<Msg>, key: str, label: str, value: str, scale: Scale, c: Palette) {

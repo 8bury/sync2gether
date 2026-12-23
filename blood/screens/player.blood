@@ -116,7 +116,9 @@ priv fn chrome(a: App, mut v: ui.View<Msg>, wide: f32, high: f32) {
             v.row("notice-row", ui.Box { style: pad, w: .Fill, h: .Hug }) { mut v => player_notice(a, mut v, wide - side * 2.0) }
         }
         v.spacer("middle", pt(1.0), .Fill)
-        v.col("controls", ui.Box { style: pad, w: .Fill, h: pt(CONTROLS + 18.0) }) { mut v => controls(a, mut v, wide - side * 2.0, wide >= WIDE) }
+        v.col("controls", ui.Box { style: pad, w: .Fill, h: pt(CONTROLS + 18.0) }) { mut v =>
+            controls(a, mut v, wide - side * 2.0, wide >= WIDE)
+        }
         v.on_input { move e =>
             match e.kind {
                 .Move => .Send(.Stir(true)),
@@ -172,14 +174,14 @@ priv fn title_bar(a: App, mut v: ui.View<Msg>, width: f32) {
     let look = v.style(ui.Style { bg: .Some(if a.room_panel { white(0.1) } else { ui.Color.clear() }), hover_bg: .Some(white(0.1)), radius: 6.0, pad: ui.Insets.xy(8.0, 0.0) })
     v.row("peer-side", ui.Box { w: pt(if even >= 96.0 { side } else { peer_width }), h: .Hug, justify: .End }) { mut v =>
         v.row("peer", ui.Box { style: look, w: pt(peer_width), h: pt(36.0), gap: 8.0, align: .Center }) { mut v =>
+            v.on_click(.Panel)
+            v.describe(0, "${peer.name} ${peer.detail}")
             pair(mut v, "pair", peer.who, 14.0, c)
             let shown = shorten(mut v, peer.detail, sans(13.0), peer_width * 0.5)
             let taken: f32 = if shown.is_empty() { 0.0 } else { v.measure_text(shown, sans(13.0)) + 8.0 }
             single(mut v, "name", peer.name, medium(15.0), white(1.0), std.num.max<f32>(peer_width - chrome - taken + 1.0, 12.0))
             if !shown.is_empty() { text(mut v, "detail", shown, sans(13.0), if peer.warning { c.warning } else { ui.Color.srgb(164, 164, 161, 1.0) }) }
         }
-        v.on_click(.Panel)
-        v.describe(0, "${peer.name} ${peer.detail}")
     }
 }
 

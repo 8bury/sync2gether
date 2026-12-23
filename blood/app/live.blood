@@ -1,0 +1,94 @@
+namespace app
+
+priv const STEP_WAIT_MS: u64 = 4
+
+priv fn adopt(w: Wires, mut a: screens.App) -> bool {
+    let changed = false
+    while true {
+        let view = w.views.try_recv() catch { _ => break }
+        a.adopt(view)
+        changed = true
+    }
+    changed
+}
+
+priv fn show_picture(w: Wires, mut sh: ui.Window, mut a: screens.App) -> bool needs { ui.WindowHost } {
+    let latest: Option<Picture> = .None
+    while true {
+        let picture = w.pictures.try_recv() catch { _ => break }
+        if std.mem.replace(mut latest, .Some(picture)) is .Some(old) { let _ = w.spares.try_send(old) }
+    }
+    let .Some(picture) = latest else { return false }
+    if a.view.player.status.loaded {
+        let image = match a.video {
+            .Some(video) => sh.replace_image(video.image, picture.pixels, picture.width, picture.height),
+            .None => sh.upload_image(picture.pixels, picture.width, picture.height),
+        }
+        a.video = .Some(screens.Video { image, width: picture.width.to_f32(), height: picture.height.to_f32() })
+    }
+    let _ = w.spares.try_send(picture)
+    true
+}
+
+priv fn pixels_of(sh: ui.Window, stage: Stage) -> ui.PixelSize needs { ui.WindowHost } {
+    let pixels = sh.pixel_size()
+    if pixels.w > 0 && pixels.h > 0 { return pixels }
+    let seen = stage.scene.vp()
+    ui.PixelSize { w: seen.w.to_u32(), h: seen.h.to_u32() }
+}
+
+priv fn run_window(w: Wires, o: Options, language: words.Language, origin: u64, move commands: Vec<desk.Command>) -> u8 needs { ui.WindowHost, Assets, std.sys.Clock, std.sys.Stdio } {
+    let (wide, high) = o.size ?? (WIDTH, HEIGHT)
+    let sh = open_window("sync2gether", wide, high, o.light)
+    if !sh.is_open() {
+        std.sys.Stdio.eprintln("Não foi possível abrir a janela.")
+        return 1
+    }
+    let a = screens.App.new(language)
+    a.light = o.light
+    a.use_relay(o.relay, o.web_url)
+    a.start(commands)
+    let stage = Stage.new(wide, high, o.light)
+    while stage.turn(mut sh, mut a, STEP_WAIT_MS) {
+        copy_out(mut sh, mut a)
+        for order in move std.mem.take(mut a.orders) { let _ = w.commands.try_send(order) }
+        let pixels = pixels_of(sh, stage)
+        let (width, height) = fit_pixels(pixels.w.to_u64(), pixels.h.to_u64())
+        w.size.store(if a.view.player.status.loaded { pack_size(width, height) } else { 0 }, .Release)
+        let fresh = adopt(w, mut a)
+        let drawn = show_picture(w, mut sh, mut a)
+        let position = a.view.player.status.position_at(net.clock_ms(origin))
+        let moved = (position - a.position).abs() >= 0.1
+        if moved || fresh { a.position = position }
+        if fresh || drawn || moved { stage.scene.invalidate() }
+    }
+    sh.close()
+    0
+}
+
+pub fn live(o: Options, language: words.Language, move commands: Vec<desk.Command>) -> u8
+    needs { ui.WindowHost, Assets, player.Mpv, net.LanSys, secure.Sodium, peer.PeerName, dialog.Portal, std.tasks.Tasks, std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Stdio, std.sys.TlsRoots }
+{
+    let origin = std.sys.Clock.now()
+    let w = Wires.new()
+    let config = jobs.config_dir()
+    let code = scope {
+        let rooms = fork { engine(w, language, origin) }
+        let film = fork { control(w, origin) }
+        let pictures = fork { render(w) }
+        let first = fork { file_work(w, w.films, config) }
+        let second = fork { file_work(w, w.papers, config) }
+        let names = fork { lookups(w) }
+        let code = run_window(w, o, language, origin, move commands)
+        w.finish()
+        rooms.join_ok()
+        film.join_ok()
+        pictures.join_ok()
+        first.join_ok()
+        second.join_ok()
+        names.join_ok()
+        code
+    }
+    w.release()
+    code
+}

@@ -287,29 +287,32 @@ pub fn button(mut v: ui.View<Msg>, key: str, b: Button, c: Palette, msg: Msg) {
     })
     let high: f32 = if b.height > 0.0 { b.height } else { b.scale.height() }
     v.row(key, ui.Box { style, w: b.width, h: pt(high), gap: 8.0, align: .Center, justify: if b.spread { .Start } else { .Center } }) { mut v =>
+        if live { v.on_click(msg.clone()) }
+        v.describe(if live { 0 } else { ui.DISABLED }, b.label)
         if b.busy { glyph(mut v, "busy", .Spinner, 16.0, 16.0, ink) } else if b.lead is .Some(lead) { glyph(mut v, "lead", lead, 16.0, 16.0, ink) }
         v.text("label", b.label, label)
         if b.spread { v.spacer("gap", .Fill, pt(1.0)) }
         if !b.busy && b.trail is .Some(trail) { glyph(mut v, "trail", trail, 16.0, 16.0, ink) }
     }
-    if live { v.on_click(msg.clone()) }
-    v.describe(if live { 0 } else { ui.DISABLED }, b.label)
 }
 
 pub fn icon_button(mut v: ui.View<Msg>, key: str, which: Glyph, label: str, box: f32, size: f32, c: Palette, msg: Msg) {
     let style = v.style(ui.Style { radius: 6.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(c.hover), pad: ui.Insets.zero() })
     v.row(key, ui.Box { style, w: pt(box), h: pt(box), align: .Center, justify: .Center }) { mut v =>
+        v.on_click(msg.clone())
+        v.describe(0, label)
         glyph(mut v, "glyph", which, 20.0, size, c.muted)
     }
-    v.on_click(msg.clone())
-    v.describe(0, label)
 }
 
-pub fn quiet_text(mut v: ui.View<Msg>, key: str, words: str, font: ui.Font, pad: f32, c: Palette, msg: Msg) {
+pub fn quiet_text(mut v: ui.View<Msg>, key: str, words: str, name: str, font: ui.Font, pad: f32, c: Palette, msg: Msg) {
     let box = v.style(ui.Style { radius: 6.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(if pad > 0.0 { c.hover } else { ui.Color.clear() }), pad: ui.Insets.xy(pad, 0.0) })
     let label = v.style(ui.Style { font, color: .Some(c.muted), hover_color: .Some(c.text), inherit_hover: true })
-    v.row(key, ui.Box { style: box, w: .Hug, h: pt(32.0), align: .Center }) { mut v => v.text("words", words, label) }
-    v.on_click(msg.clone())
+    v.row(key, ui.Box { style: box, w: .Hug, h: pt(32.0), align: .Center }) { mut v =>
+        v.on_click(msg.clone())
+        v.describe(0, name)
+        v.text("words", words, label)
+    }
 }
 
 pub fn rule(mut v: ui.View<Msg>, key: str, c: Palette) {
@@ -323,14 +326,14 @@ pub fn action_row(mut v: ui.View<Msg>, key: str, title: str, detail: str, compac
     rule(mut v, "${key}-rule", c)
     let style = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(if live { c.hover.scale_alpha(0.5) } else { ui.Color.clear() }), pad: ui.Insets.xy(4.0, 0.0) })
     v.row(key, ui.Box { style, w: .Fill, h: pt(if compact { 57.0 } else { 77.0 }), align: .Center }) { mut v =>
+        if live { v.on_click(msg.clone()) }
+        v.describe(if live { 0 } else { ui.DISABLED }, title)
         v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
             single(mut v, "title", title, medium(15.0), if live { c.text } else { c.faint }, width - 44.0)
             single(mut v, "detail", detail, sans(13.0), c.faint, width - 44.0)
         }
         glyph(mut v, "arrow", .ArrowRight, 24.0, 15.0, c.muted)
     }
-    if live { v.on_click(msg.clone()) }
-    v.describe(if live { 0 } else { ui.DISABLED }, title)
 }
 
 pub fn status(mut v: ui.View<Msg>, key: str, which: Option<Glyph>, words: str, ink: ui.Color, width: f32) {

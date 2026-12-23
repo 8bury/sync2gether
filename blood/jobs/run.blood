@@ -55,7 +55,7 @@ priv fn open_subtitle(path: Option<str>, id: u64, text: words.Strings, say: |des
     }
 }
 
-pub fn run(work: Work, cancelled: std.sync.Atomic<u64>, say: |desk.FileNews| -> ()) needs { dialog.Portal, std.sys.Fs, std.sys.Env, std.sys.Clock } {
+pub fn run(work: Work, config: Option<str>, cancelled: std.sync.Atomic<u64>, say: |desk.FileNews| -> ()) needs { dialog.Portal, std.sys.Fs, std.sys.Clock } {
     let text = work.language.text()
     match work.job {
         .Identify { path, generation } => open_film(path, generation, text, cancelled, say),
@@ -63,7 +63,7 @@ pub fn run(work: Work, cancelled: std.sync.Atomic<u64>, say: |desk.FileNews| -> 
         .LoadSubtitle { path, id } => open_subtitle(path, id, text, say),
         .ExtractSubtitle { track, id } => say(.NotExtracted { id, track }),
         .SaveLanguage(language) => {
-            if config_dir() is .Some(dir) { let _ = try save_language(dir, language) }
+            if config is .Some(dir) { let _ = try save_language(dir, language) }
         },
     }
 }

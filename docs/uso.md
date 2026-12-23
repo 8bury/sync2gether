@@ -186,9 +186,7 @@ nomes de arquivo e tempos, incorporada ao executável. Os dois temas
 ficam no menu **Configurações**, aberto pelo ícone de engrenagem no cabeçalho,
 inclusive durante a conexão; o menu também reúne o idioma, as opções avançadas de rede e os atalhos.
 O idioma (português do Brasil ou inglês) muda a interface na hora e fica salvo em
-`preferences.json`, na pasta de configuração do sistema (`~/.config/sync2gether`
-no Linux, `~/Library/Application Support/sync2gether` no macOS e
-`%APPDATA%\sync2gether` no Windows). Sem preferência salva, o app usa o idioma
+`~/.config/sync2gether/preferences.json`. Sem preferência salva, o app usa o idioma
 do sistema, com inglês para idiomas sem tradução. `--lang en` ou `--lang pt-BR`
 (ou `SYNC2GETHER_LANG`) escolhe o idioma só para aquela execução. As palavras
 do código da sala vêm de uma lista única, em português, para que um código
@@ -227,12 +225,12 @@ podem ser exploradas na demo.
 Também é possível abrir um arquivo ou conectar por argumentos:
 
 ```sh
-cargo run --locked -- --file /caminho/filme.mkv
-cargo run --locked -- --internet --file /caminho/filme.mkv
-cargo run --locked -- --code 4821-gato-lua --file /caminho/filme.mkv
-cargo run --locked -- --host --file /caminho/filme.mkv
-cargo run --locked -- --host --port 7843
-cargo run --locked -- --join 192.168.1.10:7842 --file /caminho/filme.mkv
+sync2gether --file /caminho/filme.mkv
+sync2gether --internet --file /caminho/filme.mkv
+sync2gether --code 4821-gato-lua --file /caminho/filme.mkv
+sync2gether --host --file /caminho/filme.mkv
+sync2gether --host --port 7843
+sync2gether --join 192.168.1.10:7842 --file /caminho/filme.mkv
 ```
 
 `--relay nome:porta`, ou a variável `SYNC2GETHER_RELAY`, troca o servidor das
@@ -243,4 +241,4 @@ apps exige uma versão posterior à 0.8.4 nos dois lados; com uma versão mais
 antiga do outro lado, dá para assistir com a própria cópia de cada um.
 
 A biblioteca `libmpv.so.2` é carregada em execução. Se ela faltar, o app exibe
-um erro de instalação. Compilar e executar a demo não exige essa biblioteca.
+um erro de instalação. A demo não precisa dela.

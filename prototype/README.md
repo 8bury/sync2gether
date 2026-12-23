@@ -1,9 +1,9 @@
 # Protótipo das telas
 
 Protótipo React do fluxo do sync2gether, usado para decidir a interface antes
-de implementá-la em egui. As cenas são ilustrações animadas: o cursor, os
+de implementá-la no app. As cenas são ilustrações animadas: o cursor, os
 arquivos e a outra pessoa são fictícios, e nada abre sockets, lê arquivos ou
-reproduz vídeo. A implementação real fica em `src/ui/`.
+reproduz vídeo. A implementação real fica em `blood/screens/`.
 
 ```sh
 cd prototype
@@ -22,7 +22,7 @@ Abra o endereço indicado pelo Vite. Com `?capture=host` (ou `guest`, `prep`,
 | Arquivos diferentes | `examples/s2g-mismatch` | O dado que difere e o que fazer |
 | Assistir | `examples/s2g-player` | Selo da sala, avisos de pausa e reconexão |
 
-`examples/_s2g` tem a paleta do app (`src/ui.rs`) mapeada para os tokens do
+`examples/_s2g` tem a paleta do app (`blood/room/theme.blood`) mapeada para os tokens do
 kit e as peças comuns. A fonte Inter vem de `assets/fonts`.
 
 `kit/` é uma cópia do kit do [Stageshow](https://github.com/benjitaylor/skills)

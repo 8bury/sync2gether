@@ -1,10 +1,10 @@
 Package {
     name: "stream"
-    entry: "stream.probe.main"
     deps: [
         Dep { name: "desk", allow_ffi: true, caps: [.Clock, .Env, .Fs, .Net, .Random] }
         Dep { name: "room" }
         Dep { name: "rtc", allow_ffi: true }
         Dep { name: "words" }
     ]
+    ffi: Ffi { symbols: ["s2g_rtc_*"] }
 }

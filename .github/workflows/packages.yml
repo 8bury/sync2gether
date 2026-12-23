@@ -1,8 +1,8 @@
 name: Pacotes e Release
 
 # Só roda manualmente: Actions → Pacotes e Release → Run workflow.
-# Para uma release, atualize antes `version` no Cargo.toml e `pkgver` no
-# packaging/arch/PKGBUILD. "nenhuma" só gera os pacotes como artefatos.
+# Para uma release, atualize antes `VERSION` em blood/app/options.blood e
+# `pkgver` no packaging/arch/PKGBUILD. "nenhuma" só gera os pacotes como artefatos.
 on:
   workflow_dispatch:
     inputs:
@@ -21,10 +21,6 @@ permissions:
 concurrency:
   group: packages
   cancel-in-progress: false
-
-env:
-  CARGO_NET_RETRY: 10
-  RUSTUP_MAX_RETRIES: 10
 
 jobs:
   version:
@@ -47,21 +43,21 @@ jobs:
             echo "::error::Releases só podem ser criadas a partir de main (ref atual: $GITHUB_REF)."
             exit 1
           fi
-          version=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -1)
+          version=$(sed -n 's/^.*VERSION[^"]*"\([0-9][^"]*\)".*$/\1/p' blood/app/options.blood | head -1)
           pkgver=$(sed -n 's/^pkgver=//p' packaging/arch/PKGBUILD)
           expected_pkgver="${version//-/}"
           if [ "$expected_pkgver" != "$pkgver" ]; then
-            echo "::error::Cargo.toml ($version -> $expected_pkgver) e PKGBUILD ($pkgver) têm versões diferentes."
+            echo "::error::options.blood ($version -> $expected_pkgver) e PKGBUILD ($pkgver) têm versões diferentes."
             exit 1
           fi
           if [ "$MODE" != nenhuma ]; then
             if git ls-remote --exit-code --tags origin "refs/tags/v$version" >/dev/null; then
-              echo "::error::A tag v$version já existe. Atualize Cargo.toml e PKGBUILD."
+              echo "::error::A tag v$version já existe. Atualize options.blood e PKGBUILD."
               exit 1
             fi
             status=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/v$version" --include 2>&1 | head -1 || true)
             if [[ "$status" == *" 200 "* ]]; then
-              echo "::error::A release v$version já existe. Atualize Cargo.toml e PKGBUILD."
+              echo "::error::A release v$version já existe. Atualize options.blood e PKGBUILD."
               exit 1
             elif [[ "$status" != *" 404 "* ]]; then
               echo "::error::Não foi possível verificar releases existentes: $status"
@@ -87,215 +83,30 @@ jobs:
           - format: arch
             image: archlinux:base-devel
     runs-on: ubuntu-24.04
-    container: ${{ matrix.image }}
-    timeout-minutes: 30
-    env:
-      CARGO_INCREMENTAL: 0
-      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 16
-      SKIP_CHECKS: 1
+    container:
+      image: ${{ matrix.image }}
+      options: --init
+    timeout-minutes: 45
     steps:
       - name: Dependências do checkout
         run: |
           if [ '${{ matrix.format }}' = arch ]; then
-            pacman -Syu --noconfirm git zstd
+            pacman -Syu --noconfirm git
           else
             apt-get update
-            apt-get install -y --no-install-recommends -o Acquire::Retries=5 git ca-certificates zstd
+            apt-get install -y --no-install-recommends git ca-certificates
           fi
       - uses: actions/checkout@v7
-      - uses: actions/cache@v6
-        with:
-          path: |
-            target/release-${{ matrix.format }}/release/deps
-            target/release-${{ matrix.format }}/release/build
-            target/release-${{ matrix.format }}/release/.fingerprint
-            target/cargo-${{ matrix.format }}/bin
-            target/cargo-${{ matrix.format }}/registry/index
-            target/cargo-${{ matrix.format }}/registry/cache
-            target/cargo-${{ matrix.format }}/git/db
-            target/rustup-${{ matrix.format }}
-          key: linux-release-v2-${{ matrix.format }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'scripts/release-container.sh') }}
-          restore-keys: |
-            linux-release-v2-${{ matrix.format }}-
-      - name: Compilar, empacotar e testar o pacote instalado
+      - name: Verificar, empacotar e testar o pacote instalado
         run: bash scripts/release-container.sh '${{ matrix.format }}'
       - uses: actions/upload-artifact@v7
         with:
           name: sync2gether-${{ matrix.format }}
-          path: |
-            target/dist/*.deb
-            target/dist/*.pkg.tar.zst
-          if-no-files-found: error
-
-  package-windows:
-    needs: version
-    runs-on: windows-2025
-    timeout-minutes: 30
-    env:
-      CARGO_INCREMENTAL: 0
-      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 16
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: 1.98.0
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: release-windows
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Configurar linker rápido (lld-link)
-        shell: pwsh
-        run: |
-          if (Get-Command lld-link -ErrorAction SilentlyContinue) {
-            "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=lld-link" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          }
-      - name: Resolver libmpv-2.dll (x86_64)
-        id: mpv_meta
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          $release = gh api repos/shinchiro/mpv-winbuild-cmake/releases/latest | ConvertFrom-Json
-          if ($LASTEXITCODE -ne 0 -or -not $release) {
-            throw "Falha ao consultar shinchiro/mpv-winbuild-cmake"
-          }
-          $asset = $release.assets | Where-Object { $_.name -match '^mpv-dev-x86_64-(?!v3-).*\.7z$' } | Select-Object -First 1
-          if (-not $asset) {
-            throw "Asset mpv-dev-x86_64 não encontrado na release $($release.tag_name)"
-          }
-          "tag=$($release.tag_name)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-          "url=$($asset.browser_download_url)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-      - uses: actions/cache@v6
-        id: mpv_cache
-        with:
-          path: .cache/libmpv
-          key: libmpv-win-x86_64-${{ steps.mpv_meta.outputs.tag }}
-      - name: Baixar e extrair libmpv-2.dll
-        if: steps.mpv_cache.outputs.cache-hit != 'true'
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force -Path .cache/libmpv | Out-Null
-          $archive = ".cache/libmpv/mpv-dev.7z"
-          curl.exe -fsSL --retry 5 --retry-all-errors --max-time 180 -o $archive "${{ steps.mpv_meta.outputs.url }}"
-          if ($LASTEXITCODE -ne 0) { throw "Falha ao baixar $archive" }
-          7z e -y "-o.cache/libmpv" $archive "libmpv-2.dll"
-          if ($LASTEXITCODE -ne 0) { throw "Falha ao extrair libmpv-2.dll" }
-          Remove-Item -Force $archive
-          if (-not (Test-Path ".cache/libmpv/libmpv-2.dll")) {
-            throw "libmpv-2.dll não encontrada após extração"
-          }
-      - uses: actions/cache@v6
-        id: nsis_cache
-        with:
-          path: .cache/nsis
-          key: nsis-3.13-ba63dffc
-      - name: Baixar NSIS portátil 3.13
-        if: steps.nsis_cache.outputs.cache-hit != 'true'
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force -Path .cache/nsis | Out-Null
-          $zip = ".cache/nsis/nsis-3.13.zip"
-          curl.exe -fsSL --retry 5 --retry-all-errors --max-time 120 -o $zip "https://downloads.sourceforge.net/project/nsis/NSIS%203/3.13/nsis-3.13.zip"
-          if ($LASTEXITCODE -ne 0) { throw "Falha ao baixar NSIS 3.13" }
-          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
-          if ($hash -ne "ba63dffc4410ee89193e1cb5a41989991bd77c61068da17e3156d136b7b0b3d8") {
-            throw "Checksum SHA-256 inesperado do NSIS 3.13: $hash"
-          }
-          Expand-Archive -Path $zip -DestinationPath .cache/nsis -Force
-          Remove-Item -Force $zip
-      - name: Adicionar NSIS ao PATH
-        shell: pwsh
-        run: Add-Content -Path $env:GITHUB_PATH -Value "$PWD\.cache\nsis\nsis-3.13"
-      - name: Compilar release
-        run: cargo build --release --locked
-      - name: Empacotar zip e instalador NSIS
-        shell: pwsh
-        run: pwsh -File scripts/package-windows.ps1 -LibMpvPath .cache\libmpv\libmpv-2.dll
-      - uses: actions/upload-artifact@v7
-        with:
-          name: sync2gether-windows
-          path: |
-            target/dist/*-windows-x86_64.zip
-            target/dist/*-windows-x86_64-setup.exe
-          if-no-files-found: error
-
-  package-macos:
-    needs: version
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: arm64
-            runner: macos-15
-            target: aarch64-apple-darwin
-            lto: thin
-            deps: homebrew
-          - arch: x86_64
-            runner: macos-15-intel
-            target: x86_64-apple-darwin
-            lto: "false"
-            deps: macports
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: ${{ matrix.deps == 'macports' && 60 || 30 }}
-    env:
-      CARGO_INCREMENTAL: 0
-      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 16
-      CARGO_PROFILE_RELEASE_LTO: ${{ matrix.lto }}
-      SYNC2GETHER_MACOS_DEPS: ${{ matrix.deps }}
-      MACPORTS_VERSION: 2.12.7
-      HOMEBREW_NO_AUTO_UPDATE: 1
-      HOMEBREW_NO_INSTALL_CLEANUP: 1
-      HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: 1
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: 1.98.0
-          targets: ${{ matrix.target }}
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: release-macos-${{ matrix.arch }}
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Instalar libmpv via Homebrew
-        if: matrix.deps == 'homebrew'
-        run: |
-          for attempt in 1 2 3; do
-            if brew install mpv; then
-              break
-            fi
-            if [ "$attempt" -eq 3 ]; then
-              exit 1
-            fi
-            sleep $((attempt * 10))
-          done
-      - name: Instalar libmpv via MacPorts
-        if: matrix.deps == 'macports'
-        run: |
-          pkg="$RUNNER_TEMP/MacPorts-$MACPORTS_VERSION.pkg"
-          curl -fsSL --retry 5 -o "$pkg" \
-            "https://github.com/macports/macports-base/releases/download/v$MACPORTS_VERSION/MacPorts-$MACPORTS_VERSION-15-Sequoia.pkg"
-          sudo installer -pkg "$pkg" -target /
-          for attempt in 1 2 3; do
-            if sudo /opt/local/bin/port -N selfupdate && sudo /opt/local/bin/port -N install mpv; then
-              break
-            fi
-            if [ "$attempt" -eq 3 ]; then
-              exit 1
-            fi
-            sleep $((attempt * 10))
-          done
-      - name: Compilar release
-        run: cargo build --release --locked --target "${{ matrix.target }}"
-      - name: Empacotar .app e .dmg
-        run: bash scripts/package-macos.sh "${{ matrix.arch }}" "${{ matrix.target }}"
-      - uses: actions/upload-artifact@v7
-        with:
-          name: sync2gether-macos-${{ matrix.arch }}
-          path: target/dist/*-macos-${{ matrix.arch }}.dmg
+          path: target/dist/*
           if-no-files-found: error
 
   release:
-    needs: [version, package, package-windows, package-macos]
+    needs: [version, package]
     if: inputs.release != 'nenhuma'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -316,38 +127,14 @@ jobs:
           cd dist
           deb="sync2gether_${VERSION}_amd64.deb"
           pkg=$(ls sync2gether-"$PKGVER"-*-x86_64.pkg.tar.zst)
-          win_zip="sync2gether-${VERSION}-windows-x86_64.zip"
-          win_setup="sync2gether-${VERSION}-windows-x86_64-setup.exe"
-          mac_arm64="sync2gether-${VERSION}-macos-arm64.dmg"
-          mac_x86_64="sync2gether-${VERSION}-macos-x86_64.dmg"
-          for f in "$pkg" "$deb" "$win_zip" "$win_setup" "$mac_arm64" "$mac_x86_64"; do
+          for f in "$pkg" "$deb"; do
             test -f "$f"
           done
-          sha256sum "$pkg" "$deb" "$win_zip" "$win_setup" "$mac_arm64" "$mac_x86_64" > SHA256SUMS
+          sha256sum "$pkg" "$deb" > SHA256SUMS
           cat > notes.md <<EOF
           ## Downloads e instalação
 
-          Os binários de release não incluem o modo demo.
-
-          ### Windows (x86_64)
-
-          - **Instalador:** execute \`$win_setup\` (instala na pasta do usuário, sem precisar de administrador, já com \`libmpv-2.dll\`).
-          - **Portátil:** extraia \`$win_zip\` e execute \`sync2gether.exe\` (mantenha \`libmpv-2.dll\` na mesma pasta).
-
-          > O executável ainda não possui certificado de assinatura do Windows. Se o **Windows SmartScreen** exibir um aviso, clique em **Mais informações → Executar assim mesmo**.
-
-          ### macOS (Apple Silicon e Intel)
-
-          - **Apple Silicon (M1/M2/M3/M4):** baixe \`$mac_arm64\`.
-          - **Intel (x86_64):** baixe \`$mac_x86_64\`.
-
-          Abra o \`.dmg\` e arraste **sync2gether.app** para **Applications** (\`libmpv\` e dependências já estão incluídas). Requer macOS 15 ou mais recente.
-
-          > O app ainda não possui assinatura/notarização da Apple. Se o **Gatekeeper** bloquear na primeira abertura, execute no Terminal:
-          >
-          > \`\`\`sh
-          > xattr -cr /Applications/sync2gether.app
-          > \`\`\`
+          Só há pacotes para Linux x86_64. No Windows e no macOS, entre na sala pelo navegador.
 
           ### Arch Linux (x86_64)
 
@@ -361,7 +148,7 @@ jobs:
           sudo apt install ./$deb
           \`\`\`
 
-          No Linux, os gerenciadores instalam as dependências, incluindo libmpv. O seletor de arquivos precisa do portal do desktop (\`xdg-desktop-portal-gtk\` ou \`xdg-desktop-portal-kde\`).
+          No Linux, os gerenciadores instalam as dependências, incluindo libmpv. O app precisa de um driver Vulkan e de uma fonte sem serifa. O seletor de arquivos precisa do portal do desktop (\`xdg-desktop-portal-gtk\` ou \`xdg-desktop-portal-kde\`).
 
           ### Verificação de integridade
 
@@ -369,7 +156,7 @@ jobs:
           sha256sum --ignore-missing -c SHA256SUMS
           \`\`\`
 
-          Pacotes compilados pelo GitHub Actions (Arch Linux, Ubuntu 24.04, Windows x86_64 e macOS Apple Silicon/Intel).
+          Pacotes compilados pelo GitHub Actions (Arch Linux e Ubuntu 24.04).
 
           ## Mudanças
           EOF
@@ -377,7 +164,7 @@ jobs:
           if [ "$MODE" = rascunho ]; then flags+=(--draft); fi
           if [[ "$VERSION" == *-* ]]; then flags+=(--prerelease); fi
           gh release create "v$VERSION" \
-            "$pkg" "$deb" "$win_zip" "$win_setup" "$mac_arm64" "$mac_x86_64" SHA256SUMS \
+            "$pkg" "$deb" SHA256SUMS \
             -R "$GITHUB_REPOSITORY" "${flags[@]}" --target "$GITHUB_SHA" \
             --title "sync2gether $VERSION" --notes-file notes.md --generate-notes
           echo "Release v$VERSION criada ($MODE)." >> "$GITHUB_STEP_SUMMARY"

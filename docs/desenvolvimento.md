@@ -6,70 +6,51 @@ Dependências, modo demo e verificações. Execute os comandos na raiz do projet
 
 ## Ambiente de desenvolvimento
 
-Instale o [rustup](https://rustup.rs/). O arquivo `rust-toolchain.toml` fixa
-Rust 1.98.0, rustfmt e Clippy. Os comandos Cargo usam essa versão ao serem
-executados na pasta do projeto. Mantenha `Cargo.lock` no controle de versão.
+O app é compilado em Linux x86-64. `scripts/blood-tools.sh`, chamado pelos outros
+scripts, usa o Blood 0.0.20 de `~/.blood` ou baixa o arquivo oficial para
+`.cache/blood-tools/`, junto com o wgpu-native, conferindo o conteúdo por SHA-256. Ele
+não mexe na versão global.
 
 No Arch Linux:
 
 ```sh
-sudo pacman -S --needed base-devel rustup pkgconf wayland libxkbcommon libxkbcommon-x11 mesa mpv
+sudo pacman -S --needed git curl python clang lld mpv ffmpeg libdatachannel libsodium wayland libxkbcommon libxcb harfbuzz fontconfig freetype2 dbus libglvnd vulkan-icd-loader
 ```
 
-No Ubuntu:
+No Ubuntu 24.04, use os pacotes listados em `scripts/release-container.sh` e exporte
+`SYNC2GETHER_CLANG=clang-19`. A libdatachannel não existe nessa distribuição, então o
+script compila a versão fixada.
+
+O app precisa de um driver Vulkan e de uma fonte sem serifa instalada.
+
+## Compilar e abrir
 
 ```sh
-sudo apt-get update
-sudo apt-get install -y build-essential pkg-config libwayland-dev libxkbcommon-dev libxkbcommon-x11-0 libgl1-mesa-dev libmpv-dev
+bash scripts/check.sh
+.cache/out/app
 ```
 
-No Windows (x86_64 com MSVC):
-
-- Instale as **Ferramentas de Build do Visual Studio** (C++ com MSVC) e o `rustup`.
-- Baixe `libmpv-2.dll` (build `mpv-dev-x86_64` de `shinchiro/mpv-winbuild-cmake`)
-  e coloque-a na mesma pasta do executável (por exemplo `target/debug/` ou
-  `target/release/`), ou aponte o caminho em `SYNC2GETHER_LIBMPV`.
-- Opcionalmente, instale o **NSIS** (`makensis`) para gerar o instalador local
-  com `pwsh -File scripts/package-windows.ps1 -LibMpvPath caminho\para\libmpv-2.dll`.
-
-No macOS (Apple Silicon ou Intel):
+`check.sh` verifica e testa todos os pacotes e deixa em `.cache/out/` o app, o relay e a
+página. Para compilar só o app:
 
 ```sh
-brew install mpv
+bash -c 'source scripts/blood-tools.sh app && cd blood && blood build app.main -o ../.cache/out/app'
 ```
 
-O app procura `libmpv.2.dylib` dentro do `.app`, na pasta do executável e nos
-diretórios padrão do Homebrew (`/opt/homebrew/lib` e `/usr/local/lib`), ou no
-caminho definido em `SYNC2GETHER_LIBMPV`. Para gerar o `.app` e o `.dmg`
-localmente após `cargo build --release --locked`:
+Não execute dois comandos `blood` ao mesmo tempo no mesmo checkout: o mais novo cancela
+o outro.
+
+## Modo demo
 
 ```sh
-bash scripts/package-macos.sh arm64
-```
-
-(Troque `arm64` por `x86_64` em Macs Intel.)
-
-Os pacotes mpv/libmpv fornecem libmpv para reprodução. A interface demo
-continua funcionando sem carregar essa biblioteca.
-
-Para abrir o aplicativo:
-
-```sh
-cargo run --locked
-```
-
-Para explorar a demonstração, use o menu de cenários ao lado de **DEMO OFFLINE** ou escolha
-um cenário no comando:
-
-```sh
-cargo run --locked --features demo -- --demo --demo-state synchronized
+.cache/out/app --demo --demo-state synchronized
 ```
 
 Os valores de `--demo-state` são `idle`, `browsing`, `connecting`,
 `pending-approval`, `waiting`, `approval`,
 `choosing`, `verifying`, `mismatch`, `stabilizing`, `player-error`, `ready`,
 `synchronized`, `paused`, `reconnecting`, `peer-left` e `room-closed`. Eles usam as mesmas telas
-do app, com dados fictícios e sem enviar comandos ao runtime. Use `--demo-light` para o tema claro
+do app, com dados fictícios e sem abrir player ou rede. Use `--demo-light` para o tema claro
 e `--lang en` ou `--lang pt-BR` para escolher o idioma; sem `--lang`, a demo segue o idioma do sistema.
 
 Para revisar o fluxo inicial, use `idle` para a tela de boas-vindas,
@@ -88,30 +69,15 @@ Use os menus **⋯** para consultar e copiar os nomes fictícios. `approval` e
 `room-closed` mostra o convidado de volta ao início depois que o anfitrião
 encerrou a sala.
 
-Para salvar uma captura e encerrar:
+Para salvar uma captura sem abrir janela:
 
 ```sh
 mkdir -p .cache
-cargo run --locked --features demo -- --demo --demo-state reconnecting --demo-shot .cache/reconnecting.png
+.cache/out/app --demo --lang pt-BR --demo-state reconnecting --demo-shot .cache/reconnecting.png --headless-daemon
 ```
 
-Esse comando abre a janela na área de trabalho. Para capturar sem exibir
-nada nem roubar o foco, instale `sway` e use a sessão headless:
-
-```sh
-cargo build --locked --features demo
-mkdir -p .cache
-timeout 60s bash scripts/headless.sh target/debug/sync2gether --demo --lang pt-BR --demo-state reconnecting --demo-shot .cache/reconnecting.png
-```
-
-Em um ambiente sem sessão gráfica, também é possível usar Xvfb. No Ubuntu, instale `xvfb` e `xauth`; no Arch,
-`xorg-server-xvfb` e `xorg-xauth`.
-
-```sh
-cargo build --locked --features demo
-mkdir -p .cache
-timeout 30s xvfb-run -a env LIBGL_ALWAYS_SOFTWARE=1 target/debug/sync2gether --demo --demo-shot .cache/demo.png
-```
+Para abrir qualquer janela sem mostrá-la nem roubar o foco, instale `sway` e use
+`bash scripts/headless.sh COMANDO`.
 
 Capturas de revisão e arquivos temporários ficam em `.cache/`, ignorada pelo Git.
 Para capturar telas da página do navegador com estados fictícios (somente em
@@ -121,161 +87,47 @@ desenvolvimento, com `bash scripts/build-web.sh --preview`), veja
 O fluxo das telas foi decidido num protótipo React em `prototype/`, com o kit
 Stageshow. Ele roda com `npm install` e `npm run dev` dentro da pasta e serve
 de referência visual; veja `prototype/README.md`.
-As quatro imagens selecionadas para o README fazem parte da documentação em
-`docs/images/`. Foram geradas em CachyOS pela sessão sway headless de
-`scripts/headless.sh`, em 960 × 640, usando os cenários `idle`, `ready` e
-`synchronized`, além de `ready` com `--demo-light`, todos com `--lang pt-BR`. Todas usam dados fictícios, sem mídia ou conexão real.
+As quatro imagens do README, em `docs/images/`, foram geradas pela versão 0.9.0 em
+960 × 640 e usam dados fictícios.
 
 ## Idiomas
 
-Todo texto visível fica em `src/i18n/`: `strings.rs` declara os campos e
-`pt_br.rs` e `en.rs` preenchem um por idioma. Textos com valores usam funções,
-como `room_of: |name| format!("{name}'s room")`. Para acrescentar um idioma,
-crie outro arquivo com todos os campos, inclua a variante em `Language` e em
-`Language::ALL` e mapeie o código de locale em `Language::from_locale`; o
-compilador aponta campos faltando. O teste de layout percorre todos os idiomas
-de `Language::ALL` nos tamanhos de janela suportados, e
-`english_interface_has_no_untranslated_portuguese_in_any_demo_scenario` procura
-texto em português que tenha escapado da tradução. Os testes que verificam textos
-em português chamam `ui::configure_language(&ctx, Language::PtBr)`.
+Todo texto visível do app fica em `blood/words/`, com um arquivo por idioma e os mesmos
+campos; o compilador aponta campos faltando. Os textos da página ficam em `web/static/`.
 
-## Verificações e trabalho com agentes
+## Verificações
 
-As instruções do projeto estão em [AGENTS.md](../AGENTS.md). A interface retorna
-ações que a aplicação processa após desenhar a tela. Rede e player ficam em
-módulos próprios, sem bloquear a interface.
+As instruções do projeto estão em [AGENTS.md](../AGENTS.md). `bash scripts/check.sh`
+também confere que o código não tem comentários, que as respostas gravadas em
+`tests/saved/` continuam iguais e que `web/static/tokens.css` corresponde ao tema do app.
 
-Execute as mesmas verificações usadas no CI:
+Os [testes de ponta a ponta](../blood/README.md#testes-de-ponta-a-ponta) exigem mais
+programas e não fazem parte do `check.sh`:
 
 ```sh
-bash scripts/check.sh
+bash tests/app.sh        # sway, grim, wtype, wl-clipboard e ImageMagick
+bash tests/web.sh        # os mesmos, mais Node 22 ou mais novo, Firefox e Chrome ou Chromium
+bash tests/player.sh     # libmpv e ffmpeg
+bash tests/page.sh       # Node 22 ou mais novo e ffmpeg
+bash tests/films.sh      # ffmpeg
+bash tests/kitchen.sh    # ffmpeg
+docker build -f relay/Dockerfile -t sync2gether-relay . && bash tests/relay.sh
 ```
 
-O script verifica formatação, comentários, limite de tamanho dos arquivos de
-código (`scripts/check-file-size.py`), Clippy, testes e documentação, incluindo a
-feature `demo`. O teste de layout exercita a tela inicial e todos os cenários em três dimensões
-de janela e nos temas claro e escuro, com e sem a feature `demo`. O CI está configurado para Ubuntu 24.04,
-Arch Linux (container), Windows (`windows-latest`) e macOS (`macos-15`). No Ubuntu, também captura a janela demo usando Xvfb.
-Executar o CI depende de hospedar o projeto no GitHub.
+Os que abrem janelas usam uma sessão oculta e saída de áudio nula. Eles não comprovam
+saída física de som, desempenho em outras placas nem rede entre dois PCs.
 
-O guia para agentes, os cenários demo e o fluxo de verificações foram
-inspirados no [zapfast](https://github.com/crmne/zapfast), adaptados para este
-projeto. A lógica de sessão e relógio tem testes sem player. Os testes TCP usam
-localhost e verificam autenticação, ordenação, timeout e reconexão.
+O CI roda em cada push para `main` e em cada pull request: verifica, empacota, instala e
+abre o app em containers Arch e Ubuntu 24.04, roda `page.sh`, `films.sh` e `kitchen.sh`, e
+constrói e testa as imagens do relay e da página.
 
-O repositório é um workspace Cargo com o app e o crate `relay/`; o
-`check.sh` verifica os dois. `tests/relay.rs` sobe o relay real em localhost,
-num runtime próprio, e verifica código certo e errado, fechamento após três
-erros, sala inexistente, versão incompatível, segredo do anfitrião, queda do
-enlace do convidado e reinício do relay com retomada do mesmo número. Os testes
-do canal cifrado também rejeitam quadros alterados e repetidos.
+## Comparar com a versão em Rust
 
-Para testar contra um relay publicado, sem players:
+O código da 0.9.0 está na tag `v0.9.0`. Para gravar de novo as respostas depois de uma
+mudança intencional na página, compile tudo e rode, com o relay em execução para o
+segundo comando:
 
 ```sh
-SYNC2GETHER_RELAY_E2E=relay.pedrosales.dev:7843 cargo test --locked --test relay -- --ignored
+node tests/page.mjs .cache/out/page tests/saved/page.json .cache/clips .cache/out/compare --record
+node tests/pages.mjs .cache/out/page tests/saved/room.json ws://127.0.0.1:7844/relay --record
 ```
-
-A imagem do relay é construída com `docker build -f relay/Dockerfile .`;
-veja [Salas pela internet e relay](relay.md#publicar-com-docker-e-coolify).
-
-## Teste de integração do MVP
-
-Com libmpv, FFmpeg e `pactl` instalados, execute:
-
-```sh
-bash scripts/test-mvp.sh
-```
-
-O script gera um vídeo sintético com áudio em `.cache/` e executa dois players
-reais conectados por localhost. O áudio usa um sink virtual temporário, sem
-enviar a fixture aos alto-falantes. Em um desktop, ele usa o servidor PulseAudio
-ou PipeWire-Pulse existente e remove somente seu sink ao terminar. Sem servidor,
-inicia uma instância isolada de PulseAudio e a encerra depois do teste.
-Instale `libpulse` no Arch ou `pulseaudio-utils` no Ubuntu para obter `pactl`.
-Em containers sem desktop, instale também `pulseaudio`. Esse teste verifica
-o processamento e o relógio do áudio, sem comprovar saída física de som.
-O teste usa o perfil `release`, com as mesmas otimizações dos pacotes.
-O proxy retém uma confirmação de preparação para testar a pausa antes de
-liberá-la; a confirmação atrasada não pode reiniciar o vídeo.
-Verifica play solicitado pelo convidado,
-seek, pause, desconexão, retorno à sala, recusa de arquivos diferentes e
-retomada após fim do vídeo. Também verifica entrada com aprovação, preparação
-sem play automático e retorno à preparação quando alguém troca o arquivo. Um segundo cenário usa um proxy TCP com atraso
-variável de 40 a 65 ms por mensagem em cada direção, verificando início
-agendado, seek durante reprodução e cancelamento com mensagens em trânsito.
-Um terceiro cenário simula uma rota intercontinental, com 90 a 150 ms por
-direção: retém todo o tráfego por 2 s durante a reprodução, que deve continuar
-sem pausa, e depois além do limite de silêncio, quando os dois lados pausam,
-reconectam e voltam a iniciar juntos.
-Um quarto cenário cria a sala pela internet com o relay em localhost e coloca
-o convidado atrás de um proxy de bytes com 110 a 140 ms por sentido: entrada
-pelo código, início agendado, desvio entre players e pausa passam pelo canal
-cifrado.
-Para executar um cenário, passe parte do nome dele:
-`bash scripts/test-mvp.sh intercontinental`.
-Os testes verificam a execução dos comandos de play com diferença estimada
-abaixo de 100 ms nesse ambiente; não garantem essa precisão em qualquer rede
-ou na apresentação física do áudio/vídeo. Não usam arquivos pessoais nem
-precisam de display.
-O teste fica ignorado no comando Cargo padrão porque depende de libmpv e FFmpeg;
-o CI o executa explicitamente em Arch e Ubuntu.
-
-## Teste de remux com outras versões do FFmpeg
-
-O remux (`src/stream/ffmpeg.rs` e `src/stream/remux.rs`) executa os programas
-`ffmpeg` e `ffprobe` como processos separados, sem carregar bibliotecas do FFmpeg
-no app. Ele procura os dois em `SYNC2GETHER_FFMPEG_DIR`, na pasta do executável
-e no `PATH`. Sem eles, o anfitrião volta ao envio direto do arquivo original.
-
-Para validar `tests/remux.rs` e os testes de navegador MKV/AC-3 com outra versão
-do FFmpeg (por exemplo, builds estáticos de `BtbN/FFmpeg-Builds` extraídos em
-`target/ffmpeg/n7.1`), aponte `SYNC2GETHER_FFMPEG_DIR` para a pasta `bin/` que
-contém `ffmpeg` e `ffprobe`:
-
-```sh
-SYNC2GETHER_FFMPEG_DIR="$PWD/target/ffmpeg/n7.1/bin" \
-cargo test --locked --test remux -- --nocapture
-
-SYNC2GETHER_FFMPEG_DIR="$PWD/target/ffmpeg/n7.1/bin" \
-bash scripts/test-browser.sh mkv_ac3
-```
-
-Para validar o renderizador com uma janela real, libmpv, FFmpeg e o mesmo
-ambiente de áudio virtual:
-
-```sh
-bash scripts/test-player-gl.sh
-```
-
-Em um ambiente sem sessão gráfica:
-
-```sh
-env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET xvfb-run -a -s '-screen 0 1280x720x24' env LIBGL_ALWAYS_SOFTWARE=1 bash scripts/test-player-gl.sh
-```
-
-Esse script gera outra fixture sintética a 60 fps, com dois áudios e legenda,
-e executa `examples/check-player-gl.rs`. Verifica vídeo em movimento por
-capturas da área do vídeo, troca de faixas, desativação de legendas, ocultação
-e retorno dos controles, tela cheia, redimensionamento e encerramento com um
-seek em andamento. Também suspende os callbacks de pintura por pelo menos
-quatro segundos e verifica carregamento e seek pausado nesse intervalo, depois
-confirma o retorno da imagem. Isso exercita o player sem pintura, mas não
-automatiza a perda de foco ou a minimização pelo compositor.
-As capturas ficam em `.cache/player-gl-stage-*.png`.
-Esse teste usa a thread principal do processo e não faz parte dos testes
-Cargo sem janela. Não mede fluidez percebida nem prova aceleração por hardware.
-
-A validação local desta implementação ocorreu em CachyOS, da família Arch,
-com libmpv 0.41, dois players por software e janela OpenGL em X11 via Xvfb,
-usando Mesa por software. O exemplo `check-player-gl` verificou vídeo em
-movimento, troca de faixas, controles, tela cheia, redimensionamento e encerramento.
-A demo offline e a mensagem de biblioteca ausente
-também foram exercitadas. Não equivale a
-validar saída de áudio em dois dispositivos, filmes
-longos, HDR, desempenho com hardware diferente ou execução real em Ubuntu.
-
-A correção do bloqueio em EGL também foi validada em Wayland/Hyprland 0.56.2
-no CachyOS, com a janela sem mídia movida para um workspace oculto por 12 s
-e captura da thread principal pelo GDB. O teste OpenGL com vídeo sintético
-continuou passando em X11/Xvfb após desativar a espera de VSync.

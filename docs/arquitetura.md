@@ -31,171 +31,66 @@ início com o aviso de que o anfitrião encerrou a sala, e o anfitrião mostra q
 a outra pessoa saiu, mantendo a sala aberta. Sem `Bye`, a queda é tratada como
 perda de conexão e o convidado continua tentando reconectar até sair da sala.
 
-A janela usa a API OpenGL do libmpv. O vídeo é desenhado em um framebuffer
-com o tamanho da área do player em pixels e permanece na GPU entre frames,
-sem converter cada frame para uma imagem RGBA na interface. Novos frames
-solicitam o redesenho da janela pelo callback do mpv. Os comandos, a
-decodificação e o áudio continuam separados da thread da interface.
+A janela é do pacote `ui` do Blood e desenha com Vulkan (wgpu). O vídeo é
+decodificado e desenhado pela API OpenGL do libmpv num contexto EGL próprio, sem
+janela, e a imagem pronta é copiada para a janela Vulkan. A imagem é limitada a
+2560 x 1440. Sem placa ou driver, o player desenha no processador;
+`SYNC2GETHER_VIDEO_DRAWING=software` força esse caminho. Os comandos, a decodificação
+e o áudio ficam em outra thread, e a janela só redesenha quando há imagem nova ou
+mudança na tela, então pode ficar oculta sem travar o player.
 
-A inicialização GL tem um callback próprio, sem desenhar vídeo. Isso permite
-carregar o filme na tela de preparação sem depender de um player visível.
-
-O contexto OpenGL usa o controle padrão do libmpv, sem
-`MPV_RENDER_PARAM_ADVANCED_CONTROL`. A janela pode ficar oculta ou minimizada
-sem atender callbacks de pintura; o controle avançado exigiria processar
-atualizações GL mesmo nesse intervalo e poderia bloquear o player.
-
-A janela também desativa a espera de VSync do EGL. Em Wayland/Hyprland, foi
-capturado um travamento em `eglSwapBuffers` com a janela sem foco e sem vídeo
-carregado. Esperar a apresentação na thread da janela impedia processar os
-eventos e responder aos pings do compositor. Essa opção não inicia um loop de pintura contínuo. A apresentação pode ter tearing em ambientes sem
-composição que não sincronizem a saída.
-
-A janela configura `hwdec=auto-copy`, que tenta decodificar por hardware e
-retorna os frames à memória antes da renderização OpenGL. Esse modo evita
-exigir compartilhamento de superfícies do decoder com o contexto gráfico da
-janela. Quando não há decoder compatível, libmpv usa software. Não é uma
-integração de decodificação sem cópias. Os testes sem janela continuam usando
-o renderizador de software em uma thread própria, com imagem de 960 × 540.
-Filmes pesados, HDR e desempenho em GPUs físicas precisam de validação
-adicional. A integração segue [render.h](https://github.com/mpv-player/mpv/blob/master/include/mpv/render.h)
-e [render_gl.h](https://github.com/mpv-player/mpv/blob/master/include/mpv/render_gl.h).
-
-Com a API libmpv anterior a 2.3, o renderizador usa `fbo-format=rgba16`.
-No Ubuntu 24.04, libmpv 0.37 com Mesa/llvmpipe exibiu legendas sobre vídeo
-preto ao escolher `rgba16f`; RGBA16 inteiro passou pelos testes de vídeo em
-movimento e faixas. Essa configuração muda a representação intermediária
-de cor nas bibliotecas antigas. HDR e fidelidade de cor nesse caminho ainda
-precisam de validação. Bibliotecas novas mantêm a escolha automática do mpv.
-Os testes com renderizador por software limitam cada decoder a duas threads;
-a janela mantém o paralelismo automático do libmpv.
+Com placa, a decodificação usa `hwdec=auto-safe`; se nenhum decodificador servir, o
+libmpv usa o processador. HDR e fidelidade de cor ainda precisam de validação.
 
 O modo demo permanece offline, com dezesseis cenários fictícios. Ele não inicia
 player, lê filmes ou abre sockets. Os testes de layout não validam áudio,
 vídeo, GPU ou sincronização entre PCs.
 
-## Arquitetura do core
+## Organização do código
 
-- `player.rs` encapsula a FFI libmpv e controla reprodução em uma thread própria.
-  `player/gl.rs` renderiza no contexto OpenGL do eframe, sem executar comandos
-  síncronos de reprodução. `player/tracks.rs` copia a lista de faixas do mpv.
-- `player_ui.rs` e `player_ui/overlay.rs` desenham os controles sobre o vídeo,
-  a barra de cache em estilo YouTube (usando faixas aproximadas em bytes do
-  cache P2P ou `demuxer-cache-time` local), o indicador central de carregamento
-  e a telemetria P2P em tempo real, devolvendo comandos à aplicação.
-- `ui.rs` coordena o estado das telas (`Screen`, `Inputs`) e o fluxo principal
-  com os dados do runtime; a aprovação leva o convidado à preparação dos arquivos.
-  `ui/theme.rs` reúne paleta, tema e componentes compartilhados; `ui/settings.rs`
-  desenha o cabeçalho, o progresso de etapas e o menu de configurações;
-  `ui/room.rs` desenha o painel da sala, confirmação de saída e detalhes da
-  conexão; `ui/demo.rs` monta a barra e os estados fictícios do modo demo.
-  `ui/entry.rs` desenha início, lista de salas e espera de conexão ou aprovação,
-  sem I/O.
-- `ui/preparation.rs` reúne os arquivos locais e remotos numa lista, com menus
-  de nome completo e cópia. Seleção, cancelamento da verificação, aprovação e
-  início continuam retornando comandos ao runtime; a UI não lê mídia.
-- `i18n.rs` define os idiomas e a tabela de textos (`i18n/strings.rs`), com uma
-  instância estática por idioma em `i18n/en.rs` e `i18n/pt_br.rs`; o compilador
-  exige que todo idioma tenha todos os textos. A UI lê o idioma do contexto egui
-  (`ui::configure_language`), como o tema. Mensagens criadas fora da UI (status,
-  erros do runtime, da rede, do streaming e do player) usam o idioma do processo
-  (`i18n::set`), que o runtime atualiza ao receber `Command::SetLanguage`; uma
-  mensagem já exibida mantém o idioma em que foi criada até ser substituída.
-- `preferences.rs` lê e grava `preferences.json` (idioma). A leitura ocorre uma
-  vez antes da janela; a gravação roda em `spawn_blocking` no runtime. O modo
-  demo não lê preferências.
-- `media.rs` identifica arquivos sem compartilhar caminhos locais.
-- `discovery.rs` anuncia e encontra salas por UDP nas interfaces IPv4 e confirma
-  os candidatos por TCP, em segundo plano.
-- `network/rooms.rs` implementa descoberta, aprovação limitada a uma vaga e
-  tokens internos para reconexão. As tarefas de conexão terminam ao fechar a sala.
-- `network/relay.rs` implementa o transporte TLS/TCP das salas pela internet:
-  TLS via `tokio-rustls`/`rustls` (`ring` e `webpki-roots`), esquemas `tls://` e
-  `tcp://` (TLS por padrão em nomes públicos, TCP puro em IPs literais e
-  `localhost`, sem downgrade silencioso), sobre as máquinas de estado sem I/O
-  de `core/src/link.rs` e `core/src/secure.rs` (código da sala, controle do
-  anfitrião, conexões de dados, SPAKE2, canal Noise cifrado e reconexão). As
-  mensagens da sala passam pelos mesmos traços `Inbound`/`Outbound` usados pelo
-  TCP aberto, então sessão e sincronização não mudam.
-- `relay/` é um crate separado no workspace, com o servidor e o protocolo de
-  controle. Depende de Tokio, Serde e `tokio-rustls`/`rustls` (`ring`), aceita
-  TLS nativo opcional (`--tls-cert`/`--tls-key` ou
-  `RELAY_TLS_CERT`/`RELAY_TLS_KEY`) ou TCP puro atrás de proxy TLS, e não
-  conhece as mensagens da sala. `relay/src/ws.rs` adiciona o transporte por
-  WebSocket para navegadores (`tokio-tungstenite`), com `Host`, `Accept`,
-  `Alive` e `Join`.
-- `core/` (crate `sync2gether-core`) reúne o que roda igual no app, no relay e
-  no navegador, sem Tokio nem I/O: mensagens (`protocol.rs`), relógio e
-  correção (`sync.rs`), estado da sessão (`session.rs`), driver de reprodução e
-  buffer (`driver.rs`), papéis de anfitrião e convidado sem I/O (`host.rs` e
-  `guest.rs`, com aprovação, preparação, início agendado, respostas de relógio,
-  presença/snapshots, filtro de legendas para convidado web e correção de
-  reprodução), máquinas de estado de conexão ao relay (`link.rs`), código da
-  sala, tipos de controle do relay, enquadramento, handshake SPAKE2/Noise em
-  passos (`secure.rs`), reempacotamento incremental MKV para fMP4 (`remux.rs` e
-  `remux/parse.rs`, sob a feature `remux`), hashes de blocos e o formato do
-  canal de dados WebRTC. O app reexporta `host`, `protocol`, `session` e `sync`;
-  o relay usa o core sem as features `crypto` e `remux`.
-- `web/` (crate `sync2gether-web`) compila para WebAssembly os adaptadores do
-  convidado e do anfitrião do navegador sobre `sync2gether-core`: `guest.rs`
-  (envolve `core::link::GuestLink` e `core::guest::GuestCore`), `host.rs`
-  (envolve `core::link::HostLink` e `core::host::Host`), `host_stream.rs`
-  (servidor do protocolo do canal de dados WebRTC sem I/O para tabela de hashes,
-  blocos e segmentos MSE), `remux.rs` (reexporta `core::remux` com
-  `matroska-demuxer` e `shiguredo_mp4`), `stream.rs` (cache de blocos
-  verificados em memória) e `download.rs` (planejador do download MSE: até três
-  segmentos pedidos ao mesmo tempo, prioridade para a posição atual, limite de
-  espaço e estimativa de espera). `web/static/` tem a página em JavaScript
-  simples (`app.js`, `host.js`, `host-stream.js`, `mse.js`, `segment-store.js`
-  com os segmentos baixados no armazenamento privado da página,
-  `remux-worker.js`, `ui.js`), o adaptador do `<video>` e o Service Worker. Veja
-  [Navegador](navegador.md).
-- `network.rs` implementa TCP com mensagens enquadradas, limite de tamanho,
-  autenticação da sala, timeout de heartbeat e reconexão.
-- `stream.rs` e `stream/` implementam o streaming P2P direto unificado por
-  WebRTC DataChannels (`str0m`, sem OpenSSL), atendendo tanto convidados no app
-  de desktop quanto no navegador (nenhum byte de vídeo passa pelo relay):
-  `stream/nat.rs` (descoberta STUN RFC 5389, coleta de candidatos IPv4/IPv6 e
-  helpers compartilhados de sockets UDP e encerramento `str0m`),
-  `stream/webrtc.rs` (lado do anfitrião: oferta/resposta SDP com impressões
-  digitais DTLS trocadas pelo canal Noise, fragmentos de 16 KiB, preparo do
-  próximo item enquanto o atual sai, janela de envio ajustada à vazão medida de
-  cerca de 0,75 s entre 256 KiB e 8 MiB e cancelamento imediato em seeks),
-  `stream/guest.rs` (cliente WebRTC do convidado no app de desktop),
-  `stream/cache.rs` (cache esparso persistente em disco com verificação BLAKE3
-  por bloco de 256 KiB e escalonador em três prioridades: urgente, lookahead e
-  pré-carregamento) e `stream/http.rs` (proxy HTTP/1.1 Range local em
-  `127.0.0.1` com token aleatório para o libmpv). Em quedas transitórias do
-  canal WebRTC ou do controle, o convidado no app mantém o cache em disco e o
-  proxy HTTP local ativos enquanto reconecta o túnel automaticamente, evitando
-  interromper a reprodução do que já está em cache. Para convidados no
-  navegador, arquivos nativos de faixa única seguem em blocos verificados; para
-  MKV, áudio AC-3/E-AC-3/DTS ou múltiplas faixas de áudio, `stream/ffmpeg.rs` e
-  `stream/remux.rs` invocam os executáveis `ffmpeg` e `ffprobe` em subprocessos
-  canceláveis (sem FFI `unsafe`) e empacotam os segmentos fMP4 com
-  `core::remux` (cópia direta de vídeo, conversão apenas do áudio incompatível
-  para AAC e índice de quadros-chave para busca rápida no MSE). Os quadros-chave
-  vêm do índice do próprio arquivo (Cues no MKV, `moov` no MP4, lido por
-  `core/src/remux/mp4.rs`); só arquivos sem índice utilizável, como MP4
-  fragmentado, exigem percorrer tudo com `ffprobe`. Também extraem
-  sob demanda faixas de legenda de texto embutidas (SRT/SubRip, ASS/SSA, WebVTT,
-  `text`, `mov_text`; legendas em bitmap como PGS/VobSub/DVB são ignoradas),
-  convertidas para WebVTT por `core/src/subtitle.rs` e enviadas em pedaços de
-  `SubtitleChunk`. Sem `ffmpeg`/`ffprobe` no anfitrião, cai de volta para o
-  envio direto.
-- `runtime.rs` define a interface pública (`Runtime`, `Command`, `View`) e o
-  loop principal do worker, dividido entre `runtime/rooms.rs` (salas, descoberta
-  e eventos de rede), `runtime/files.rs` (seleção e verificação de arquivos),
-  `runtime/stream.rs` (negociação, ciclo de vida e telemetria do streaming P2P
-  unificado), `runtime/sync.rs` (adaptador do anfitrião de `core/src/host.rs`,
-  adaptador do convidado de `core/src/guest.rs`, driver de reprodução de
-  `core/src/driver.rs`, snapshots e correção de desvio) e `runtime/view.rs`
-  (projeção do estado para a UI). A UI só apresenta os dados e devolve ações.
+A lista de pacotes está em [Código em Blood](../blood/README.md#organização). As
+partes se ligam assim:
+
+- **Sem I/O:** `room` tem mensagens, relógio, sessão, papéis de anfitrião e convidado,
+  driver de reprodução e legendas; `secure` e `link` cuidam do código, da cifra e da
+  reconexão pelo relay. O app e a página usam exatamente esse código, o que mantém os
+  dois lados com o mesmo comportamento.
+- **App:** `app` abre a janela e roda uma tarefa em segundo plano que chama `desk`, com
+  as regras entre salas, arquivos, player e streaming. `desk` produz a visão que
+  `screens` desenha; `screens` devolve pedidos e não faz I/O.
+- **Textos:** `words` tem todos os textos nos dois idiomas. Uma mensagem já exibida
+  mantém o idioma em que foi criada até ser substituída.
+- **Rede:** `net` cuida das salas pelo relay e na rede local, com descoberta, aprovação
+  limitada a uma vaga e tokens internos para reconexão.
+- **Relay:** `relay` só conhece as mensagens de controle, nunca as da sala.
+- **Página:** `page` tem o convidado, o anfitrião, o cache de blocos, o planejador do
+  download (até três segmentos ao mesmo tempo, prioridade para a posição atual) e o
+  servidor do canal de dados. `web` exporta tudo isso para WebAssembly e `web/static/`
+  tem as telas em JavaScript. Veja [Navegador](navegador.md).
+
+### Streaming P2P
+
+O vídeo vai direto entre os dois participantes por canais de dados WebRTC
+(libdatachannel no app, o próprio navegador na página), com descoberta por STUN; nenhum
+byte de vídeo passa pelo relay. As impressões digitais DTLS são trocadas pelo canal
+cifrado da sala.
+
+- `stream` envia fragmentos de 16 KiB, ajusta a janela à vazão medida e cancela pedidos
+  ao saltar. No convidado, guarda blocos de 256 KiB conferidos por BLAKE3 num cache em
+  disco e os entrega ao libmpv por um proxy HTTP em `127.0.0.1` com token aleatório. Em
+  quedas curtas, o cache e o proxy continuam ativos enquanto o túnel reconecta.
+- `kitchen` prepara filmes que o navegador não abre direto (MKV, áudio AC-3/E-AC-3/DTS,
+  `.ts` ou várias faixas de áudio), chamando os programas `ffmpeg` e `ffprobe`: copia o
+  vídeo, converte só o áudio incompatível para AAC e extrai legendas de texto (SRT, ASS,
+  WebVTT, `mov_text`). Legendas em imagem são ignoradas. Sem os programas, volta ao
+  envio do arquivo original.
+- `reel` monta as partes fMP4 e lê os quadros-chave do índice do arquivo, com a
+  biblioteca [remux.blood](https://github.com/8bury/remux.blood).
 
 ### Salas pela internet
 
-As conexões com o relay usam TLS por padrão para nomes públicos (nativo no
-`sync2gether-relay` ou terminado em proxy TCP como Traefik/Caddy), protegendo o
+As conexões com o relay usam TLS por padrão para nomes públicos (terminado pelo
+HAProxy da imagem do relay), protegendo o
 canal de controle, o número da sala e o segredo de 128 bits do anfitrião. O
 anfitrião mantém uma conexão de controle com o relay. Cada entrada chega
 como um aviso nessa conexão; o anfitrião abre uma conexão de dados própria e
@@ -207,13 +102,10 @@ handshake Noise antes de qualquer mensagem da sala. Formato, limites e
 garantias estão em [Salas pela internet e relay](relay.md).
 
 O relógio filtrado mede o RTT através do relay, então a margem do início
-agendado já inclui o desvio geográfico. O teste MVP pelo relay usa
-~110 ms por sentido entre convidado e relay, com jitter de até 30 ms.
+agendado já inclui o desvio geográfico.
 
-Ao fechar a janela, o aplicativo destrói o renderizador no contexto OpenGL
-e aguarda o encerramento do runtime, do player e das threads nativas do libmpv.
-Essa espera ocorre somente no fechamento. Os testes de integração também
-aguardam esse encerramento antes de iniciar o próximo cenário.
+Ao fechar a janela, o aplicativo aguarda o encerramento da tarefa em segundo plano, do
+player e das threads nativas do libmpv.
 
 A sincronização usa preparação confirmada e início agendado:
 

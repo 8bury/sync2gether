@@ -6,16 +6,18 @@ pkgdesc='Assista a filmes locais em sincronia pela internet ou rede local'
 arch=('x86_64')
 url='https://github.com/8bury/sync2gether'
 license=('MIT')
-depends=('glibc' 'gcc-libs' 'mpv' 'libxkbcommon' 'libxkbcommon-x11' 'wayland' 'mesa'
-         'libx11' 'libxcursor' 'libxi' 'libxrandr' 'libxcb' 'xdg-desktop-portal')
-optdepends=('xdg-desktop-portal-gtk: seletor de arquivos em ambientes GTK'
+depends=('glibc' 'gcc-libs' 'mpv' 'libdatachannel>=0.24' 'libsodium' 'wayland' 'libxkbcommon' 'libxcb'
+         'harfbuzz' 'fontconfig' 'freetype2' 'dbus' 'vulkan-icd-loader' 'vulkan-driver' 'ttf-font' 'xdg-desktop-portal' 'ca-certificates')
+optdepends=('ffmpeg: conversão de filmes para quem assiste pelo navegador'
+            'xdg-desktop-portal-gtk: seletor de arquivos em ambientes GTK'
             'xdg-desktop-portal-kde: seletor de arquivos em ambientes KDE')
 options=('!strip' '!debug')
-source=('sync2gether' 'sync2gether.desktop')
-sha256sums=('SKIP' 'SKIP')
+source=('sync2gether' 'libwgpu_native.so' 'wgpu-native.LICENSE' 'sync2gether.desktop')
+sha256sums=('SKIP' 'SKIP' 'SKIP' 'SKIP')
 
 package() {
   install -Dm755 "$srcdir/sync2gether" "$pkgdir/usr/bin/sync2gether"
-  install -Dm644 "$srcdir/sync2gether.desktop" \
-    "$pkgdir/usr/share/applications/sync2gether.desktop"
+  install -Dm755 "$srcdir/libwgpu_native.so" "$pkgdir/usr/lib/sync2gether/libwgpu_native.so"
+  install -Dm644 "$srcdir/wgpu-native.LICENSE" "$pkgdir/usr/share/licenses/sync2gether/wgpu-native"
+  install -Dm644 "$srcdir/sync2gether.desktop" "$pkgdir/usr/share/applications/sync2gether.desktop"
 }

@@ -10,104 +10,66 @@ permissions:
   contents: read
 
 concurrency:
-  group: checks-${{ github.workflow }}-${{ github.ref }}
+  group: checks-${{ github.ref }}
   cancel-in-progress: true
 
-env:
-  CARGO_NET_RETRY: 10
-  RUSTUP_MAX_RETRIES: 10
-
 jobs:
-  ubuntu:
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - format: deb
+            image: ubuntu:24.04
+          - format: arch
+            image: archlinux:base-devel
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    container:
+      image: ${{ matrix.image }}
+      options: --init
+    timeout-minutes: 45
     steps:
+      - name: Dependências do checkout
+        run: |
+          if [ '${{ matrix.format }}' = arch ]; then
+            pacman -Syu --noconfirm git
+          else
+            apt-get update
+            apt-get install -y --no-install-recommends git ca-certificates
+          fi
       - uses: actions/checkout@v7
-      - name: Dependências de desenvolvimento e captura
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y -o Acquire::Retries=5 build-essential pkg-config libwayland-dev libxkbcommon-dev libxkbcommon-x11-0 libgl1-mesa-dev libmpv-dev ffmpeg pulseaudio pulseaudio-utils xvfb xauth
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: 1.98.0
-          components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: bash scripts/check.sh
-      - run: bash scripts/test-mvp.sh
-      - name: Player OpenGL com vídeo sintético
-        run: xvfb-run -a -s '-screen 0 1280x720x24' env LIBGL_ALWAYS_SOFTWARE=1 bash scripts/test-player-gl.sh
-      - name: Captura da interface demo
-        run: |
-          mkdir -p .cache
-          cargo build --locked --features demo
-          timeout 30s xvfb-run -a env LIBGL_ALWAYS_SOFTWARE=1 target/debug/sync2gether --demo --demo-state synchronized --demo-shot .cache/demo.png
-          test -s .cache/demo.png
+      - name: Verificar, empacotar e testar o pacote instalado
+        run: bash scripts/release-container.sh '${{ matrix.format }}'
       - uses: actions/upload-artifact@v7
         with:
-          name: ubuntu-demo
-          path: |
-            .cache/demo.png
-            .cache/player-gl-stage-*.png
+          name: sync2gether-${{ matrix.format }}
+          path: target/dist/*
+          if-no-files-found: error
 
-  arch:
+  media:
     runs-on: ubuntu-24.04
-    container: archlinux:base-devel
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - name: Dependências
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang lld ffmpeg libsodium-dev
+      - name: Página, salas e respostas gravadas
+        run: bash tests/page.sh
+      - name: Partes dos filmes
+        run: SKIP_BUILD=1 bash tests/films.sh
+      - name: Conversão com ffmpeg
+        run: bash tests/kitchen.sh
+
+  images:
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - name: Dependências
-        run: pacman -Syu --noconfirm git zstd rustup pkgconf wayland libxkbcommon libxkbcommon-x11 mesa mpv ffmpeg pulseaudio
       - uses: actions/checkout@v7
-      - name: Rust fixado
-        run: |
-          rustup toolchain install 1.98.0 --profile minimal --component rustfmt --component clippy
-          rustup default 1.98.0
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: ci-arch
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: bash scripts/check.sh
-      - run: bash scripts/test-mvp.sh
-
-  windows:
-    runs-on: windows-2025
-    timeout-minutes: 25
-    env:
-      CARGO_INCREMENTAL: 0
-      CARGO_PROFILE_DEV_DEBUG: 0
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: 1.98.0
-          components: clippy
-      - uses: Swatinem/rust-cache@v2
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Configurar linker rápido (lld-link)
-        shell: pwsh
-        run: |
-          if (Get-Command lld-link -ErrorAction SilentlyContinue) {
-            "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=lld-link" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          }
-      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
-      - run: cargo test --locked --workspace --all-targets
-
-  macos:
-    runs-on: macos-15
-    timeout-minutes: 25
-    env:
-      CARGO_INCREMENTAL: 0
-      CARGO_PROFILE_DEV_DEBUG: 0
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: 1.98.0
-          components: clippy
-      - uses: Swatinem/rust-cache@v2
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
-      - run: cargo test --locked --workspace --all-targets
+      - run: docker build -f relay/Dockerfile -t sync2gether-relay .
+      - run: bash tests/relay.sh sync2gether-relay
+      - run: docker build -f web/Dockerfile -t sync2gether-web .

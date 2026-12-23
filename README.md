@@ -55,58 +55,24 @@ nos dois idiomas, então pessoas com idiomas diferentes entram na mesma sala.
 
 ## Instalação
 
-Baixe o pacote para seu sistema operacional e o arquivo `SHA256SUMS` em
-[Releases](https://github.com/8bury/sync2gether/releases). Há pacotes para
-**Windows (x86_64)**, **macOS (Apple Silicon e Intel)**, **Arch Linux atualizado**
-e **Ubuntu 24.04** (Linux em x86_64).
-As salas pela internet no relay padrão (TLS) exigem a 0.4.0 ou mais nova nos
-dois PCs; o streaming entre dois apps exige a 0.9.0 nos dois PCs.
+As próximas versões têm pacotes para **Arch Linux atualizado** e **Ubuntu 24.04**,
+em x86-64. No Windows e no macOS, [entre pelo navegador](docs/navegador.md).
 
-### Windows (x86_64)
+A versão publicada hoje é a 0.9.0, a última escrita em Rust. Ela continua em
+[Releases](https://github.com/8bury/sync2gether/releases), também com instaladores
+para Windows e macOS, e entra nas mesmas salas que o código deste repositório,
+escrito em [Blood](blood/README.md). As salas pela internet no relay padrão exigem
+a 0.4.0 ou mais nova nos dois PCs; o streaming entre dois apps exige a 0.9.0.
 
-- **Instalador:** baixe e execute `sync2gether-0.9.0-windows-x86_64-setup.exe`.
-  Instala na pasta do usuário sem exigir privilégios de administrador e já inclui
-  `libmpv-2.dll`.
-- **Portátil:** extraia `sync2gether-0.9.0-windows-x86_64.zip` e execute
-  `sync2gether.exe`, mantendo `libmpv-2.dll` na mesma pasta.
-
-O executável ainda não possui assinatura digital da Microsoft. Se o **Windows
-SmartScreen** bloquear a execução, clique em **Mais informações → Executar
-assim mesmo**. Para salas na rede local ou streaming P2P direto, permita o
-acesso na rede privada quando o Firewall do Windows solicitar.
-
-### macOS (Apple Silicon e Intel)
-
-- **Apple Silicon (M1 ou mais novo):** baixe `sync2gether-0.9.0-macos-arm64.dmg`.
-- **Intel (x86_64):** baixe `sync2gether-0.9.0-macos-x86_64.dmg`.
-
-Abra o `.dmg` e arraste **sync2gether.app** para a pasta **Applications**. A
-biblioteca `libmpv` e suas dependências já estão embutidas no `.app`.
-
-O aplicativo ainda não é assinado/notarizado pela Apple. Se o **Gatekeeper**
-impedir a primeira abertura, remova o atributo de quarentena no Terminal e abra
-novamente:
+Baixe o pacote e o arquivo `SHA256SUMS` em Releases e instale:
 
 ```sh
-xattr -cr /Applications/sync2gether.app
+sudo pacman -U ./sync2gether-0.9.0-1-x86_64.pkg.tar.zst   # Arch Linux
+sudo apt install ./sync2gether_0.9.0_amd64.deb            # Ubuntu 24.04
 ```
 
-Para salas na rede local ou streaming P2P direto, permita o acesso à **Rede
-Local** quando o macOS solicitar.
-
-### Arch Linux
-
-```sh
-sudo pacman -U ./sync2gether-0.9.0-1-x86_64.pkg.tar.zst
-```
-
-### Ubuntu 24.04
-
-```sh
-sudo apt install ./sync2gether_0.9.0_amd64.deb
-```
-
-No Linux, os gerenciadores instalam as dependências, incluindo libmpv. Abra
+Os gerenciadores instalam as dependências, incluindo libmpv. Os pacotes em Blood
+precisam de um driver Vulkan e de uma fonte sem serifa. Abra
 **sync2gether** pelo menu de aplicativos ou execute `sync2gether` no terminal.
 O seletor de arquivos usa o portal do desktop; em ambientes mínimos, configure
 um backend como `xdg-desktop-portal-gtk` ou `xdg-desktop-portal-kde`.
@@ -117,11 +83,8 @@ Para conferir os arquivos baixados, execute na pasta dos pacotes:
 sha256sum --ignore-missing -c SHA256SUMS
 ```
 
-No PowerShell (Windows), use `Get-FileHash <arquivo> -Algorithm SHA256`; no
-macOS, `shasum -a 256 --ignore-missing -c SHA256SUMS`.
-
 O pacote Ubuntu não é compatível com 22.04. O pacote Arch requer as bibliotecas
-de um sistema atualizado. Os binários de release não incluem o modo demo.
+de um sistema atualizado.
 
 ## Screenshots
 
@@ -176,25 +139,22 @@ controles e atalhos. Chamadas de voz podem acontecer em um aplicativo separado.
 
 ## Desenvolvimento
 
-A stack usa Rust, egui/eframe com OpenGL, Tokio, Serde e libmpv.
-O arquivo `rust-toolchain.toml` fixa a versão do Rust.
+O app, o relay e a lógica da página são escritos em
+[Blood](https://github.com/anomalyco/blood), uma linguagem ainda em fase inicial,
+com libmpv para reprodução. `scripts/blood-tools.sh` baixa e confere a versão usada.
 
-Depois de instalar as [dependências de desenvolvimento](docs/desenvolvimento.md#ambiente-de-desenvolvimento):
+Depois de instalar as [dependências de desenvolvimento](docs/desenvolvimento.md#ambiente-de-desenvolvimento),
+o comando abaixo verifica tudo e gera o app em `.cache/out/app`:
 
 ```sh
-cargo run --locked
+bash scripts/check.sh
+.cache/out/app
 ```
 
 Para explorar a interface com dados fictícios, sem carregar filmes ou abrir sockets:
 
 ```sh
-cargo run --locked --features demo -- --demo --demo-state ready
-```
-
-As verificações do projeto rodam com:
-
-```sh
-bash scripts/check.sh
+.cache/out/app --demo --demo-state ready
 ```
 
 | Guia | Conteúdo |
@@ -204,8 +164,9 @@ bash scripts/check.sh
 | [Arquitetura e sincronização](docs/arquitetura.md) | Módulos, libmpv, protocolo e correção de desvio |
 | [Salas pela internet e relay](docs/relay.md) | Código da sala, criptografia, reconexão e publicação do servidor |
 | [Convidado no navegador](docs/navegador.md) | Link para navegador, cópia própria, streaming WebRTC, limites e publicação da página |
-| [Diagnóstico](docs/diagnostico.md) | Logs, GDB e travamentos em Wayland |
-| [Empacotamento e Release](docs/empacotamento.md) | Builds para Linux, Windows e macOS |
+| [Código em Blood](blood/README.md) | Pacotes do workspace, ferramentas, testes e limites |
+| [Diagnóstico](docs/diagnostico.md) | Logs e pilhas das threads com GDB |
+| [Empacotamento e Release](docs/empacotamento.md) | Pacotes para Arch Linux e Ubuntu e imagens do servidor |
 | [Histórico de validação](docs/validacao.md) | Ambientes e cenários testados nas revisões anteriores |
 | [Notas da versão 0.9.0](docs/releases/v0.9.0.md) | Streaming por WebRTC entre apps, fluxos unificados de sala e remux pelo ffmpeg |
 | [Notas da versão 0.8.4](docs/releases/v0.8.4.md) | Streaming P2P mais confiável para navegador e celular, cache persistente e reconexão automática |
@@ -224,24 +185,12 @@ bash scripts/check.sh
 
 As instruções para agentes estão em [AGENTS.md](AGENTS.md).
 
-### Versão em Blood
-
-`blood/` tem uma versão experimental do app, do relay e da página escrita em
-[Blood](https://github.com/anomalyco/blood). Ela usa o mesmo protocolo e entra em
-salas da versão Rust, mas só foi testada em Linux x86_64 e não faz parte das
-releases. Veja [organização, comandos e limites](blood/README.md).
-
 ## Validação e limites
 
-As salas pela internet foram testadas com o relay em localhost, incluindo
-código errado, queda do enlace, reinício do relay e dois players libmpv reais
-com ~250 ms de ida e volta simulados, e com o relay publicado; veja as
-[notas da 0.2.0](docs/releases/v0.2.0.md). Os pacotes 0.1.0 foram compilados,
-instalados e exercitados em containers Arch e Ubuntu 24.04. Os testes usaram TCP em localhost, dois players libmpv com vídeo
-sintético, atraso e jitter de rede, áudio virtual e OpenGL com Xvfb/Mesa por
-software. A interface também foi revisada em CachyOS com Wayland/Hyprland.
+O código em Blood foi testado em CachyOS (Wayland, sessão oculta) e em containers
+Arch e Ubuntu 24.04, com mídia sintética e o relay em localhost: dois apps com cópia
+própria e por streaming, e o app como anfitrião de Firefox e Chrome. Veja os
+[detalhes](docs/validacao.md#versão-em-blood) e os [limites conhecidos](blood/README.md#limites).
 
-Esses cenários não comprovam saída física de áudio, descoberta por uma VPN real
-ou desempenho em GPUs diferentes.
-Filmes longos, HDR e fidelidade de cores precisam de validação adicional.
-Consulte os [detalhes da validação da release](docs/releases/v0.1.0.md#validação-e-limites).
+Não foram testados: dois PCs em redes diferentes, saída física de áudio, placas
+NVIDIA e AMD, filmes longos e HDR. A criptografia não passou por auditoria.

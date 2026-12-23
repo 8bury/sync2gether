@@ -126,9 +126,8 @@ anfitrião prepara o próximo segmento enquanto envia o atual, para a conexão
 não ficar parada entre um trecho e outro.
 
 O app do anfitrião ajusta quanto deixa pendente no canal de dados conforme a
-vazão medida: cerca de 0,75 s de dados, entre 256 KiB e 8 MiB. O limite padrão
-do `str0m` (128 KiB, contando o que já foi enviado e ainda não foi confirmado)
-deixava a vazão em uns 128 KiB por ida e volta, cerca de 5 Mbit/s com 200 ms,
+vazão medida: cerca de 0,75 s de dados, entre 256 KiB e 8 MiB. Um limite
+fixo de 128 KiB deixaria a vazão em uns 128 KiB por ida e volta, cerca de 5 Mbit/s com 200 ms,
 menos que um filme 1080p comum. Uma janela fixa grande atrasaria a resposta a
 uma busca em conexões lentas, porque os dados já enfileirados saem antes do
 trecho novo. A ordem é: os próximos 8 segmentos a
@@ -233,19 +232,17 @@ desliga o link.
 
 ## Desenvolvimento
 
+Depois de `bash scripts/check.sh`:
+
 ```sh
-bash scripts/build-web.sh               # gera target/web
-cargo run --locked -p sync2gether-relay -- \
-  --listen 127.0.0.1:7843 --ws-listen 127.0.0.1:7844 \
+SYNC2GETHER_WEB_RELAY_URL=ws://127.0.0.1:7844/relay bash scripts/build-web.sh   # gera target/web
+.cache/out/relay --listen 127.0.0.1:7843 --ws-listen 127.0.0.1:7844 \
   --ws-origin http://127.0.0.1:8000
-SYNC2GETHER_WEB_RELAY_URL=ws://127.0.0.1:7844/relay bash scripts/build-web.sh
 python3 -m http.server -d target/web 8000
-cargo run --locked -- --internet --relay 127.0.0.1:7843 --web-url http://127.0.0.1:8000
+.cache/out/app --internet --relay 127.0.0.1:7843 --web-url http://127.0.0.1:8000
 ```
 
-`scripts/build-web.sh` instala o `wasm-bindgen-cli` da versão do `Cargo.lock` em
-`target/tools` na primeira vez. Abrir o app com janela segue as regras do
-[guia de desenvolvimento](desenvolvimento.md).
+Abrir o app com janela segue as regras do [guia de desenvolvimento](desenvolvimento.md).
 
 Para revisar ou capturar telas do navegador com estados fictícios, sem conectar
 a um relay, gere o build de desenvolvimento com `--preview`:
@@ -270,68 +267,35 @@ e ignoram `?preview=`.
 
 O código fica em:
 
-- `core/`: mensagens, relógio, código da sala, máquinas de estado do anfitrião,
-  do convidado, do player e do link do relay (`host.rs`, `guest.rs`,
-  `driver.rs`, `link.rs`), handshake SPAKE2/Noise sem I/O (`secure.rs`),
-  remuxer MKV para fMP4 (`remux.rs` e `remux/parse.rs`), hashes dos blocos,
-  formato do canal de dados, conversão/deslocamento de legendas (`subtitle.rs`)
-  e tokens de tema (`theme.rs`), compilados para o app, o relay e o WebAssembly;
-- `web/src/`: os adaptadores sem I/O do convidado (`guest.rs`) e do anfitrião
-  (`host.rs`) sobre `sync2gether-core`, o servidor do canal de dados do
-  anfitrião (`host_stream.rs`), a reexportação do remuxer MKV para fMP4
-  (`remux.rs`), o cliente de blocos do streaming (`stream.rs`) e o planejador do
-  download MSE (`download.rs`: pedidos simultâneos, prioridades, limite de
-  espaço e estimativa de espera), exportados para JavaScript em `bindings.rs`;
-- `web/static/`: a página, os tokens CSS gerados a partir de `core/src/theme.rs`
-  (`tokens.css`, verificados por teste em `tests/web.rs`), o controlador do
-  anfitrião (`host.js`), o streaming WebRTC e MSE local do anfitrião
-  (`host-stream.js`), o controlador MSE (`mse.js`), o armazenamento dos
-  segmentos baixados (`segment-store.js`), o Worker de remux MKV
-  (`remux-worker.js`), os controles e
-  avisos sobre o vídeo no mesmo visual do app (`ui.js`, `subtitles.js`,
-  `style.css`), o adaptador do `<video>`, o Worker de hash e o Service Worker
-  que responde aos pedidos de trecho do vídeo;
+- `blood/room/`, `blood/secure/`, `blood/link/` e `blood/reel/`: o mesmo código do app;
+- `blood/page/`: convidado, anfitrião, cache de blocos, planejador do download e servidor
+  do canal de dados, sem I/O e testados nativamente;
+- `blood/web/`: as exportações para WebAssembly e o JavaScript que as carrega;
+- `web/static/`: a página, os tokens CSS gerados a partir de `blood/room/theme.blood`
+  (`tokens.css`, conferidos por `scripts/check.sh`), o controlador do anfitrião
+  (`host.js`), o streaming WebRTC e MSE local do anfitrião (`host-stream.js`), o
+  controlador MSE (`mse.js`), o armazenamento dos segmentos baixados
+  (`segment-store.js`), o Worker de remux MKV (`remux-worker.js`), os controles e avisos
+  sobre o vídeo (`ui.js`, `subtitles.js`, `style.css`), o adaptador do `<video>`, o Worker
+  de hash e o Service Worker que responde aos pedidos de trecho do vídeo;
 - `web/preview/`: fixtures e ponto de entrada usados apenas com
   `scripts/build-web.sh --preview` para revisão visual e capturas em `.cache/`;
-- `src/stream/` (`webrtc.rs`, `guest.rs`, `nat.rs`, `ffmpeg.rs`, `remux.rs`) e
-  `src/runtime/stream.rs`: o streaming P2P unificado no app com `str0m`, CLI
-  `ffmpeg`/`ffprobe` e reempacotamento incremental em fMP4 via `core::remux`.
+- `blood/stream/` e `blood/kitchen/`: o streaming no app e a conversão com ffmpeg.
 
 Testes:
 
-- `tests/web.rs`: relay real com WebSocket, anfitrião real e o convidado do
-  navegador compilado nativamente (código errado, origem recusada, relógio,
-  preparação, início agendado, reconexão, compatibilidade de protocolo e saída);
-- `tests/web_host.rs`: relay real com WebSocket (`Host`/`Accept`/`Alive` e
-  limites), anfitrião do navegador compilado nativamente contra convidado de
-  desktop e contra convidado do navegador (criação de sala, código errado,
-  início em sincronia, pausa, seek, retomada com `INTRO_RESUME` e reconexão do
-  controle do relay);
-- `tests/web_stream.rs`: WebRTC do anfitrião contra um cliente `str0m` em
-  localhost, com tabela de hashes, blocos verificados, pedidos simultâneos
-  entregues na ordem, recusa e cancelamento, e um link simulado de 200 ms de
-  ida e volta e 20 Mbit/s, que precisa passar de duas vezes o teto de 128 KiB
-  por ida e volta;
-- `tests/web_host_stream.rs`: servidor do canal de dados do anfitrião do
-  navegador, incluindo o preparo do próximo segmento enquanto o anterior sai;
-- `tests/remux.rs`: reempacotamento incremental de MKV sintético com H.264 e
-  duas faixas AC-3, índice de quadros-chave, timestamps `tfdt`, troca de faixa
-  de áudio, fallback sem `ffmpeg`/`ffprobe` e entrega pelo canal de dados WebRTC;
-- `bash scripts/test-browser.sh`: Firefox headless (WebDriver BiDi) e Chrome
-  ou Chromium headless (DevTools) contra o runtime real do anfitrião com um
-  MP4 sintético (H.264 e AAC) nos dois modos e um MKV sintético (H.264 com duas
-  faixas AC-3) via MSE com busca para trecho não carregado, troca de faixa de
-  áudio, download do filme inteiro para o armazenamento da página e limpeza
-  desse armazenamento ao sair da sala. Requer Firefox, ffmpeg com libx264 e libmpv; sem Chrome (ou
-  `SYNC2GETHER_TEST_CHROME`), os casos do Chrome são pulados. Não faz parte do
-  `check.sh`. Com `SYNC2GETHER_TEST_PUBLIC_URL=https://sync2gether.pedrosales.dev`,
-  os mesmos casos usam a página publicada e o relay padrão, para conferir a
-  publicação.
+- `blood test page`: papéis, download, cache e protocolo do canal de dados;
+- `tests/page.sh`: a página compilada contra respostas gravadas da 0.9.0, partes de cada
+  filme iguais às do app e duas páginas numa sala pelo relay (código errado, início em
+  sincronia, pausa, salto, streaming, queda e volta de cada lado);
+- `tests/web.sh`: app como anfitrião de Firefox e Chrome reais, com um MKV sintético com
+  duas faixas AC-3 e legendas SRT e ASS: conversão, início em sincronia, legendas, salto,
+  troca de áudio e filme inteiro baixado.
 
 ## Validação
 
 Em CachyOS (Arch) e Ubuntu 24.04, com relay e anfitrião em localhost, os casos
-de `scripts/test-browser.sh` passaram no Firefox e no Chrome headless: a página
+de navegador da versão em Rust (0.9.0) passaram no Firefox e no Chrome headless: a página
 entra pelo link, tira o código da barra de endereço, confere a cópia local ou
 recebe o filme por WebRTC (tanto MP4 direto quanto MKV com duas faixas AC-3 via
 MSE, incluindo busca para posição não carregada e troca de faixa de áudio),

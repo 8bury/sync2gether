@@ -1,49 +1,20 @@
 #!/usr/bin/env bash
+# Uso: bash scripts/build-web.sh [--preview] [SAÍDA]
+# Gera a página do navegador. --preview inclui os cenários fictícios de web/preview.
 set -euo pipefail
-
-cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
-
+root=$(cd "$(dirname "$0")/.." && pwd)
 preview=0
-out=target/web
-for arg in "$@"; do
-  case $arg in
-    --preview) preview=1 ;;
-    -*) echo "Opção desconhecida: $arg" >&2; exit 2 ;;
-    *) out=$arg ;;
-  esac
-done
+if [[ ${1:-} == --preview ]]; then
+  preview=1
+  shift
+fi
+if [[ ${1:-} == -* ]]; then
+  echo "Opção desconhecida: $1" >&2
+  exit 2
+fi
+out=$(realpath -m "${1:-$root/target/web}")
 relay_url=${SYNC2GETHER_WEB_RELAY_URL:-}
-tools=target/tools
-bindgen_version=$(awk '/^name = "wasm-bindgen"$/ { getline; gsub(/version = |"/, ""); print; exit }' Cargo.lock)
-
-if ! "$tools/bin/wasm-bindgen" --version 2>/dev/null | grep -qx "wasm-bindgen $bindgen_version"; then
-  CARGO_TARGET_DIR=target/tools-build cargo install --locked wasm-bindgen-cli \
-    --version "$bindgen_version" --root "$tools"
-fi
-
-target_dir=$(cargo metadata --format-version 1 --no-deps | sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p')
-target_dir=${target_dir:-${CARGO_TARGET_DIR:-target}}
-cargo build --locked --release -p sync2gether-web --target wasm32-unknown-unknown
-
-rm -rf -- "$out"
-mkdir -p -- "$out/pkg" "$out/fonts"
-"$tools/bin/wasm-bindgen" --target web --no-typescript --out-dir "$out/pkg" \
-  "$target_dir/wasm32-unknown-unknown/release/sync2gether_web.wasm"
-cp web/static/*.html web/static/*.css web/static/*.js "$out/"
-if [[ $preview -eq 1 ]]; then
-  cp web/preview/*.css web/preview/*.js "$out/"
-  awk '{
-    if ($0 ~ /<script type="module" src="main\.js"><\/script>/) {
-      print "  <link rel=\"stylesheet\" href=\"preview.css\">"
-      print "  <script type=\"module\" src=\"preview.js\"></script>"
-    } else {
-      print
-    }
-  }' "$out/index.html" > "$out/index.html.tmp"
-  mv "$out/index.html.tmp" "$out/index.html"
-fi
-cp assets/fonts/Geist-Regular.ttf assets/fonts/Geist-Medium.ttf \
-  assets/fonts/GeistMono-Regular.ttf assets/fonts/LICENSE "$out/fonts/"
+source "$root/scripts/blood-tools.sh"
 case $relay_url in
   '' | ws://* | wss://*) ;;
   *) echo "SYNC2GETHER_WEB_RELAY_URL precisa começar com ws:// ou wss://" >&2; exit 2 ;;
@@ -52,5 +23,17 @@ if [[ $relay_url == *[\"\\\']* ]]; then
   echo "SYNC2GETHER_WEB_RELAY_URL contém caracteres inválidos" >&2
   exit 2
 fi
+rm -rf -- "$out/pkg" "$out"/preview.*
+mkdir -p "$out/pkg" "$out/fonts"
+(cd "$root/blood" && blood build web --target wasm32-unknown-unknown --emit cdylib -o "$out/pkg/sync2gether_web.wasm" </dev/null)
+chmod 644 "$out/pkg/sync2gether_web.wasm"
+cp "$root"/blood/web/js/* "$out/pkg/"
+cp "$root"/web/static/*.html "$root"/web/static/*.css "$root"/web/static/*.js "$out/"
+if ((preview)); then
+  cp "$root"/web/preview/*.css "$root"/web/preview/*.js "$out/"
+  sed -i 's#^.*<script type="module" src="main\.js"></script>.*$#  <link rel="stylesheet" href="preview.css">\n  <script type="module" src="preview.js"></script>#' "$out/index.html"
+fi
+cp "$root"/assets/fonts/Geist-Regular.ttf "$root"/assets/fonts/Geist-Medium.ttf \
+  "$root"/assets/fonts/GeistMono-Regular.ttf "$root"/assets/fonts/LICENSE "$out/fonts/"
 printf 'export const RELAY_URL = "%s";\n' "$relay_url" > "$out/config.js"
 echo "Página gerada em $out"

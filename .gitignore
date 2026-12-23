@@ -5,6 +5,4 @@
 /prototype/dist/
 
 /blood/.blood/
-/blood/interop/target/
-/blood/interop/node_modules/
 __pycache__/

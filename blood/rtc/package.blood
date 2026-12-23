@@ -1,6 +1,5 @@
 Package {
     name: "rtc"
-    entry: "rtc.probe.main"
     ffi: Ffi {
         symbols: ["s2g_rtc_*", "rtc*"]
         common: Link { c_sources: ["shim.c"], c_flags: ["-std=c23", "-Wall", "-Wextra"] }

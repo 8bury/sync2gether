@@ -41,8 +41,8 @@ A digitação aceita maiúsculas, acentos e espaços no lugar dos hífens.
 
 ## Segurança
 
-- O transporte até o relay usa **TLS** (`rustls` com `ring` e raízes
-  `webpki-roots`), autenticando o certificado e o nome do servidor e protegendo
+- O transporte até o relay usa **TLS 1.3** (pacote `tls` do Blood, com
+  as raízes do sistema), autenticando o certificado e o nome do servidor e protegendo
   em trânsito o canal de controle (`Host`, `Accept`, `Join`, `Alive`), o número
   da sala e o segredo de 128 bits do anfitrião. Certificados não confiáveis ou
   com nome incompatível são recusados sem downgrade para TCP puro.
@@ -87,7 +87,7 @@ agendado já se ajusta ao RTT medido, que inclui esse desvio.
 ## Protocolo do relay
 
 Mensagens de controle em JSON com prefixo de tamanho de 32 bits, até 1 KiB,
-versionadas por `sync2gether_relay::VERSION` (independente do protocolo da sala):
+versionadas por `VERSION` em `blood/room/relay.blood` (independente do protocolo da sala):
 
 | Conexão | Pedido | Resposta |
 | --- | --- | --- |
@@ -97,8 +97,7 @@ versionadas por `sync2gether_relay::VERSION` (independente do protocolo da sala)
 
 O segredo do anfitrião tem 128 bits aleatórios e trafega protegido pelo TLS
 entre cliente e relay. Sem ele, ninguém assume o número nem aceita entradas na
-sala. Quando o TLS nativo está ativo no relay, o handshake TLS tem timeout de
-5 s antes do primeiro quadro de controle para evitar esgotamento de vagas.
+sala. O handshake TLS tem prazo de 5 s para evitar esgotamento de vagas.
 
 Limites padrão: 4096 conexões, 32 por IP, 10 000 salas, 8 salas por IP, 4
 entradas pendentes e 2 conexões pareadas por sala, 256 KiB/s por sentido e
@@ -138,23 +137,17 @@ só com contadores agregados.
 
 ## Executar localmente
 
-Sem certificados (TCP puro, padrão para `127.0.0.1` e `localhost`):
+Sem certificados (TCP puro, padrão para `127.0.0.1` e `localhost`), depois de
+`bash scripts/check.sh`:
 
 ```sh
-cargo run --locked -p sync2gether-relay -- --listen 127.0.0.1:7843
-cargo run --locked -- --internet --relay 127.0.0.1:7843
-cargo run --locked -- --code 4821-gato-lua --relay 127.0.0.1:7843
+.cache/out/relay --listen 127.0.0.1:7843
+.cache/out/app --internet --relay 127.0.0.1:7843
+.cache/out/app --code 4821-gato-lua --relay 127.0.0.1:7843
 ```
 
-Com TLS nativo no relay (`--tls-cert` e `--tls-key`, ou `RELAY_TLS_CERT` e
-`RELAY_TLS_KEY`; informar apenas um dos dois encerra com erro):
-
-```sh
-cargo run --locked -p sync2gether-relay -- \
-  --listen 0.0.0.0:7843 \
-  --tls-cert /caminho/para/fullchain.pem \
-  --tls-key /caminho/para/privkey.pem
-```
+O executável também aceita `--tls-cert` e `--tls-key`, só para testes: o TLS do Blood
+não é indicado para um servidor público e só fala TLS 1.3.
 
 Para forçar TLS ou TCP explicitamente no cliente, use `tls://host:7843` ou
 `tcp://host:7843`.
@@ -163,37 +156,31 @@ Abrir janelas segue as regras do [guia de desenvolvimento](desenvolvimento.md).
 
 ## Publicar com Docker e Coolify
 
-A imagem usa um binário estático em `FROM scratch`, rodando como usuário sem
-privilégios (`65534:65534`):
-
 ```sh
 docker build -f relay/Dockerfile -t sync2gether-relay .
+bash tests/relay.sh sync2gether-relay
 ```
 
-Há duas formas suportadas de terminar TLS em produção:
+A imagem tem o relay e um HAProxy, e roda sem privilégios (`65534:65534`). Monte os
+arquivos PEM do certificado e da chave, legíveis por esse usuário, e informe os dois:
 
-1. **TLS nativo no `sync2gether-relay`**: monte os arquivos PEM do certificado
-   e da chave privada no container (legíveis pelo UID `65534`) e configure
-   `RELAY_TLS_CERT` e `RELAY_TLS_KEY` (ou `--tls-cert` / `--tls-key`),
-   publicando a porta `7843:7843`:
+```sh
+docker run --rm -p 7843:7843 \
+  -v /etc/certs:/certs:ro \
+  -e RELAY_TLS_CERT=/certs/fullchain.pem \
+  -e RELAY_TLS_KEY=/certs/privkey.pem \
+  sync2gether-relay
+```
 
-   ```sh
-   docker run --rm -p 7843:7843 \
-     -v /etc/certs:/certs:ro \
-     -e RELAY_TLS_CERT=/certs/fullchain.pem \
-     -e RELAY_TLS_KEY=/certs/privkey.pem \
-     sync2gether-relay
-   ```
+O HAProxy termina o TLS (1.2 e 1.3) na porta `7843` e repassa o fluxo ao relay, que só
+escuta dentro do container (`RELAY_INNER_LISTEN`, padrão `127.0.0.1:7844`). O
+certificado é lido ao iniciar: reinicie o container depois de renová-lo.
 
-2. **Proxy com terminação TLS TCP (Coolify / Traefik / Caddy)**: omita
-   `RELAY_TLS_CERT` e `RELAY_TLS_KEY` para que o `sync2gether-relay` escute em
-   TCP puro na rede interna, enquanto o proxy termina TLS na porta `7843`
-   (por exemplo, um router TCP com TLS/ACME no Traefik ou o módulo `layer4`
-   do Caddy) e encaminha o fluxo TCP para o container do relay:
-
-   ```sh
-   docker run --rm -p 127.0.0.1:7843:7843 sync2gether-relay
-   ```
+Sem as duas variáveis, a imagem roda só o relay, em TCP puro, para uso local ou atrás
+de outro proxy TLS (Traefik ou Caddy). Nesse caso, ligue o PROXY protocol v1 no proxy
+e defina `RELAY_PROXY_PROTOCOL=1` (ou `--proxy-protocol`). Sem isso, todos os clientes
+parecem vir do endereço do proxy e dividem os mesmos limites. Com a opção, o relay só
+aceita conexões de endereços locais ou privados que se apresentem assim.
 
 Para receber navegadores, defina também `RELAY_WS_LISTEN=0.0.0.0:8080` e
 publique essa porta atrás do proxy HTTPS (ou pelo container `web/Dockerfile`,
@@ -203,9 +190,7 @@ No Coolify, a aplicação usa este repositório com o build pack Dockerfile:
 
 - base directory `/` e Dockerfile `/relay/Dockerfile`;
 - sem proxy HTTP e sem health check HTTP (o protocolo não é HTTP);
-- ou exponha `7843:7843` diretamente com TLS nativo (`RELAY_TLS_CERT` e
-  `RELAY_TLS_KEY`), ou configure um router TCP com terminação TLS (Traefik/Caddy)
-  na porta `7843` apontando para o serviço interno em TCP puro.
+- porta `7843:7843`, com o certificado montado e `RELAY_TLS_CERT` e `RELAY_TLS_KEY`.
 
 O registro DNS do relay precisa apontar direto para o servidor. Com Cloudflare,
 use o modo **somente DNS** (nuvem cinza): o proxy da Cloudflare só repassa HTTP.
@@ -213,10 +198,3 @@ Libere `7843/tcp` em firewalls do servidor ou do provedor.
 
 Um reinício do relay derruba as conexões por alguns segundos; as salas se
 recompõem sozinhas, como descrito em [Reconexão](#reconexão).
-
-## Relay em Blood
-
-`blood/relay/Dockerfile` gera a mesma imagem a partir da [versão em
-Blood](../blood/README.md), com as mesmas opções, variáveis e portas. O TLS nativo
-dela só aceita TLS 1.3 e não é indicado para produção; use a forma 2, com um proxy
-terminando TLS. O relay publicado continua sendo o de Rust.

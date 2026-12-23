@@ -1,6 +1,8 @@
 # Histórico de validação
 
-Registro das revisões anteriores. Cada etapa informa o ambiente e os cenários exercitados; consulte também a [validação dos pacotes 0.1.0](releases/v0.1.0.md#validação-e-limites).
+Registro das revisões anteriores. As seções até **Versão em Blood** descrevem o app em
+Rust, até a 0.9.0. Cada etapa informa o ambiente e os cenários exercitados; consulte
+também a [validação dos pacotes 0.1.0](releases/v0.1.0.md#validação-e-limites).
 
 [Voltar ao README](../README.md)
 
@@ -74,16 +76,18 @@ conteúdo é específica deste aplicativo.
 Validada em dezembro de 2026 em CachyOS (Wayland, sessão oculta), com mídia
 sintética e tudo em localhost:
 
-- testes dos pacotes com `scripts/check-blood.sh`;
+- testes dos pacotes com `scripts/check.sh`;
 - imagens e pacotes de som de cada segmento comparados com o filme de origem, em
   24 filmes sintéticos pela página e 25 com ffmpeg;
 - dois apps com janela: criação de sala, play, pausa e saltos com cópia própria e
   por streaming;
 - app como anfitrião de Firefox e Chrome: conversão de MKV, legendas SRT e ASS,
   salto, troca de áudio e filme inteiro baixado;
-- os 15 testes de `tests/browser.rs` com a página em Blood, e salas misturando
-  página Rust e página Blood nos dois papéis;
-- testes de rede e de relay do Rust com as conexões e o relay em Blood;
+- antes da remoção do Rust: seus 15 testes de navegador com a página em Blood, salas
+  misturando as duas páginas nos dois papéis, e seus testes de rede e de relay com as
+  conexões e o relay em Blood;
+- imagem do relay com TLS terminado pelo HAProxy: salas, TLS 1.2 e 1.3 e limites por
+  cliente;
 - pacotes instalados e abertos com um filme em containers Arch e Ubuntu 24.04,
   com X11 virtual e Vulkan por software.
 

@@ -9,5 +9,5 @@ Os arquivos originais foram obtidos da versão 1.9.2 publicada em
 modificados.
 
 As fontes são incorporadas no executável para manter a tipografia nos temas
-claro e escuro, sem depender das fontes instaladas no computador. As fontes
-padrão do egui continuam como alternativas para caracteres ausentes.
+claro e escuro, sem depender das fontes instaladas no computador. Caracteres
+ausentes usam as fontes instaladas.

@@ -210,4 +210,8 @@ test "a request with anything beside it is refused" {
     assert (try Message.decode("{\"Request\":{\"Seek\":1.5}}")).is_ok()
     assert (try Message.decode("{\"Request\":\"Play\",\"extra\":1}")).is_err()
     assert (try Message.decode("{\"Request\":{\"Seek\":1.5,\"extra\":1}}")).is_err()
+    assert (try Message.decode("{\"\\u0052equest\":\"Play\"}")).is_ok()
+    for text in ["\"Bye\" x", "{\"StreamStop\":{\"id\":7}} x", "{\"StreamStop\":{\"id\":7},\"Request\":\"Play\"}", "{\"Request\":\"Play\"} x", "{", "{\"", "", "{}"] {
+        assert (try Message.decode(text)).is_err()
+    }
 }

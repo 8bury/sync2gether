@@ -69,7 +69,20 @@ pub fn Message.encode(m: Message) -> str {
     }
 }
 
+priv fn may_be_request(bytes: [u8]) -> bool {
+    let at = std.json.skip_ws(bytes, 0)
+    if at >= bytes.len() || bytes[at] != '{' { return false }
+    at = std.json.skip_ws(bytes, at + 1) + 1
+    let from = at
+    while at < bytes.len() && bytes[at] != '"' {
+        if bytes[at] == '\\' { return true }
+        at += 1
+    }
+    from < at && bytes[from..at] == b"Request"
+}
+
 pub fn Message.decode(bytes: [u8]) -> Message fails { std.json.Bad } {
+    if !may_be_request(bytes) { return std.json.decode_bytes<Message>(bytes)? }
     let end: u64 = 0
     std.json.skip_value(bytes, mut end)?
     end = std.json.skip_ws(bytes, end)

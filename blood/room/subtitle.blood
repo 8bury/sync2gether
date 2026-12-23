@@ -90,7 +90,8 @@ priv fn push_timing(mut out: str, start_ms: i64, end_ms: i64, settings: str) {
 }
 
 priv fn convert_srt(text: str) -> str fails { Error } {
-    let out = "WEBVTT\n\n"
+    let out = std.text.with_capacity(text.len() + 64)
+    out.push("WEBVTT\n\n")
     let cues: u64 = 0
     let lines = text.lines()
     let at: u64 = 0
@@ -238,7 +239,14 @@ priv fn classify_tag(body: str) -> Tag {
     }
 }
 
+priv fn is_plain(line: str) -> bool {
+    let bytes: [u8] = line
+    for b in bytes { if b == '<' || b == '>' || b == '&' || b == '{' { return false } }
+    true
+}
+
 priv fn sanitize_srt_line(line: str) -> str {
+    if is_plain(line) { return line.clone() }
     let text = strip_ass_tags(line)
     let out = std.text.with_capacity(text.len())
     let start: u64 = 0

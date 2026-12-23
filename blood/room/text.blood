@@ -11,7 +11,20 @@ pub fn has_control(s: str) -> bool {
     false
 }
 
+priv fn is_ascii_space(b: u8) -> bool { b == ' ' || (b >= '\t' && b <= '\r') }
+
 pub fn trim(s: str) -> str {
+    let bytes: [u8] = s
+    let from: u64 = 0
+    let to = bytes.len()
+    while from < to && is_ascii_space(bytes[from]) { from += 1 }
+    while to > from && is_ascii_space(bytes[to - 1]) { to -= 1 }
+    if from == to { return "" }
+    if bytes[from] < 0x80 && bytes[to - 1] < 0x80 { return s[from..to].clone() }
+    trim_wide(s[from..to])
+}
+
+priv fn trim_wide(s: str) -> str {
     let first: Option<u64> = .None
     let last: u64 = 0
     let at: u64 = 0

@@ -38,8 +38,8 @@ priv fn password_to_scalar(password: [u8]) -> [u8; 32] needs { Sodium } fails { 
     let okm: [u8; 48] = [0; 48]
     let wide: [u8; 64] = [0; 64]
     let scalar: [u8; 32] = [0; 32]
-    if Sodium.hkdf_extract(mut prk, b"", password) != 0 { fail .Unavailable }
-    if Sodium.hkdf_expand(mut okm, b"SPAKE2 pw", prk) != 0 { fail .Unavailable }
+    std.crypto.hkdf_sha256_extract_into(b"", password, mut prk)
+    std.crypto.hkdf_sha256_expand_into(prk, b"SPAKE2 pw", mut okm) catch { _ => fail .Unavailable }
     for i in 0..48u64 { wide[47 - i] = okm[i] }
     Sodium.scalar_reduce(mut scalar, wide)
     Sodium.wipe(mut prk)

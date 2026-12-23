@@ -72,7 +72,7 @@ tools_datachannel() {
   [[ -e /usr/include/rtc/rtc.h || -f $home/lib/libdatachannel.so ]] && return
   local source=$tools_dir/datachannel-source
   rm -rf "$source"
-  git clone --quiet --depth 1 --branch "$datachannel_version" --recurse-submodules --shallow-submodules \
+  git -c advice.detachedHead=false clone --quiet --depth 1 --branch "$datachannel_version" --recurse-submodules --shallow-submodules \
     https://github.com/paullouisageneau/libdatachannel.git "$source"
   [[ $(git -C "$source" rev-parse HEAD) == "$datachannel_commit" ]] || {
     echo "Commit inesperado no libdatachannel $datachannel_version" >&2
@@ -98,7 +98,10 @@ tools_linker() {
 
 datachannel_commit=443f6934d9007eb7076ab7825ba330f355fcbead
 mkdir -p "$tools_dir"
-[[ ${1:-} == paths ]] || tools_compiler
+if [[ ${1:-} != paths ]]; then
+  tools_compiler
+  (cd "$tools_root/blood" && blood pkg fetch </dev/null >/dev/null)
+fi
 if [[ ${1:-} == app ]]; then
   tools_wgpu
   tools_datachannel

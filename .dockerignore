@@ -3,3 +3,6 @@
 /prototype/node_modules/
 /prototype/dist/
 .git
+/blood/.blood/
+/blood/interop/target/
+/blood/interop/node_modules/

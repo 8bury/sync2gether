@@ -7,7 +7,7 @@ arch=('x86_64')
 url='https://github.com/8bury/sync2gether'
 license=('MIT')
 depends=('glibc' 'gcc-libs' 'mpv' 'libdatachannel>=0.24' 'libsodium' 'wayland' 'libxkbcommon' 'libxcb'
-         'harfbuzz' 'fontconfig' 'freetype2' 'dbus' 'vulkan-icd-loader' 'vulkan-driver' 'xdg-desktop-portal')
+         'harfbuzz' 'fontconfig' 'freetype2' 'dbus' 'vulkan-icd-loader' 'vulkan-driver' 'ttf-font' 'xdg-desktop-portal')
 optdepends=('ffmpeg: conversão de filmes para quem assiste pelo navegador'
             'xdg-desktop-portal-gtk: seletor de arquivos em ambientes GTK'
             'xdg-desktop-portal-kde: seletor de arquivos em ambientes KDE')

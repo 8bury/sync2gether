@@ -59,7 +59,7 @@ Priority: optional
 Architecture: amd64
 Maintainer: 8bury <8bury@users.noreply.github.com>
 Installed-Size: $size
-Depends: $needed, libmpv2, libvulkan1, mesa-vulkan-drivers | vulkan-icd, xdg-desktop-portal
+Depends: $needed, libmpv2, libvulkan1, mesa-vulkan-drivers | vulkan-icd, fonts-dejavu-core | fonts-noto-core, xdg-desktop-portal
 Recommends: ffmpeg, xdg-desktop-portal-gtk | xdg-desktop-portal-kde
 Homepage: https://github.com/8bury/sync2gether
 Description: Watch local movies in sync over the internet or LAN

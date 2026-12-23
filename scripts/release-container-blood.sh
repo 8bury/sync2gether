@@ -1,14 +1,17 @@
 #!/usr/bin/env bash
-# Compila, empacota, instala e abre a versão Blood num container Arch ou Ubuntu 24.04.
+# Verifica, compila, empacota, instala e abre a versão Blood num container Arch ou Ubuntu 24.04.
+# SKIP_CHECKS=1 pula as verificações e só gera e testa o pacote.
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 kind=${1:?Uso: bash scripts/release-container-blood.sh arch|deb}
+skip=${SKIP_CHECKS:-0}
 
 case "$kind" in
   arch)
-    pacman -Syu --noconfirm --needed git clang python python-xlib curl mpv ffmpeg libdatachannel libsodium wayland \
-      libxkbcommon libxcb harfbuzz fontconfig freetype2 dbus vulkan-icd-loader vulkan-swrast xdg-desktop-portal \
+    pacman -Syu --noconfirm --needed git clang lld python python-xlib curl mpv ffmpeg libdatachannel libsodium wayland \
+      libxkbcommon libxcb harfbuzz fontconfig freetype2 dbus vulkan-icd-loader vulkan-swrast ttf-dejavu xdg-desktop-portal \
       xorg-server-xvfb xorg-xauth pulseaudio
+    ((skip)) || bash scripts/check-blood.sh
     id release-builder &>/dev/null || useradd --system --create-home release-builder
     bash scripts/package-blood.sh arch build
     chown -R release-builder target
@@ -18,10 +21,11 @@ case "$kind" in
   deb)
     export DEBIAN_FRONTEND=noninteractive SYNC2GETHER_CLANG=clang-19
     apt-get update
-    apt-get install -y --no-install-recommends -o Acquire::Retries=5 build-essential clang-19 cmake curl ca-certificates \
+    apt-get install -y --no-install-recommends -o Acquire::Retries=5 build-essential clang-19 lld-19 cmake curl ca-certificates \
       dpkg-dev git python3 python3-xlib libssl-dev libsodium-dev libwayland-dev libxkbcommon-dev libxcb1-dev \
       libxcb-randr0-dev libharfbuzz-dev libfontconfig-dev libfreetype-dev libdbus-1-dev libmpv-dev ffmpeg pulseaudio \
       pulseaudio-utils xvfb xauth
+    ((skip)) || bash scripts/check-blood.sh
     bash scripts/package-blood.sh deb
     apt-get install -y ./target/dist-blood/sync2gether_*_amd64.deb
     ;;

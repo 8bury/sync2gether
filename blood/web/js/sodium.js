@@ -27,8 +27,6 @@ export function cryptoImports(memory) {
   const scalar = "crypto_core_ed25519_scalar_";
   const seal = "crypto_aead_chacha20poly1305_ietf_encrypt";
   const open = "crypto_aead_chacha20poly1305_ietf_decrypt";
-  const extract = "crypto_kdf_hkdf_sha256_extract";
-  const expand = "crypto_kdf_hkdf_sha256_expand";
   const setLength = (at, value) => {
     if (at) new DataView(memory().buffer).setBigUint64(at >>> 0, BigInt(value), true);
   };
@@ -55,12 +53,6 @@ export function cryptoImports(memory) {
       call("crypto_scalarmult_curve25519_base", [out(r, 32), into(n, 32)])
     ),
     crypto_hash_sha256: (r, data, size) => call("crypto_hash_sha256", [out(r, 32), into(data, size), BigInt(size)]),
-    [extract]: (r, salt, saltSize, key, keySize) => (
-      call(extract, [out(r, 32), into(salt, saltSize), saltSize, into(key, keySize), keySize])
-    ),
-    [expand]: (r, size, info, infoSize, key) => (
-      call(expand, [out(r, size), size, into(info, infoSize), infoSize, into(key, 32)])
-    ),
     [seal]: (r, length, plain, size, ad, adSize, _, nonce, key) => {
       setLength(length, size + 16);
       return call(seal, [

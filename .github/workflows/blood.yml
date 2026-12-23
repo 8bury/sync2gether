@@ -1,0 +1,54 @@
+name: Blood
+
+on:
+  push:
+    branches: [blood]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: blood-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - format: deb
+            image: ubuntu:24.04
+          - format: arch
+            image: archlinux:base-devel
+    runs-on: ubuntu-24.04
+    container:
+      image: ${{ matrix.image }}
+      options: --init
+    timeout-minutes: 45
+    steps:
+      - name: Dependências do checkout
+        run: |
+          if [ '${{ matrix.format }}' = arch ]; then
+            pacman -Syu --noconfirm git
+          else
+            apt-get update
+            apt-get install -y --no-install-recommends git ca-certificates
+          fi
+      - uses: actions/checkout@v7
+      - name: Verificar, empacotar e testar o pacote instalado
+        run: bash scripts/release-container-blood.sh '${{ matrix.format }}'
+      - uses: actions/upload-artifact@v7
+        with:
+          name: sync2gether-blood-${{ matrix.format }}
+          path: target/dist-blood/*
+          if-no-files-found: error
+
+  images:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - run: docker build -f blood/relay/Dockerfile -t sync2gether-relay-blood .
+      - run: docker build -f blood/web/Dockerfile -t sync2gether-web-blood .

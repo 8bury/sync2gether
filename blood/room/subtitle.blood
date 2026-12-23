@@ -1,0 +1,496 @@
+namespace room.subtitle
+
+@derive(Copy, Eq, Show)
+pub enum Error {
+    TooLarge
+    Empty
+    InvalidFormat
+    InvalidName
+}
+
+priv const CP1252_EXTRA: [u32; 32] = [
+    0x20ac, 0xfffd, 0x201a, 0x0192, 0x201e, 0x2026, 0x2020, 0x2021, 0x02c6, 0x2030, 0x0160, 0x2039, 0x0152, 0xfffd,
+    0x017d, 0xfffd, 0xfffd, 0x2018, 0x2019, 0x201c, 0x201d, 0x2022, 0x2013, 0x2014, 0x02dc, 0x2122, 0x0161, 0x203a,
+    0x0153, 0xfffd, 0x017e, 0x0178,
+]
+
+pub fn decode_bytes(bytes: [u8]) -> str fails { Error } {
+    if bytes.len() == 0 { fail .Empty }
+    if bytes.len() > room.MAX_SUBTITLE_BYTES { fail .TooLarge }
+    if (try std.text.from_utf8_slice(bytes)) is .Ok(text) { return text.clone() }
+    let out = std.text.with_capacity(bytes.len())
+    for i in 0..bytes.len() {
+        let b = bytes[i]
+        let c = if b >= 0x80 && b <= 0x9f { CP1252_EXTRA[(b - 0x80).to_u64()] } else { b.to_u32() }
+        std.text.push_scalar(mut out, c)
+    }
+    out
+}
+
+pub fn to_webvtt(input: str) -> str fails { Error } {
+    if input.len() > room.MAX_SUBTITLE_BYTES { fail .TooLarge }
+    let start: u64 = if input.starts_with("\u{feff}") { 3 } else { 0 }
+    let text = room.trim(normalize_newlines(input[start..]))
+    if text.is_empty() { fail .Empty }
+    let vtt = if is_webvtt(text) { normalize_webvtt(text)? } else { convert_srt(text)? }
+    if vtt.len() > room.MAX_SUBTITLE_BYTES { fail .TooLarge }
+    vtt
+}
+
+pub fn from_bytes(bytes: [u8]) -> str fails { Error } { to_webvtt(decode_bytes(bytes)?)? }
+
+priv fn normalize_newlines(input: str) -> str {
+    let out = std.text.with_capacity(input.len())
+    let start: u64 = 0
+    let at: u64 = 0
+    while at < input.len() {
+        let b = input.byte(at)
+        if b != '\r' && b != 0 {
+            at += 1
+            continue
+        }
+        out.push(input[start..at])
+        if b == '\r' && !(at + 1 < input.len() && input.byte(at + 1) == '\n') { out.push("\n") }
+        at += 1
+        start = at
+    }
+    out.push(input[start..])
+    out
+}
+
+priv fn is_webvtt(text: str) -> bool {
+    if !text.starts_with("WEBVTT") { return false }
+    if text.len() == 6 { return true }
+    let next = text.byte(6)
+    next == '\n' || next == ' ' || next == '\t'
+}
+
+priv fn normalize_webvtt(text: str) -> str fails { Error } {
+    if !text.lines().any({ line => parse_timing(line).is_some() }) { fail .InvalidFormat }
+    let out = text.clone()
+    if !out.ends_with("\n") { out.push("\n") }
+    out
+}
+
+priv fn timing_index(lines: Vec<str>, from: u64, to: u64) -> Option<u64> {
+    for i in from..std.num.min(from + 2, to) {
+        if parse_timing(lines[i]).is_some() { return .Some(i) }
+    }
+    .None
+}
+
+priv fn push_timing(mut out: str, start_ms: i64, end_ms: i64, settings: str) {
+    out.push(format_time(start_ms))
+    out.push(" --> ")
+    out.push(format_time(end_ms))
+    if !settings.is_empty() {
+        out.push(" ")
+        out.push(settings)
+    }
+}
+
+priv fn convert_srt(text: str) -> str fails { Error } {
+    let out = "WEBVTT\n\n"
+    let cues: u64 = 0
+    let lines = text.lines()
+    let at: u64 = 0
+    while at < lines.len() {
+        if room.is_blank(lines[at]) {
+            at += 1
+            continue
+        }
+        let from = at
+        while at < lines.len() && !room.is_blank(lines[at]) { at += 1 }
+        let .Some(index) = timing_index(lines, from, at) else { continue }
+        let .Some(timing) = parse_timing(lines[index]) else { continue }
+        if index + 1 == at { continue }
+        if cues > 0 { out.push("\n") }
+        push_timing(mut out, timing.start_ms, timing.end_ms, timing.settings)
+        out.push("\n")
+        for i in index + 1..at {
+            out.push(sanitize_srt_line(lines[i]))
+            out.push("\n")
+        }
+        cues += 1
+    }
+    if cues == 0 { fail .InvalidFormat }
+    out
+}
+
+priv struct Timing {
+    start_ms: i64
+    end_ms: i64
+    settings: str
+}
+
+priv fn parse_timing(line: str) -> Option<Timing> {
+    let arrow = (try line.find("-->")).ok()?
+    let left = room.trim(line[..arrow])
+    let right = room.trim(line[arrow + 3..])
+    let end = right.len()
+    let at: u64 = 0
+    while at < right.len() {
+        let char = std.text.decode_char(right, at)
+        if std.text.is_whitespace(char.c) {
+            end = at
+            break
+        }
+        at += char.len
+    }
+    let start_ms = parse_timestamp(left)?
+    let end_ms = parse_timestamp(right[..end])?
+    if end_ms < start_ms { return .None }
+    .Some(Timing { start_ms, end_ms, settings: room.trim(right[end..]) })
+}
+
+priv fn parse_part(part: str) -> Option<i64> {
+    let digits = if part.starts_with("+") { part[1..] } else { part[..] }
+    if digits.is_empty() { return .None }
+    let value: i64 = 0
+    for i in 0..digits.len() {
+        let b = digits.byte(i)
+        if !std.text.is_ascii_digit(b) { return .None }
+        value = (try std.i64.checked_mul(value, 10)).ok()?
+        value = (try std.i64.checked_add(value, (b - '0').to_i64())).ok()?
+    }
+    .Some(value)
+}
+
+pub fn parse_timestamp(raw: str) -> Option<i64> {
+    let text = room.trim(raw)
+    let cut = text.len()
+    for i in 0..text.len() {
+        if text.byte(i) == ',' || text.byte(i) == '.' {
+            cut = i
+            break
+        }
+    }
+    let ms: i64 = 0
+    if cut < text.len() {
+        let digits = text.len() - cut - 1
+        if digits == 0 || digits > 3 { return .None }
+        for i in cut + 1..text.len() {
+            if !std.text.is_ascii_digit(text.byte(i)) { return .None }
+            ms = ms * 10 + (text.byte(i) - '0').to_i64()
+        }
+        for _ in digits..3 { ms *= 10 }
+    }
+    let clock = text[..cut].clone()
+    let parts = clock.split(":")
+    if parts.len() < 2 || parts.len() > 3 { return .None }
+    let hours: i64 = if parts.len() == 3 { parse_part(parts[0])? } else { 0 }
+    let minutes = parse_part(parts[parts.len() - 2])?
+    let seconds = parse_part(parts[parts.len() - 1])?
+    if minutes >= 60 || seconds >= 60 { return .None }
+    let total = (try std.i64.checked_mul(hours, 3600)).ok()?
+    total = (try std.i64.checked_add(total, minutes * 60 + seconds)).ok()?
+    total = (try std.i64.checked_mul(total, 1000)).ok()?
+    (try std.i64.checked_add(total, ms)).ok()
+}
+
+priv fn push_padded(mut out: str, value: u64, width: u64) {
+    std.text.push_u64_pad_start(mut out, value, width, std.text.Char('0'))
+}
+
+pub fn format_time(total_ms: i64) -> str {
+    let ms = if total_ms > 0 { total_ms.to_u64() } else { 0 }
+    let out = ""
+    push_padded(mut out, ms / 3_600_000, 2)
+    out.push(":")
+    push_padded(mut out, ms / 60_000 % 60, 2)
+    out.push(":")
+    push_padded(mut out, ms / 1000 % 60, 2)
+    out.push(".")
+    push_padded(mut out, ms % 1000, 3)
+    out
+}
+
+priv fn push_escaped(mut out: str, text: str) {
+    let start: u64 = 0
+    for i in 0..text.len() {
+        let entity = match text.byte(i) {
+            '&' => "&amp;",
+            '<' => "&lt;",
+            '>' => "&gt;",
+            _ => continue,
+        }
+        out.push(text[start..i])
+        out.push(entity)
+        start = i + 1
+    }
+    out.push(text[start..])
+}
+
+priv enum Tag {
+    Keep(str)
+    Space
+    Drop
+    Text
+}
+
+priv fn classify_tag(body: str) -> Tag {
+    let lower = std.text.ascii_lower_str(room.trim(body))
+    match lower {
+        "i" | "/i" | "b" | "/b" | "u" | "/u" => .Keep("<$lower>"),
+        "br" | "br/" | "br /" => .Space,
+        "/font" => .Drop,
+        _ => if lower.starts_with("font") { .Drop } else { .Text },
+    }
+}
+
+priv fn sanitize_srt_line(line: str) -> str {
+    let text = strip_ass_tags(line)
+    let out = std.text.with_capacity(text.len())
+    let start: u64 = 0
+    let at: u64 = 0
+    while at < text.len() {
+        if text.byte(at) != '<' {
+            at += 1
+            continue
+        }
+        let .Ok(end) = (try text.find_from(">", at + 1)) else { break }
+        let tag = classify_tag(text[at + 1..end])
+        if tag is .Text {
+            at += 1
+            continue
+        }
+        push_escaped(mut out, text[start..at])
+        match tag {
+            .Keep(kept) => out.push(kept),
+            .Space => out.push(" "),
+            .Drop | .Text => {}
+        }
+        at = end + 1
+        start = at
+    }
+    push_escaped(mut out, text[start..])
+    out
+}
+
+priv fn strip_ass_tags(line: str) -> str {
+    let out = std.text.with_capacity(line.len())
+    let at: u64 = 0
+    loop {
+        let .Ok(open) = (try line.find_from("{\\", at)) else { break }
+        let .Ok(close) = (try line.find_from("}", open + 2)) else { break }
+        out.push(line[at..open])
+        at = close + 1
+    }
+    out.push(line[at..])
+    out
+}
+
+pub fn shift(vtt: str, delay_ms: i64) -> str {
+    if delay_ms == 0 { return vtt.clone() }
+    let out = ""
+    let blocks = normalize_newlines(vtt).split("\n\n")
+    for index in 0..blocks.len() {
+        let block = blocks[index]
+        let lines = block.lines()
+        if lines.is_empty() { continue }
+        let .Some(at) = timing_index(lines, 0, lines.len()) else {
+            if !out.is_empty() {
+                out.push("\n\n")
+            } else if index > 0 {
+                out.push("\n")
+            }
+            out.push(block)
+            continue
+        }
+        let .Some(timing) = parse_timing(lines[at]) else { continue }
+        let end_ms = std.i64.saturating_add(timing.end_ms, delay_ms)
+        if end_ms <= 0 { continue }
+        if !out.is_empty() { out.push("\n\n") }
+        if at == 1 {
+            out.push(lines[0])
+            out.push("\n")
+        }
+        push_timing(mut out, std.i64.saturating_add(timing.start_ms, delay_ms), end_ms, timing.settings)
+        for i in at + 1..lines.len() {
+            out.push("\n")
+            out.push(lines[i])
+        }
+    }
+    if !out.ends_with("\n") { out.push("\n") }
+    out
+}
+
+@derive(Eq, Show)
+pub struct Cue {
+    pub start_ms: i64
+    pub end_ms: i64
+    pub text: str
+}
+
+pub fn build(cues: Vec<Cue>) -> str fails { Error } {
+    let ordered = cues.filter { c => c.end_ms > c.start_ms && !room.is_blank(c.text) }
+    if ordered.is_empty() { fail .Empty }
+    ordered.sort_by { a, b => if a.start_ms == b.start_ms { a.end_ms.cmp(b.end_ms) } else { a.start_ms.cmp(b.start_ms) } }
+    let out = "WEBVTT\n\n"
+    for i in 0..ordered.len() {
+        if i > 0 { out.push("\n") }
+        push_timing(mut out, ordered[i].start_ms, ordered[i].end_ms, "")
+        out.push("\n")
+        out.push(room.trim(ordered[i].text))
+        out.push("\n")
+        if out.len() > room.MAX_SUBTITLE_BYTES { fail .TooLarge }
+    }
+    out
+}
+
+pub fn sanitize_srt(raw: str) -> str {
+    let lines = normalize_newlines(raw).lines().map { line => sanitize_srt_line(line) }
+    room.trim(std.text.join(lines, "\n"))
+}
+
+pub fn sanitize_ass(raw: str) -> str {
+    let text = room.trim(normalize_newlines(raw))
+    let dialogue = text.starts_with("Dialogue:")
+    let from: u64 = if dialogue { 9 } else { 0 }
+    let commas: u64 = if dialogue { 9 } else { 8 }
+    clean_ass(text[skip_commas(text, from, commas)..])
+}
+
+priv fn skip_commas(text: str, from: u64, count: u64) -> u64 {
+    let at = from
+    for _ in 0..count {
+        let .Ok(comma) = (try text.find_from(",", at)) else { return from }
+        at = comma + 1
+    }
+    at
+}
+
+priv fn clean_ass(input: str) -> str {
+    let plain = std.text.with_capacity(input.len())
+    let drawing = false
+    let at: u64 = 0
+    while at < input.len() {
+        if input.byte(at) == '{' && (try input.find_from("}", at)) is .Ok(end) {
+            drawing = drawing_mode(input[at + 1..end]) ?? drawing
+            at = end + 1
+            continue
+        }
+        let from = if input.byte(at) == '{' { at + 1 } else { at }
+        let next = input.find_from("{", from) ?? input.len()
+        if !drawing { push_ass_fragment(mut plain, input[at..next]) }
+        at = next
+    }
+    let out = std.text.with_capacity(plain.len())
+    push_escaped(mut out, plain)
+    room.trim(out)
+}
+
+priv fn drawing_mode(block: str) -> Option<bool> {
+    let mode: Option<bool> = .None
+    let i: u64 = 0
+    while i + 2 < block.len() {
+        if block.byte(i) == '\\' && block.byte(i + 1) == 'p' && std.text.is_ascii_digit(block.byte(i + 2)) {
+            mode = .Some(block.byte(i + 2) != '0')
+        }
+        i += 1
+    }
+    mode
+}
+
+priv fn push_ass_fragment(mut out: str, text: str) {
+    let start: u64 = 0
+    let at: u64 = 0
+    while at + 1 < text.len() {
+        let next = text.byte(at + 1)
+        if text.byte(at) != '\\' || (next != 'N' && next != 'n' && next != 'h') {
+            at += 1
+            continue
+        }
+        out.push(text[start..at])
+        out.push(if next == 'h' { " " } else { "\n" })
+        at += 2
+        start = at
+    }
+    out.push(text[start..])
+}
+
+pub fn split(id: u64, name: str, vtt: str, track: Option<u8>) -> Vec<room.SubtitleChunk> fails { Error } {
+    if id == 0 || !room.valid_file_name(name) { fail .InvalidName }
+    if vtt.is_empty() { fail .Empty }
+    if vtt.len() > room.MAX_SUBTITLE_BYTES { fail .TooLarge }
+    let chunks: Vec<room.SubtitleChunk> = []
+    let start: u64 = 0
+    while start < vtt.len() {
+        let end = vtt.floor_char_boundary(std.num.min(start + room.MAX_SUBTITLE_CHUNK, vtt.len()))
+        let chunk = room.SubtitleChunk {
+            id,
+            name: name.clone(),
+            index: room.MAX_SUBTITLE_CHUNKS,
+            total: room.MAX_SUBTITLE_CHUNKS,
+            data: vtt[start..end].clone(),
+            track,
+        }
+        while end > start && too_large(chunk) {
+            end = vtt.floor_char_boundary(start + (end - start) / 2)
+            chunk.data = vtt[start..end].clone()
+        }
+        if end <= start { fail .TooLarge }
+        chunks.push(move chunk)
+        start = end
+    }
+    if chunks.len() > room.MAX_SUBTITLE_CHUNKS { fail .TooLarge }
+    let total = chunks.len().to_u32()
+    for i in 0..chunks.len() {
+        chunks[i].index = i.to_u32()
+        chunks[i].total = total
+    }
+    chunks
+}
+
+priv fn too_large(chunk: room.SubtitleChunk) -> bool {
+    room.Message.encode(.SubtitleChunk(chunk.clone())).len() > room.MAX_MESSAGE
+}
+
+@derive(Eq, Show)
+pub struct Assembled {
+    pub name: str
+    pub vtt: str
+    pub track: Option<u8>
+}
+
+pub struct Assembler {
+    priv id: u64 = 0
+    priv name: str = ""
+    priv track: Option<u8> = .None
+    priv received: u32 = 0
+    priv total_bytes: u64 = 0
+    priv parts: Vec<str> = []
+}
+
+pub fn Assembler.new() -> Assembler { Assembler {} }
+
+pub fn Assembler.clear(mut a: Assembler) { a = Assembler {} }
+
+pub fn Assembler.push(mut a: Assembler, move chunk: room.SubtitleChunk) -> Option<Assembled> {
+    if !chunk.valid() { return .None }
+    if a.id != chunk.id {
+        a = Assembler {
+            id: chunk.id,
+            name: chunk.name.clone(),
+            track: chunk.track,
+            parts: Vec.filled(chunk.total.to_u64(), ""),
+        }
+    } else if a.parts.len() != chunk.total || a.track != chunk.track {
+        a.clear()
+        return .None
+    }
+    let index = chunk.index.to_u64()
+    if a.parts[index].is_empty() {
+        a.total_bytes += chunk.data.len()
+        if a.total_bytes > room.MAX_SUBTITLE_BYTES {
+            a.clear()
+            return .None
+        }
+        a.parts[index] = chunk.data.clone()
+        a.received += 1
+    }
+    if a.received != chunk.total { return .None }
+    let done = Assembled { name: a.name.clone(), vtt: std.text.join(a.parts, ""), track: a.track }
+    a.clear()
+    .Some(done)
+}

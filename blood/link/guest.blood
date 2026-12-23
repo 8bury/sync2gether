@@ -1,0 +1,312 @@
+namespace link
+
+pub const JOIN_REPLY_MS: f64 = 15_000.0
+pub const FIRST_ENTRY_MS: f64 = 30_000.0
+pub const GONE_MS: f64 = 45_000.0
+pub const RETRY_MS: f64 = 1_000.0
+
+@derive(Copy, Eq, Show)
+pub enum GuestFatal {
+    NoRoom
+    WrongCode
+    Outdated
+    RelayBusy
+    HostUnreachable
+    ConnectionNotAccepted
+    RoomClosedByHost
+}
+
+pub fn GuestFatal.pt_br_web(f: GuestFatal) -> str {
+    match f {
+        .NoRoom => "Não há sala com esse código. Confira o número ou peça um código novo.",
+        .WrongCode => "Código incorreto. Confira as palavras ou peça um código novo.",
+        .Outdated => "O servidor exige outra versão do sync2gether. Atualize a página.",
+        .RelayBusy => "O servidor está ocupado. Tente de novo em alguns minutos.",
+        .HostUnreachable => "Não foi possível falar com o anfitrião. Confira a internet e se a sala continua aberta.",
+        .ConnectionNotAccepted => "A sala não aceita mais esta conexão. Entre de novo com o link.",
+        .RoomClosedByHost => "A sala foi encerrada pelo anfitrião.",
+    }
+}
+
+priv struct Handshake {
+    initiator: secure.Initiator
+    key: [u8; 32]
+}
+
+priv enum Step {
+    Closed
+    Join
+    Pake(secure.Pake)
+    Noise(Handshake)
+    Open(Channel)
+}
+
+@derive(Copy, Eq, Show)
+priv enum Failure {
+    Unknown
+    Away
+    WrongKey
+    Outdated
+    Limited
+    Retry
+}
+
+pub enum GuestEvent {
+    Connected { peer: str }
+    Message(room.Message)
+    Lost
+    PeerLeft
+    Retry { at: f64 }
+    Fatal(GuestFatal)
+    Closed
+}
+
+pub struct GuestLink {
+    priv code: room.Code
+    priv name: str
+    priv key: Option<[u8; 32]>
+    priv reader: room.frame.Reader
+    priv step: Step
+    priv since: f64
+    priv last_received: f64
+    priv started: Option<f64>
+    priv gone_since: Option<f64>
+    priv out: Vec<u8>
+    priv ended: bool
+    priv stored_key: bool
+}
+
+pub fn GuestLink.new(move code: room.Code, name: str) -> GuestLink {
+    GuestLink {
+        code: move code,
+        name: room.device_name(name),
+        key: .None,
+        reader: room.frame.Reader.new(),
+        step: .Closed,
+        since: 0.0,
+        last_received: 0.0,
+        started: .None,
+        gone_since: .None,
+        out: [],
+        ended: false,
+        stored_key: false,
+    }
+}
+
+pub fn GuestLink.code(l: GuestLink) -> room.Code { l.code.clone() }
+
+pub fn GuestLink.key(l: GuestLink) -> Option<[u8; 32]> { l.key }
+
+pub fn GuestLink.resume_with(mut l: GuestLink, key: [u8; 32]) {
+    l.key = .Some(key)
+    l.stored_key = true
+}
+
+pub fn GuestLink.is_open(l: GuestLink) -> bool { l.step is .Open(_) }
+
+pub fn GuestLink.is_active(l: GuestLink) -> bool { !(l.step is .Closed) }
+
+pub fn GuestLink.ended(l: GuestLink) -> bool { l.ended }
+
+pub fn GuestLink.open(mut l: GuestLink, now: f64) {
+    l.reader = room.frame.Reader.new()
+    l.gone_since = .None
+    l.out.clear()
+    l.step = .Join
+    l.since = now
+    l.started = .Some(l.started ?? now)
+    let number = l.code.room()
+    let join: room.relay.Request = .Join { version: room.relay.VERSION, room: number.to_owned() }
+    push_json(mut l.out, std.json.encode(join))
+}
+
+pub fn GuestLink.connect_failed(mut l: GuestLink, now: f64) -> GuestEvent {
+    l.started = .Some(l.started ?? now)
+    guest_fail(mut l, .Retry, now)
+}
+
+pub fn GuestLink.take_output(mut l: GuestLink) -> Vec<u8> { std.mem.take(mut l.out) }
+
+pub fn GuestLink.send(mut l: GuestLink, message: room.Message) needs { secure.Sodium } fails { Error } {
+    if !l.is_open() { fail .NotConnected }
+    let .Open(channel) = std.mem.replace(mut l.step, .Closed) else { fail .NotConnected }
+    let sealed = try channel.seal(message, mut l.out)
+    l.step = .Open(move channel)
+    sealed?
+}
+
+pub fn GuestLink.leave(mut l: GuestLink) {
+    l.ended = true
+    l.step = .Closed
+}
+
+pub fn GuestLink.receive(mut l: GuestLink, bytes: [u8], now: f64) -> Vec<GuestEvent> needs { secure.Sodium } {
+    let events: Vec<GuestEvent> = []
+    if l.step is .Closed { return events }
+    l.reader.push(bytes)
+    loop {
+        let max = if l.step is .Join { room.relay.MAX_CONTROL } else { secure.MAX_FRAME }
+        let next = l.reader.next(max) catch {
+            room.frame.BadSize { .. } => {
+                events.push(guest_fail(mut l, .Retry, now))
+                break
+            }
+        }
+        let .Some(frame) = next else { break }
+        match (try guest_advance(mut l, frame, now)) {
+            .Ok(.None) => {}
+            .Ok(.Some(event)) => {
+                let going = event is .Connected(_) | .Message(_)
+                events.push(event)
+                if !going { break }
+            }
+            .Err(failure) => {
+                events.push(guest_fail(mut l, failure, now))
+                break
+            }
+        }
+    }
+    events
+}
+
+priv fn join_failure(frame: [u8]) -> Option<Failure> {
+    match (try std.json.decode_bytes<room.relay.Reply>(frame)) {
+        .Ok(.Paired) => .None,
+        .Ok(.Unknown) => .Some(.Unknown),
+        .Ok(.Away) => .Some(.Away),
+        .Ok(.Limited) => .Some(.Limited),
+        .Ok(.Outdated(_)) => .Some(.Outdated),
+        _ => .Some(.Retry),
+    }
+}
+
+priv fn guest_frame(mut l: GuestLink, bytes: [u8]) fails { Failure } {
+    room.frame.push(mut l.out, bytes, secure.MAX_FRAME) catch { room.frame.BadSize { .. } => fail Failure.Retry }
+}
+
+priv fn start_pake(mut l: GuestLink) needs { secure.Sodium } fails { Failure } {
+    let (state, message) = secure.Pake.start(l.code.room(), l.code.text()) catch { _ => fail Failure.Retry }
+    guest_frame(mut l, pake_intro(message))?
+    l.step = .Pake(move state)
+}
+
+priv fn start_noise(mut l: GuestLink, key: [u8; 32]) needs { secure.Sodium } fails { Failure } {
+    let (initiator, first) = secure.Initiator.start(key, l.name) catch { _ => fail Failure.Retry }
+    guest_frame(mut l, first)?
+    l.step = .Noise(Handshake { initiator: move initiator, key })
+}
+
+priv fn guest_advance(mut l: GuestLink, frame: [u8], now: f64) -> Option<GuestEvent> needs { secure.Sodium } fails { Failure } {
+    match std.mem.replace(mut l.step, .Closed) {
+        .Closed => .None,
+        .Join => {
+            if join_failure(frame) is .Some(failure) { fail failure }
+            l.since = now
+            match l.key {
+                .Some(key) => {
+                    guest_frame(mut l, [INTRO_RESUME])?
+                    start_noise(mut l, key)?
+                }
+                .None => start_pake(mut l)?,
+            }
+            .None
+        }
+        .Pake(state) => {
+            if frame.len() == 0 || frame[0] != INTRO_PAKE { fail .Retry }
+            let key = secure.Pake.finish(move state, frame[1..]) catch { _ => fail Failure.Retry }
+            l.since = now
+            start_noise(mut l, key)?
+            .None
+        }
+        .Noise(handshake) => {
+            let key = handshake.key
+            let (cipher, peer) = secure.Initiator.finish(move handshake.initiator, frame) catch {
+                secure.Error.Rejected => fail Failure.WrongKey,
+                _ => fail Failure.Retry,
+            }
+            l.key = .Some(key)
+            l.step = .Open(Channel.new(move cipher))
+            l.last_received = now
+            l.gone_since = .None
+            l.stored_key = false
+            .Some(.Connected(room.device_name(peer)))
+        }
+        .Open(channel) => {
+            let .Some(message) = channel.open(frame) else { return .Some(guest_lost(mut l)) }
+            l.last_received = now
+            if message is .Bye {
+                l.leave()
+                return .Some(.PeerLeft)
+            }
+            l.step = .Open(move channel)
+            .Some(.Message(move message))
+        }
+    }
+}
+
+priv fn guest_lost(mut l: GuestLink) -> GuestEvent {
+    l.step = .Closed
+    if l.ended { .Closed } else { .Lost }
+}
+
+pub fn GuestLink.closed(mut l: GuestLink, now: f64) -> Option<GuestEvent> {
+    match l.step {
+        .Closed => .None,
+        .Open(_) => .Some(guest_lost(mut l)),
+        _ => .Some(guest_fail(mut l, .Retry, now)),
+    }
+}
+
+pub fn GuestLink.tick(mut l: GuestLink, now: f64) -> Option<GuestEvent> {
+    let limit = match l.step {
+        .Closed => return .None,
+        .Join => JOIN_REPLY_MS,
+        .Pake(_) | .Noise(_) => STEP_MS,
+        .Open(_) => {
+            if now - l.last_received > SILENCE_MS { return .Some(guest_lost(mut l)) }
+            return .None
+        }
+    }
+    if now - l.since > limit { .Some(guest_fail(mut l, .Retry, now)) } else { .None }
+}
+
+priv fn first_entry_fatal(l: GuestLink, failure: Failure, now: f64) -> Option<GuestFatal> {
+    match failure {
+        .Unknown => .Some(.NoRoom),
+        .WrongKey => .Some(.WrongCode),
+        .Outdated => .Some(.Outdated),
+        .Limited => .Some(.RelayBusy),
+        .Away | .Retry => if now - (l.started ?? now) > FIRST_ENTRY_MS { .Some(.HostUnreachable) } else { .None },
+    }
+}
+
+priv fn reentry_fatal(mut l: GuestLink, failure: Failure, now: f64) -> Option<GuestFatal> {
+    match failure {
+        .WrongKey => .Some(.ConnectionNotAccepted),
+        .Outdated => .Some(.Outdated),
+        .Unknown => {
+            let since = l.gone_since ?? now
+            l.gone_since = .Some(since)
+            if now - since > GONE_MS { .Some(.RoomClosedByHost) } else { .None }
+        }
+        .Away | .Limited | .Retry => .None,
+    }
+}
+
+priv fn guest_fail(mut l: GuestLink, failure: Failure, now: f64) -> GuestEvent {
+    l.step = .Closed
+    if l.ended { return .Closed }
+    if l.stored_key && failure == .WrongKey {
+        l.stored_key = false
+        l.key = .None
+        return .Retry(now)
+    }
+    let fatal = if l.key.is_none() { first_entry_fatal(l, failure, now) } else { reentry_fatal(mut l, failure, now) }
+    match fatal {
+        .Some(reason) => {
+            l.ended = true
+            .Fatal(reason)
+        }
+        .None => .Retry(now + RETRY_MS),
+    }
+}

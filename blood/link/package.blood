@@ -1,0 +1,7 @@
+Package {
+    name: "link"
+    deps: [
+        Dep { name: "room" }
+        Dep { name: "secure", allow_ffi: true }
+    ]
+}

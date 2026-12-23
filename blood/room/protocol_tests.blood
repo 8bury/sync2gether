@@ -1,0 +1,207 @@
+namespace room
+
+priv const SDP: str = "v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\na=fingerprint:sha-256 AA:BB\r\n"
+
+priv fn repeated(s: str, n: u64) -> str { std.text.repeat(s, n) }
+
+priv fn answer() -> WebStreamAnswer {
+    WebStreamAnswer {
+        id: 1,
+        sdp: SDP,
+        media: Media { hash: repeated("a", 64), bytes: 10 },
+        file_name: "Filme.mp4",
+        duration: 60.0,
+        chunk_size: 256 * 1024,
+        hash_table_digest: repeated("b", 64),
+        subtitle_tracks: [SubtitleTrackInfo { index: 0, language: .Some("por"), title: .Some("Português"), codec: "subrip", default: true }],
+    }
+}
+
+priv fn mse() -> WebStreamMse {
+    WebStreamMse {
+        mime: "video/mp4; codecs=\"avc1.64001f, mp4a.40.2\"",
+        duration: 60.0,
+        segments: 15,
+        audio_tracks: [AudioTrackInfo { index: 0, language: .Some("por"), title: .Some("Português"), codec: "ac3", channels: 6, default: true }],
+        default_audio: .Some(0),
+        audio_transcoded: true,
+    }
+}
+
+test "web stream signaling is bounded and needs a fingerprint" {
+    assert WebStreamOffer { id: 1, sdp: SDP }.valid()
+    assert !WebStreamOffer { id: 0, sdp: SDP }.valid()
+    assert !WebStreamOffer { id: 1, sdp: "v=0\r\n" }.valid()
+    assert !WebStreamOffer { id: 1, sdp: "$SDP${repeated("a", MAX_SDP)}" }.valid()
+    assert !WebStreamOffer { id: 1, sdp: "$SDP\0" }.valid()
+    assert answer().valid()
+    assert WebStreamAnswer { mse: .Some(mse()), ..answer() }.valid()
+    assert !WebStreamMse { default_audio: .Some(2), ..mse() }.valid()
+    assert !WebStreamMse { segments: 0, ..mse() }.valid()
+    assert !WebStreamAnswer { file_name: "/home/x.mp4", ..answer() }.valid()
+    assert !WebStreamAnswer { chunk_size: 1, ..answer() }.valid()
+}
+
+test "a web stream offer survives the wire" {
+    let json = Message.encode(.WebStreamOffer(WebStreamOffer { id: 9, sdp: SDP }))
+    let decoded = Message.decode(json)?
+    assert decoded is .WebStreamOffer(offer) && offer == WebStreamOffer { id: 9, sdp: SDP }
+}
+
+test "messages keep the wire shape the released app uses" {
+    assert Message.encode(.Pending) == "\"Pending\""
+    assert Message.encode(.Request(.Play)) == "{\"Request\":\"Play\"}"
+    assert Message.encode(.Request(.Seek(4.5))) == "{\"Request\":{\"Seek\":4.5}}"
+    assert Message.encode(.Ping(12.0)) == "{\"Ping\":{\"sent_ms\":12.0}}"
+    assert Message.encode(.StreamStop { id: 7, ended: false }) == "{\"StreamStop\":{\"id\":7,\"ended\":false}}"
+    let chunk = SubtitleChunk { id: 1, name: "a", index: 0, total: 1, data: "x" }
+    assert Message.encode(.SubtitleChunk(chunk)) == "{\"SubtitleChunk\":{\"id\":1,\"name\":\"a\",\"index\":0,\"total\":1,\"data\":\"x\"}}"
+    assert Message.encode(.State(Session.new().snapshot(3.0))).starts_with("{\"State\":{\"revision\":0,\"position\":0.0,")
+}
+
+test "a stream stop from an older version is not a final one" {
+    let decoded = Message.decode("{\"StreamStop\":{\"id\":7}}")?
+    assert decoded is .StreamStop { id: 7, ended: false }
+}
+
+test "broken messages are refused" {
+    for text in ["", "{}", "\"Nope\"", "{\"Request\":{\"Seek\":\"x\"}}", "{\"Ping\":{}}", "\"Bye\" x", "{\"Request\":\"Play\"}}"] {
+        assert (try Message.decode(text)).is_err()
+    }
+}
+
+test "presentation metadata is bounded and never accepts paths" {
+    for name in ["/home/person/movie.mkv", "C:\\Users\\film.mkv", "bad\nname", "\u{202e}film", "", " "] {
+        assert !Presence { file_name: .Some(name.clone()), ..Presence.empty() }.valid()
+    }
+    assert !Presence { file_name: .Some(repeated("a", 1025)), ..Presence.empty() }.valid()
+    assert !Presence { verification: .Some(Verification { bytes: 2, total: 1 }), ..Presence.empty() }.valid()
+    assert Presence {
+        file_name: .Some("Filme.1080p.mkv"),
+        loading: true,
+        verification: .Some(Verification { bytes: 42, total: 100 }),
+        ..Presence.empty()
+    }.valid()
+}
+
+test "device names drop control characters and have a fallback" {
+    assert device_name("a\nb") == "ab"
+    assert device_name("\n\t") == "Outro computador"
+    assert device_name(repeated("x", 100)).len() == 64
+}
+
+test "rooms and secrets are validated" {
+    for room in ["1000", "4821", "99999999"] { assert relay.valid_room(room) }
+    for room in ["", "123", "0123", "123456789", "12a4", " 1234"] { assert !relay.valid_room(room) }
+    assert relay.valid_secret(repeated("a", 32))
+    assert !relay.valid_secret(repeated("g", 32))
+    assert !relay.valid_secret(repeated("a", 31))
+}
+
+test "join keeps its wire shape" {
+    assert std.json.encode<relay.Request>(.Join { version: relay.VERSION, room: "4821" }) == "{\"Join\":{\"version\":1,\"room\":\"4821\"}}"
+    assert std.json.decode<relay.Reply>("\"Paired\"")? == .Paired
+}
+
+test "frames survive arbitrary splits" {
+    let wire = frame.encode("hello", 16)?
+    wire.push_bytes(frame.encode("world!", 16)?)
+    for split in 0..wire.len() {
+        let reader = frame.Reader.new()
+        let frames: Vec<str> = []
+        reader.push(wire[..split])
+        while reader.next(16)? is .Some(bytes) { frames.push(std.text.from_utf8(bytes)?) }
+        reader.push(wire[split..])
+        while reader.next(16)? is .Some(bytes) { frames.push(std.text.from_utf8(bytes)?) }
+        assert frames == ["hello", "world!"]
+        assert reader.buffered() == 0
+    }
+}
+
+test "empty and oversized frames are rejected" {
+    assert (try frame.encode("", 16)).is_err()
+    assert (try frame.encode(repeated("a", 17), 16)).is_err()
+    for header in [[0u8, 0, 0, 17], [0u8, 0, 0, 0]] {
+        let reader = frame.Reader.new()
+        reader.push(header)
+        assert (try reader.next(16)).is_err()
+    }
+}
+
+test "words are unique short and ascii" {
+    let seen: Set<str> = Set.new()
+    for word in WORDS {
+        assert seen.insert(word.clone())
+        assert word.len() >= 2 && word.len() <= 9
+        for i in 0..word.len() { assert std.text.is_ascii_lower(word.byte(i)) }
+    }
+}
+
+test "codes roundtrip and tolerate typing variations" {
+    for words in [[0u8, 0], [17u8, 200], [255u8, 1]] {
+        let code = Code.from_indices("4821", words)
+        assert Code.parse(code.text()) == .Some(code)
+    }
+    let code = Code { room: "4821", words: [0, 118] }
+    assert code.words() == ("agua", "lua")
+    for typed in [
+        "  4821 Água LUA ",
+        "4821.agua.lua",
+        "4821 - agua - lua",
+        "https://sync2gether.pedrosales.dev/#4821-agua-lua",
+        " http://localhost:8080/#4821-agua-lua ",
+    ] {
+        assert Code.parse(typed) == .Some(code.clone())
+    }
+    for invalid in ["", "4821", "4821-agua", "4821-agua-limao", "0821-agua-lua", "4821-agua-lua-sol", "abc-agua-lua"] {
+        assert Code.parse(invalid).is_none()
+    }
+}
+
+test "incremental identity matches whole file hashing for any slicing" {
+    let data: Vec<u8> = Vec.from_fn(10_000) { n => (n * 7 % 251).to_u8() }
+    let expected: Vec<[u8; 32]> = [
+        std.hash.blake3(data[..4096]),
+        std.hash.blake3(data[4096..8192]),
+        std.hash.blake3(data[8192..]),
+    ]
+    let steps: Vec<u64> = [1, 100, 4096, 5000, 10_000]
+    for step in steps {
+        let id = Identifier.new(4096)
+        let at: u64 = 0
+        while at < data.len() {
+            id.update(data[at..std.num.min(at + step, data.len())])
+            at += step
+        }
+        let (media, hashes) = id.finish()
+        assert media.hash == std.enc.hex_str(std.hash.blake3(data))
+        assert media.bytes == 10_000
+        assert hashes == expected
+    }
+    let digest = table_digest(expected)
+    let raw: Vec<u8> = []
+    for hash in expected { raw.push_bytes(hash) }
+    assert verify_table(raw, digest, 10_000, 4096)? == expected
+    assert (try verify_table(raw, digest, 15_000, 4096)).is_err()
+    assert (try verify_table(raw, repeated("0", 64), 10_000, 4096)).is_err()
+    assert chunk_matches(expected[0], data[..4096])
+    assert !chunk_matches(expected[0], data[1..4097])
+}
+
+test "chunk count rejects a zero chunk size" {
+    assert chunk_count(0, 4096) == 0
+    assert chunk_count(4096, 4096) == 1
+    assert chunk_count(4097, 4096) == 2
+    assert chunk_count(4096, 0) == 0
+    let id = Identifier.new(0)
+    id.update(b"\x01\x02\x03")
+    let (media, hashes) = id.finish()
+    assert media.bytes == 3 && hashes.len() == 3
+}
+
+test "css tokens include dark and light palettes" {
+    let css = theme.css_tokens()
+    for line in ["--background: #161616;", "--background: #f5f5f3;", "--warning: #e6b39e;", "--warning: #9e4426;", "--font-sans: \"Geist\""] {
+        assert css.contains(line)
+    }
+}

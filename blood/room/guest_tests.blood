@@ -1,0 +1,183 @@
+namespace room
+
+priv fn healthy(now: f64) -> PlayerStatus {
+    PlayerStatus { generation: 1, measured_ms: now, duration: 60.0, loaded: true }
+}
+
+priv fn guest_film() -> Option<Media> { .Some(Media { hash: std.text.repeat("a", 64), bytes: 4096 }) }
+
+priv fn loaded_guest(web: bool) -> Guest {
+    let g = Guest.new(web)
+    g.on_connected(0.0)
+    let _ = g.take_outputs()
+    g.set_generation(1)
+    g.presence.media = guest_film()
+    g.player = healthy(0.0)
+    g.refresh_presence(0.0)
+    g
+}
+
+priv fn room_state(revision: u64, host_ms: f64) -> Snapshot {
+    Snapshot {
+        revision,
+        position: 1.0,
+        paused: true,
+        host_ms,
+        transition: .None,
+        host: Presence { media: guest_film(), file_name: .Some("Filme.mp4"), ready: true, duration: 60.0, ..Presence.empty() },
+        guest: Presence { media: guest_film(), web_guest: true, ..Presence.empty() },
+    }
+}
+
+priv fn resume_start(id: u64, at: f64) -> Snapshot {
+    let transition = Transition { id, position: 1.0, resume: true, start_at_ms: .Some(at) }
+    Snapshot { paused: false, transition: .Some(transition), ..room_state(9, 0.0) }
+}
+
+priv fn prepare_token(outputs: Vec<GuestOutput>) -> u64 {
+    for output in outputs {
+        if output is .Player(.Prepare { token, .. }) { return token }
+    }
+    0
+}
+
+test "an older host is detected and its stream offer is refused at once" {
+    let desktop = Guest.new(false)
+    assert desktop.presence.can_negotiate_stream()
+    assert !desktop.host_outdated()
+    desktop.on_connected(0.0)
+    let hash = std.text.repeat("a", 64)
+    let media = "{\"hash\":\"$hash\",\"bytes\":4096}"
+    let offer = "{\"StreamOffer\":{\"id\":7,\"media\":$media,\"file_name\":\"Filme.mkv\",\"duration\":60.0,\"chunk_size\":262144,\"hash_table_digest\":\"$hash\",\"cert_fingerprint\":\"$hash\",\"candidates\":[\"192.168.0.2:5000\"]}}"
+    desktop.receive_message(Message.decode(offer)?, 10.0, 10.0)
+    assert desktop.take_outputs().any { o => o is .Send(.StreamStop { id: 7, ended: false }) }
+
+    desktop.receive_message(.State(room_state(1, 20.0)), 20.0, 20.0)
+    assert desktop.host_outdated()
+    let newer = room_state(2, 30.0)
+    newer.host.webrtc_stream = true
+    desktop.receive_message(.State(move newer), 30.0, 30.0)
+    assert !desktop.host_outdated()
+
+    let browser = Guest.new(true)
+    browser.receive_message(.State(room_state(1, 20.0)), 20.0, 20.0)
+    assert !browser.host_outdated()
+}
+
+test "a player error keeps the guest blocked until the player is healthy" {
+    let g = loaded_guest(true)
+    assert g.presence.ready && !g.presence.blocked
+    g.player_error(10.0)
+    assert !g.presence.ready && g.presence.blocked
+    g.refresh_presence(10.0)
+    assert !g.presence.ready && g.presence.blocked
+    g.player_status(healthy(20.0), 20.0)
+    assert g.presence.ready && !g.presence.blocked
+}
+
+test "a new generation clears the player error" {
+    let g = loaded_guest(true)
+    g.player_error(10.0)
+    assert g.is_player_failed()
+    g.set_generation(2)
+    assert !g.is_player_failed()
+}
+
+test "buffering stays latched until there is audio ahead" {
+    let g = loaded_guest(true)
+    let stalled = PlayerStatus { buffering: true, position: 10.0, cache_time: 10.0, ..healthy(10.0) }
+    g.player_status(stalled, 10.0)
+    assert g.presence.buffering
+    g.player_status(PlayerStatus { buffering: false, measured_ms: 11.0, ..stalled }, 11.0)
+    assert g.presence.buffering
+    g.player_status(PlayerStatus { buffering: false, measured_ms: 20.0, cache_time: 13.0, ..stalled }, 20.0)
+    assert !g.presence.buffering
+}
+
+test "a latch that never fills up gives up after twelve seconds" {
+    let g = loaded_guest(true)
+    let stalled = PlayerStatus { buffering: true, position: 10.0, cache_time: 10.0, ..healthy(10.0) }
+    g.player_status(stalled, 10.0)
+    g.player_status(PlayerStatus { buffering: false, measured_ms: 11.0, ..stalled }, 11.0)
+    assert g.presence.buffering
+    let late = 11.0 + BUFFER_MAX_RECOVERY_MS
+    g.player_status(PlayerStatus { buffering: false, measured_ms: late, ..stalled }, late)
+    assert !g.presence.buffering
+}
+
+priv fn starting_guest(id: u64, deadline: f64) -> Guest {
+    let g = loaded_guest(true)
+    g.driver.requested = .Some(id)
+    g.driver.scheduled = .Some(id)
+    g.driver.starting = .Some(id)
+    g.driver.start_deadline_ms = .Some(deadline)
+    g
+}
+
+test "a scheduled start survives a buffer blip but not a broken player" {
+    let g = starting_guest(9, 20_000.0)
+    g.player_status(PlayerStatus { buffering: true, cache_time: 10.0, ..healthy(10.0) }, 10.0)
+    assert g.driver.starting == .Some(9)
+    assert g.driver.failed.is_none()
+    g.player_status(PlayerStatus { blocked: true, ..healthy(11.0) }, 11.0)
+    assert g.driver.failed == .Some(9)
+}
+
+test "a scheduled start is given up after the grace period" {
+    let g = starting_guest(4, 1_000.0)
+    g.progress(1_000.0 + START_GRACE_MS - 1.0)
+    assert g.driver.starting == .Some(4)
+    g.progress(1_000.0 + START_GRACE_MS + 1.0)
+    assert g.driver.failed == .Some(4)
+}
+
+test "a countdown that arrives before preparing is given a chance" {
+    let g = loaded_guest(true)
+    g.clock = Clock.host()
+    g.receive_message(.State(resume_start(4, 9_000.0)), 0.0, 0.0)
+    assert g.driver.requested == .Some(4)
+    assert g.driver.failed.is_none()
+    let token = prepare_token(g.take_outputs())
+    assert token != 0
+    g.player_prepared(token, 10.0)
+    assert g.driver.prepared == .Some(4)
+    let _ = g.take_outputs()
+    g.receive_message(.State(resume_start(4, 9_000.0)), 10.0, 10.0)
+    assert g.driver.scheduled == .Some(4)
+    assert g.take_outputs().any { o => o is .Player(.Schedule { at_ms, .. }) && (at_ms - 9_000.0).abs() < 1.0 }
+}
+
+test "a start already in the past is cancelled" {
+    let g = loaded_guest(true)
+    g.clock = Clock.host()
+    g.driver.requested = .Some(4)
+    g.driver.prepared = .Some(4)
+    g.receive_message(.State(resume_start(4, 500.0)), 10_000.0, 10_000.0)
+    assert g.driver.failed == .Some(4)
+    assert g.driver.scheduled.is_none()
+}
+
+test "a restarted host clock is accepted with a newer revision" {
+    let g = loaded_guest(true)
+    g.clock = Clock.host()
+    g.receive_message(.State(room_state(5, 1_000_000.0)), 0.0, 0.0)
+    assert g.snapshot is .Some(s) && s.revision == 5
+    g.receive_message(.State(room_state(6, 1_000.0)), 0.0, 0.0)
+    assert g.snapshot is .Some(s) && s.revision == 6 && s.host_ms == 1_000.0
+    assert !g.clock.ready(0.0)
+    g.receive_message(.State(room_state(6, 500.0)), 0.0, 0.0)
+    assert g.snapshot is .Some(s) && s.host_ms == 1_000.0
+}
+
+test "a pong only counts for a ping this guest sent" {
+    let g = loaded_guest(false)
+    for n in 0..3u64 {
+        let at = n.to_f64() * 100.0
+        g.heartbeat(at)
+        g.receive_message(.Pong { sent_ms: at, received_ms: at + 505.0, sent_host_ms: at + 505.0 }, at + 10.0, at + 10.0)
+    }
+    assert g.presence.clock_ready
+    assert g.clock.offset_ms == .Some(500.0)
+    g.receive_message(.Pong { sent_ms: 0.0, received_ms: 9_000.0, sent_host_ms: 9_000.0 }, 220.0, 220.0)
+    assert g.clock.offset_ms == .Some(500.0)
+}

@@ -1,0 +1,161 @@
+namespace room.theme
+
+@derive(Copy, Eq, Show)
+pub struct Rgb {
+    pub r: u8
+    pub g: u8
+    pub b: u8
+}
+
+pub fn Rgb.hex(c: Rgb) -> str { "#${std.enc.hex_str([c.r, c.g, c.b])}" }
+
+@derive(Copy, Eq)
+pub struct Palette {
+    pub background: Rgb
+    pub surface: Rgb
+    pub inset: Rgb
+    pub raised: Rgb
+    pub hover: Rgb
+    pub disabled: Rgb
+    pub action: Rgb
+    pub action_hover: Rgb
+    pub action_ink: Rgb
+    pub border: Rgb
+    pub border_strong: Rgb
+    pub text: Rgb
+    pub muted: Rgb
+    pub faint: Rgb
+    pub accent: Rgb
+    pub success: Rgb
+    pub warning: Rgb
+    pub error: Rgb
+}
+
+pub const DARK: Palette = Palette {
+    background: Rgb { r: 22, g: 22, b: 22 },
+    surface: Rgb { r: 32, g: 32, b: 32 },
+    inset: Rgb { r: 16, g: 16, b: 16 },
+    raised: Rgb { r: 32, g: 32, b: 32 },
+    hover: Rgb { r: 39, g: 39, b: 39 },
+    disabled: Rgb { r: 32, g: 32, b: 32 },
+    action: Rgb { r: 238, g: 238, b: 236 },
+    action_hover: Rgb { r: 255, g: 255, b: 255 },
+    action_ink: Rgb { r: 20, g: 20, b: 20 },
+    border: Rgb { r: 45, g: 45, b: 45 },
+    border_strong: Rgb { r: 69, g: 69, b: 69 },
+    text: Rgb { r: 238, g: 238, b: 236 },
+    muted: Rgb { r: 164, g: 164, b: 161 },
+    faint: Rgb { r: 139, g: 139, b: 136 },
+    accent: Rgb { r: 238, g: 238, b: 236 },
+    success: Rgb { r: 238, g: 238, b: 236 },
+    warning: Rgb { r: 230, g: 179, b: 158 },
+    error: Rgb { r: 230, g: 179, b: 158 },
+}
+
+pub const LIGHT: Palette = Palette {
+    background: Rgb { r: 245, g: 245, b: 243 },
+    surface: Rgb { r: 255, g: 255, b: 255 },
+    inset: Rgb { r: 236, g: 236, b: 233 },
+    raised: Rgb { r: 255, g: 255, b: 255 },
+    hover: Rgb { r: 233, g: 233, b: 230 },
+    disabled: Rgb { r: 236, g: 236, b: 233 },
+    action: Rgb { r: 22, g: 22, b: 22 },
+    action_hover: Rgb { r: 0, g: 0, b: 0 },
+    action_ink: Rgb { r: 245, g: 245, b: 243 },
+    border: Rgb { r: 221, g: 221, b: 219 },
+    border_strong: Rgb { r: 190, g: 190, b: 187 },
+    text: Rgb { r: 22, g: 22, b: 22 },
+    muted: Rgb { r: 86, g: 86, b: 83 },
+    faint: Rgb { r: 110, g: 110, b: 107 },
+    accent: Rgb { r: 22, g: 22, b: 22 },
+    success: Rgb { r: 22, g: 22, b: 22 },
+    warning: Rgb { r: 158, g: 68, b: 38 },
+    error: Rgb { r: 158, g: 68, b: 38 },
+}
+
+pub const FONT_SANS: str = "Geist"
+pub const FONT_MONO: str = "Geist Mono"
+pub const TEXT_BODY_PX: u16 = 15
+pub const TEXT_SMALL_PX: u16 = 13
+pub const TEXT_HEADING_PX: u16 = 20
+pub const TEXT_MONO_PX: u16 = 13
+pub const RADIUS_WINDOW_PX: u8 = 10
+pub const RADIUS_CONTROL_PX: u8 = 8
+pub const RADIUS_SMALL_PX: u8 = 6
+pub const ITEM_SPACING_X_PX: u16 = 12
+pub const ITEM_SPACING_Y_PX: u16 = 10
+pub const BUTTON_PAD_X_PX: u16 = 14
+pub const BUTTON_PAD_Y_PX: u16 = 8
+pub const BUTTON_LARGE_H_PX: u16 = 48
+pub const BUTTON_MEDIUM_H_PX: u16 = 40
+pub const BUTTON_SMALL_H_PX: u16 = 32
+pub const PLAYER_WIDE_PX: u16 = 860
+pub const PLAYER_CONTROLS_H_PX: u16 = 106
+pub const PLAYER_ICON_PX: u16 = 38
+pub const PLAYER_SIDE_WIDE_PX: u16 = 28
+pub const PLAYER_SIDE_NARROW_PX: u16 = 16
+pub const PLAYER_INK: Rgb = Rgb { r: 222, g: 222, b: 219 }
+pub const PLAYER_MUTED: Rgb = Rgb { r: 216, g: 216, b: 213 }
+
+priv fn push_palette(mut out: str, indent: str, p: Palette) {
+    let colors: Vec<(str, Rgb)> = [
+        ("background", p.background),
+        ("surface", p.surface),
+        ("inset", p.inset),
+        ("raised", p.raised),
+        ("hover", p.hover),
+        ("disabled", p.disabled),
+        ("action", p.action),
+        ("action-hover", p.action_hover),
+        ("action-ink", p.action_ink),
+        ("border", p.border),
+        ("border-strong", p.border_strong),
+        ("text", p.text),
+        ("muted", p.muted),
+        ("faint", p.faint),
+        ("accent", p.accent),
+        ("success", p.success),
+        ("warning", p.warning),
+        ("error", p.error),
+    ]
+    for color in colors { out.push("$indent--${color.0}: ${color.1.hex()};\n") }
+}
+
+pub fn css_tokens() -> str {
+    let out = ":root {\n"
+    push_palette(mut out, "  ", DARK)
+    out.push("  --font-sans: \"$FONT_SANS\", system-ui, sans-serif;\n")
+    out.push("  --font-mono: \"$FONT_MONO\", ui-monospace, monospace;\n")
+    let sizes: Vec<(str, u16)> = [
+        ("text-body", TEXT_BODY_PX),
+        ("text-small", TEXT_SMALL_PX),
+        ("text-heading", TEXT_HEADING_PX),
+        ("text-mono", TEXT_MONO_PX),
+        ("radius-window", RADIUS_WINDOW_PX.to_u16()),
+        ("radius-control", RADIUS_CONTROL_PX.to_u16()),
+        ("radius-small", RADIUS_SMALL_PX.to_u16()),
+        ("space-x", ITEM_SPACING_X_PX),
+        ("space-y", ITEM_SPACING_Y_PX),
+        ("button-pad-x", BUTTON_PAD_X_PX),
+        ("button-pad-y", BUTTON_PAD_Y_PX),
+        ("button-large-h", BUTTON_LARGE_H_PX),
+        ("button-medium-h", BUTTON_MEDIUM_H_PX),
+        ("button-small-h", BUTTON_SMALL_H_PX),
+        ("player-controls-h", PLAYER_CONTROLS_H_PX),
+        ("player-icon", PLAYER_ICON_PX),
+        ("player-side-wide", PLAYER_SIDE_WIDE_PX),
+        ("player-side-narrow", PLAYER_SIDE_NARROW_PX),
+    ]
+    for size in sizes { out.push("  --${size.0}: ${size.1}px;\n") }
+    out.push("  --player-ink: ${PLAYER_INK.hex()};\n")
+    out.push("  --player-muted: ${PLAYER_MUTED.hex()};\n")
+    out.push("  --player-accent: ${DARK.accent.hex()};\n")
+    out.push("  --player-warning: ${DARK.warning.hex()};\n")
+    out.push("  color-scheme: dark;\n}\n")
+    out.push("@media (prefers-color-scheme: light) {\n  :root:not([data-theme=\"dark\"]) {\n")
+    push_palette(mut out, "    ", LIGHT)
+    out.push("    color-scheme: light;\n  }\n}\n:root[data-theme=\"light\"] {\n")
+    push_palette(mut out, "  ", LIGHT)
+    out.push("  color-scheme: light;\n}\n")
+    out
+}

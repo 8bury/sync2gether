@@ -1,0 +1,248 @@
+namespace link
+
+priv fn reply(value: room.relay.Reply) -> Vec<u8> {
+    let out: Vec<u8> = []
+    push_json(mut out, std.json.encode(value))
+    out
+}
+
+priv fn framed(bytes: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    room.frame.push(mut out, bytes, secure.MAX_FRAME) catch { room.frame.BadSize { .. } => {} }
+    out
+}
+
+priv fn frames(bytes: [u8], max: u64) -> Vec<Vec<u8>> {
+    let reader = room.frame.Reader.new()
+    reader.push(bytes)
+    let out: Vec<Vec<u8>> = []
+    while (try reader.next(max)) is .Ok(.Some(frame)) { out.push(frame.clone()) }
+    out
+}
+
+priv fn guest() -> GuestLink { GuestLink.new(room.Code.from_indices("4821", [5, 6]), "Firefox") }
+
+priv fn joined(mut l: GuestLink, now: f64) needs { secure.Sodium } {
+    l.open(now)
+    let _ = l.take_output()
+    assert l.receive(reply(.Paired), now).is_empty()
+}
+
+priv fn host(room_number: Option<str>) -> HostLink needs { secure.Sodium } fails { secure.Error } {
+    let secret = std.text.repeat("a", 32)
+    HostLink.new("Navegador", Identity { secret: move secret, words: [5, 6], room: room_number.clone() })?
+}
+
+priv fn hosting(mut l: HostLink, now: f64) -> str {
+    l.start(now)
+    let commands = l.take_commands()
+    assert commands.len() == 1 && commands[0] is .ConnectControl(_)
+    l.control_open(now)
+    let _ = l.take_control_output()
+    let events = l.control_data(reply(.Hosting("4821")), now + 1.0)
+    assert events.len() == 1
+    match events[0] {
+        .RoomCode(code) => code.clone(),
+        _ => "",
+    }
+}
+
+priv fn incoming(mut l: HostLink, ticket: u64, now: f64) -> u64 needs { secure.Sodium } {
+    assert l.control_data(reply(.Incoming(ticket)), now).is_empty()
+    let commands = l.take_commands()
+    assert commands.len() == 1
+    let id = match commands[0] {
+        .OpenAccept(id) => id,
+        _ => 0,
+    }
+    assert id > 0
+    l.accept_open(id, now)
+    assert !l.take_accept_output(id).is_empty()
+    assert l.accept_data(id, reply(.Paired), now).is_empty()
+    id
+}
+
+test "opening again drops bytes from a dead socket" {
+    let l = guest()
+    l.out.push_bytes([1, 2, 3, 4, 5])
+    l.gone_since = .Some(42.0)
+    l.open(100.0)
+    assert l.gone_since.is_none()
+    let sent = frames(l.take_output(), room.relay.MAX_CONTROL)
+    assert sent.len() == 1
+    let request = std.json.decode_bytes<room.relay.Request>(sent[0])?
+    assert request is .Join { version, room: number } && version == room.relay.VERSION && number == "4821"
+}
+
+test "a stale stored key falls back to the code" {
+    provide { secure.Sodium } {
+        secure.ready()?
+        let l = guest()
+        l.resume_with([9; 32])
+        joined(mut l, 0.0)
+        assert l.take_output()[4] == INTRO_RESUME
+        let events = l.receive(framed([secure.WRONG_KEY]), 10.0)
+        assert events.len() == 1
+        assert events[0] is .Retry { at } && at == 10.0
+        assert l.key().is_none()
+        joined(mut l, 20.0)
+        assert l.take_output()[4] == INTRO_PAKE
+    }
+}
+
+test "first entry failures become fatal and handshakes time out" {
+    provide { secure.Sodium } {
+        secure.ready()?
+        let l = guest()
+        l.open(0.0)
+        let events = l.receive(reply(.Unknown), 1.0)
+        assert events.len() == 1 && events[0] is .Fatal(.NoRoom)
+        assert l.ended()
+
+        let away = guest()
+        away.open(0.0)
+        let retried = away.receive(reply(.Away), 1.0)
+        assert retried.len() == 1 && retried[0] is .Retry(_)
+        away.open(2.0)
+        assert away.tick(2.0 + JOIN_REPLY_MS + 1.0).is_some()
+        away.open(FIRST_ENTRY_MS + 10.0)
+        let gone = away.receive(reply(.Away), FIRST_ENTRY_MS + 20.0)
+        assert gone.len() == 1 && gone[0] is .Fatal(.HostUnreachable)
+    }
+}
+
+test "a known room that disappears closes after a while" {
+    let l = guest()
+    l.key = .Some([1; 32])
+    l.step = .Join
+    assert guest_fail(mut l, .Unknown, 0.0) is .Retry(_)
+    assert guest_fail(mut l, .Unknown, GONE_MS) is .Retry(_)
+    assert guest_fail(mut l, .Unknown, GONE_MS + 1.0) is .Fatal(.RoomClosedByHost)
+}
+
+test "wrong codes close the room after three attempts" {
+    provide { secure.Sodium } {
+        let l = host(.None)?
+        let _ = hosting(mut l, 0.0)
+        let now: f64 = 0.0
+        for attempt in 1..=MAX_WRONG_CODES {
+            now += 100.0
+            let id = incoming(mut l, attempt.to_u64(), now)
+            let (pake, message) = secure.Pake.start("4821", "4821-agua-agua")?
+            assert l.accept_data(id, framed(pake_intro(message)), now + 2.0).is_empty()
+            let intro = frames(l.take_accept_output(id), secure.MAX_FRAME)
+            let key = secure.Pake.finish(move pake, intro[0][1..])?
+            let (_, first) = secure.Initiator.start(key, "convidado")?
+            let events = l.accept_data(id, framed(first), now + 3.0)
+            assert frames(l.take_accept_output(id), secure.MAX_FRAME) == [[secure.WRONG_KEY]]
+            assert events.len() == 1
+            if attempt < MAX_WRONG_CODES {
+                assert events[0] is .WrongCode
+                assert !l.ended()
+            } else {
+                assert events[0] is .Fatal(.TooManyAttempts)
+                assert l.ended()
+            }
+            let _ = l.take_commands()
+        }
+    }
+}
+
+test "control reconnect reclaims the room and handles taken" {
+    provide { secure.Sodium } {
+        let l = host(.None)?
+        let code = hosting(mut l, 0.0)
+        assert code.starts_with("4821-")
+        assert l.control_closed(100.0) is .Some(.RelayOffline)
+        let commands = l.take_commands()
+        assert commands.len() == 2 && commands[0] is .CloseControl
+        assert commands[1] is .ConnectControl { at } && at == 1100.0
+        l.control_open(1100.0)
+        let sent = frames(l.take_control_output(), room.relay.MAX_CONTROL)
+        let request = std.json.decode_bytes<room.relay.Request>(sent[0])?
+        assert request is .Host { room: .Some(number), .. } && number == "4821"
+        assert l.control_data(reply(.Taken), 1105.0).is_empty()
+        assert l.room().is_none()
+        let again = l.take_commands()
+        assert again.len() == 2 && again[0] is .CloseControl
+        assert again[1] is .ConnectControl { at } && at == 1105.0
+    }
+}
+
+test "socket commands keep the names the page expects" {
+    assert std.json.encode<SocketCommand>(.OpenAccept(3)) == "{\"kind\":\"open_accept\",\"id\":3}"
+    assert std.json.encode<SocketCommand>(.CloseControl) == "{\"kind\":\"close_control\"}"
+}
+
+priv struct Pair {
+    host: HostLink
+    guest: GuestLink
+    id: u64
+    host_events: Vec<HostEvent> = []
+    guest_events: Vec<GuestEvent> = []
+}
+
+priv fn exchange(mut p: Pair, now: f64) needs { secure.Sodium } {
+    for _ in 0..6 {
+        let up = p.guest.take_output()
+        if !up.is_empty() {
+            for event in move p.host.accept_data(p.id, up, now) { p.host_events.push(move event) }
+        }
+        let down = p.host.take_accept_output(p.id)
+        if !down.is_empty() {
+            for event in move p.guest.receive(down, now) { p.guest_events.push(move event) }
+        }
+    }
+}
+
+test "both sides connect, talk, resume and say goodbye" {
+    provide { secure.Sodium } {
+        let h = host(.None)?
+        let _ = hosting(mut h, 0.0)
+        let id = incoming(mut h, 1, 10.0)
+        let g = guest()
+        joined(mut g, 10.0)
+        let p = Pair { host: move h, guest: move g, id }
+        exchange(mut p, 20.0)
+        assert p.host_events.len() == 1 && p.host_events[0] is .Connected(name) && name == "Firefox"
+        assert p.guest_events.len() == 1 && p.guest_events[0] is .Connected(name) && name == "Navegador"
+        assert p.host.resume_key() == p.guest.key()
+
+        p.guest.send(.Ping { sent_ms: 1.5 })?
+        p.guest.send(.Ping { sent_ms: 2.5 })?
+        exchange(mut p, 30.0)
+        assert p.host_events.len() == 3
+        assert p.host_events[2] is .Message { message: .Ping { sent_ms }, at } && sent_ms == 2.5 && at == 30.0
+
+        assert p.guest.tick(30.0 + SILENCE_MS + 1.0) is .Some(.Lost)
+        let lost = p.host.accept_closed(p.id)
+        assert lost is .Some(.Disconnected)
+        p.id = incoming(mut p.host, 2, 6000.0)
+        joined(mut p.guest, 6000.0)
+        exchange(mut p, 6010.0)
+        assert p.guest.is_open() && p.host.is_guest_connected()
+
+        p.host.leave()
+        exchange(mut p, 6020.0)
+        assert p.guest_events[p.guest_events.len() - 1] is .PeerLeft
+        assert p.guest.ended() && p.host.ended()
+    }
+}
+
+test "a tampered message drops the connection" {
+    provide { secure.Sodium } {
+        let h = host(.None)?
+        let _ = hosting(mut h, 0.0)
+        let id = incoming(mut h, 1, 10.0)
+        let g = guest()
+        joined(mut g, 10.0)
+        let p = Pair { host: move h, guest: move g, id }
+        exchange(mut p, 20.0)
+        p.guest.send(.Ping { sent_ms: 1.5 })?
+        let sent = p.guest.take_output()
+        sent[9] ^= 1
+        let events = p.host.accept_data(p.id, sent, 30.0)
+        assert events.len() == 1 && events[0] is .Disconnected
+        assert !p.host.is_guest_connected()
+    }
+}

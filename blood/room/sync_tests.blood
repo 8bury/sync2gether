@@ -1,0 +1,77 @@
+namespace room
+
+test "clock removes server processing time and requires warmup" {
+    let c = Clock.new()
+    for n in 0..3u64 {
+        let t = n.to_f64() * 500.0
+        c.sample(t, t + 4050.0, t + 4250.0, t + 300.0)
+    }
+    assert c.offset_ms == .Some(4000.0)
+    assert c.rtt_ms == 100.0
+    assert c.ready(1300.0)
+    assert c.ready(1300.0 + MAX_SAMPLE_AGE_MS)
+    assert !c.ready(1301.0 + MAX_SAMPLE_AGE_MS)
+    c.sample(2000.0, 0.0, -1.0, 2100.0)
+    assert c.offset_ms == .Some(4000.0)
+}
+
+test "clock filters out high delay offset outliers" {
+    let c = Clock.new()
+    for n in 0..8u64 {
+        let t = n.to_f64() * 100.0
+        c.sample(t, t + 1005.0, t + 1005.0, t + 10.0)
+    }
+    c.sample(1000.0, 1700.0, 1700.0, 2000.0)
+    assert ((c.offset_ms ?? 0.0) - 1000.0).abs() < 1.0
+}
+
+test "clock keeps a bounded window of recent samples" {
+    let c = Clock.new()
+    for n in 0..40u64 {
+        let t = n.to_f64() * 100.0
+        c.sample(t, t, t, t + 10.0)
+    }
+    assert c.samples.len() == KEPT_SAMPLES
+    c.sample(60_000.0, 60_000.0, 60_000.0, 60_010.0)
+    assert c.samples.len() == 1
+    assert !c.ready(60_010.0)
+}
+
+test "clock uncertainty stays inside the bound that presence accepts" {
+    let c = Clock.new()
+    c.sample(0.0, 0.0, 0.0, 3000.0)
+    c.sample(10_000.0, 13_000.0, 13_000.0, 13_000.0)
+    assert c.uncertainty_ms > 0.0 && c.uncertainty_ms <= MAX_CLOCK_MS
+    assert Presence { rtt_ms: c.rtt_ms, uncertainty_ms: c.uncertainty_ms, ..Presence.empty() }.valid()
+}
+
+priv fn seeks_to(c: Correction, target: f64) -> bool { c is .Seek(p) && p == target }
+
+test "proportional speed has hysteresis and large errors need persistence" {
+    let c = Controller.new()
+    assert c.update(10.0, 10.05, false, 0.0) is .None
+    for n in 1..10u64 { let _ = c.update(10.0, 10.3, false, n.to_f64() * 50.0) }
+    assert c.update(10.0, 10.3, false, 500.0) is .Speed(speed) && speed >= 1.0 && speed <= 1.02
+    let d = Controller.new()
+    assert d.update(10.0, 12.0, false, 0.0) is .Speed(_)
+    assert seeks_to(d.update(10.0, 12.0, false, 500.0), 12.0)
+    assert d.update(10.0, 12.0, false, 550.0) is .None
+}
+
+test "brief spikes do not seek and reset gives the player time to settle" {
+    let c = Controller.new()
+    let _ = c.update(0.0, 1.0, false, 0.0)
+    for n in 1..20u64 { assert !(c.update(0.0, 0.0, false, n.to_f64() * 50.0) is .Seek(_)) }
+    c.reset(1000.0)
+    assert c.update(0.0, 10.0, true, 1100.0) is .None
+}
+
+test "post start offset seeks once then returns to normal thresholds" {
+    let c = Controller.new()
+    c.reset(1000.0)
+    assert c.update(0.1, 0.5, false, 1400.0) is .None
+    assert c.update(0.1, 0.5, false, 1500.0) is .Speed(_)
+    assert seeks_to(c.update(0.4, 0.8, false, 1800.0), 0.8)
+    assert c.update(0.8, 1.2, false, 2000.0) is .None
+    for step in 0..20u64 { assert !(c.update(1.0, 1.3, false, 4000.0 + step.to_f64() * 50.0) is .Seek(_)) }
+}

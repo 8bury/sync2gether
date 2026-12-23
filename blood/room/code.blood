@@ -1,0 +1,92 @@
+namespace room
+
+pub const WORDS: [str; 256] = [
+    "agua", "alho", "amora", "anel", "anjo", "arco", "areia", "arroz", "asa", "aveia", "azul",
+    "bala", "balde", "banco", "barco", "bico", "bolo", "bola", "bota", "brisa", "cabra", "cacau",
+    "caju", "calor", "cama", "campo", "caneca", "canoa", "capa", "carta", "casa", "cavalo", "cedro",
+    "cebola", "cereja", "chave", "chuva", "cinema", "circo", "cisne", "coco", "cofre", "cola",
+    "cometa", "copo", "coral", "corda", "coruja", "cravo", "cubo", "dado", "dedal", "disco", "doce",
+    "dueto", "duna", "eco", "elmo", "escova", "estrela", "faca", "fada", "farol", "fava", "feira",
+    "fenda", "ferro", "festa", "figo", "filme", "flauta", "flor", "foca", "fogo", "folha", "fonte",
+    "forno", "fruta", "funil", "gaita", "galo", "garfo", "gato", "gelo", "girafa", "globo",
+    "goiaba", "gota", "grama", "grilo", "gruta", "guia", "harpa", "hino", "horta", "ilha", "janela",
+    "jarra", "jardim", "jipe", "joia", "jogo", "kiwi", "lago", "lama", "lanche", "laranja", "lata",
+    "leite", "lenha", "leque", "lima", "lince", "linha", "livro", "lobo", "lontra", "lousa", "lua",
+    "luva", "macaco", "mala", "manga", "mapa", "mar", "massa", "mel", "menta", "mesa", "milho",
+    "moeda", "mola", "morango", "motor", "mula", "muro", "nabo", "navio", "neve", "ninho", "noz",
+    "nuvem", "oca", "ovo", "onda", "ostra", "ouro", "palco", "palha", "pano", "papel", "pato",
+    "pedra", "peixe", "pena", "pera", "peteca", "piano", "pilha", "pincel", "pinha", "pipa",
+    "pipoca", "pires", "placa", "planta", "pneu", "polvo", "ponte", "porta", "pote", "praia",
+    "prato", "queijo", "quiabo", "raio", "ramo", "raposa", "rede", "remo", "rio", "roda", "rosa",
+    "roupa", "rua", "sacola", "sal", "salsa", "sapo", "selo", "serra", "sino", "sol", "sopa",
+    "tatu", "teia", "telha", "tenda", "terra", "tigre", "tijolo", "tinta", "toalha", "tomate",
+    "torre", "trem", "trevo", "trigo", "tucano", "tulipa", "uva", "vaca", "vagem", "vale", "vaso",
+    "vela", "vento", "verde", "vidro", "vinho", "viola", "xale", "xadrez", "zebra", "baleia",
+    "bambu", "banana", "barro", "batata", "bigode", "bonde", "bosque", "broto", "bule", "cacto",
+    "cadeira", "caderno", "camelo", "caneta", "canela", "cesta", "chinelo", "colher", "concha",
+    "cupim", "delta", "elefante", "esquilo", "fivela", "formiga", "galho", "girassol", "iogurte",
+    "lagarto", "lagoa", "marfim",
+]
+
+@derive(Eq, Show)
+pub struct Code {
+    priv room: str
+    priv words: [u8; 2]
+}
+
+pub fn Code.from_indices(room: str, words: [u8; 2]) -> Code { Code { room: room.clone(), words } }
+
+pub fn Code.room(c: Code) -> view str { c.room }
+
+pub fn Code.words(c: Code) -> (str, str) { (word_at(c.words[0]), word_at(c.words[1])) }
+
+pub fn Code.text(c: Code) -> str {
+    let (first, second) = c.words()
+    "${c.room}-$first-$second"
+}
+
+priv fn word_at(index: u8) -> str { WORDS[index.to_u64()].clone() }
+
+priv fn index_of(word: str) -> Option<u8> {
+    for i in 0..WORDS.len() {
+        if WORDS[i] == word { return .Some(i.to_u8()) }
+    }
+    .None
+}
+
+priv fn fold(c: u32) -> u32 {
+    let lower: u32 = std.text.lower_char(std.text.Char(c))
+    match lower {
+        0xe0 | 0xe1 | 0xe2 | 0xe3 | 0xe4 => 'a',
+        0xe8 | 0xe9 | 0xea | 0xeb => 'e',
+        0xec | 0xed | 0xee | 0xef => 'i',
+        0xf2 | 0xf3 | 0xf4 | 0xf5 | 0xf6 => 'o',
+        0xf9 | 0xfa | 0xfb | 0xfc => 'u',
+        0xe7 => 'c',
+        _ => lower,
+    }
+}
+
+priv fn split_parts(input: str) -> Vec<str> {
+    let parts: Vec<str> = []
+    let part = ""
+    for c in input.chars() {
+        if c == '-' || c == '.' || std.text.is_whitespace(std.text.Char(c)) {
+            if !part.is_empty() { parts.push(std.mem.take(mut part)) }
+        } else {
+            std.text.push_scalar(mut part, fold(c))
+        }
+    }
+    if !part.is_empty() { parts.push(move part) }
+    parts
+}
+
+pub fn Code.parse(input: str) -> Option<Code> {
+    let start = match (try input.rfind("#")) {
+        .Ok(at) => at + 1,
+        .Err(_) => 0,
+    }
+    let parts = split_parts(input[start..])
+    if parts.len() != 3 || !room.relay.valid_room(parts[0]) { return .None }
+    .Some(Code { room: parts[0].clone(), words: [index_of(parts[1])?, index_of(parts[2])?] })
+}

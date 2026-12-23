@@ -1,0 +1,36 @@
+namespace room.relay
+
+pub const VERSION: u32 = 1
+pub const PORT: u16 = 7843
+pub const MAX_CONTROL: u64 = 1024
+
+@derive(std.Json, Eq)
+pub enum Request {
+    Host { version: u32, room: Option<str>, secret: str }
+    Alive
+    Accept { version: u32, room: str, secret: str, ticket: u64 }
+    Join { version: u32, room: str }
+}
+
+@derive(std.Json, Eq)
+pub enum Reply {
+    Hosting { room: str }
+    Incoming { ticket: u64 }
+    Alive
+    Paired
+    Unknown
+    Away
+    Taken
+    Limited
+    Outdated { version: u32 }
+}
+
+pub fn valid_room(room: str) -> bool {
+    if room.len() < 4 || room.len() > 8 || room.byte(0) == '0' { return false }
+    for i in 0..room.len() {
+        if !std.text.is_ascii_digit(room.byte(i)) { return false }
+    }
+    true
+}
+
+pub fn valid_secret(secret: str) -> bool { room.is_hex(secret, 32) }

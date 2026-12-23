@@ -1,0 +1,429 @@
+namespace room
+
+pub const VERSION: u32 = 5
+pub const PORT: u16 = 7842
+pub const MAX_MESSAGE: u64 = 16 * 1024
+pub const MAX_HASH_TABLE_BYTES: u64 = 32 * 1024 * 1024
+pub const MAX_SUBTITLE_BYTES: u64 = 1024 * 1024
+pub const MAX_SUBTITLE_CHUNK: u64 = 6 * 1024
+pub const MAX_SUBTITLE_CHUNKS: u32 = 256
+pub const MAX_AUDIO_TRACKS: u64 = 32
+pub const MAX_SUBTITLE_TRACKS: u64 = 32
+pub const MAX_MSE_SEGMENTS: u32 = 100_000
+pub const MAX_MSE_SEGMENT_BYTES: u64 = 32 * 1024 * 1024
+pub const MAX_CLOCK_MS: f64 = 3000.0
+pub const MAX_SDP: u64 = 12 * 1024
+
+priv const MIN_CHUNK_SIZE: u32 = 4096
+priv const MAX_CHUNK_SIZE: u32 = 4 * 1024 * 1024
+
+priv fn at_least_zero(x: f64) -> bool { x.is_finite() && x >= 0.0 }
+
+priv fn within(x: f64, lo: f64, hi: f64) -> bool { x.is_finite() && x >= lo && x <= hi }
+
+priv fn valid_label(label: Option<str>, max: u64) -> bool {
+    match label {
+        .None => true,
+        .Some(s) => !s.is_empty() && s.len() <= max && !has_control(s),
+    }
+}
+
+priv fn valid_codec(codec: str) -> bool {
+    if codec.is_empty() || codec.len() > 32 { return false }
+    for i in 0..codec.len() {
+        let b = codec.byte(i)
+        if b < '!' || b > '~' { return false }
+    }
+    true
+}
+
+priv fn valid_chunking(media: Media, chunk_size: u32) -> bool {
+    if chunk_size < MIN_CHUNK_SIZE || chunk_size > MAX_CHUNK_SIZE { return false }
+    media.valid() && media.bytes > 0 && chunk_count(media.bytes, chunk_size) <= MAX_HASH_TABLE_BYTES / 32
+}
+
+pub fn valid_file_name(name: str) -> bool {
+    if is_blank(name) || name.len() > 1024 { return false }
+    for c in name.chars() {
+        if is_control(c) || c == '/' || c == '\\' { return false }
+        if (c >= 0x202a && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069) { return false }
+    }
+    true
+}
+
+pub fn valid_sdp(sdp: str) -> bool {
+    if sdp.len() > MAX_SDP || !sdp.starts_with("v=0") { return false }
+    for c in sdp.chars() {
+        if is_control(c) && c != '\r' && c != '\n' { return false }
+    }
+    for line in sdp.lines() {
+        if line.trim_end().starts_with("a=fingerprint:sha-256 ") { return true }
+    }
+    false
+}
+
+@derive(std.Json, Eq)
+pub struct Media {
+    pub hash: str
+    pub bytes: u64
+}
+
+pub fn Media.valid(m: Media) -> bool { is_hex(m.hash, 64) }
+
+@derive(std.Json)
+pub struct StreamOffer {
+    pub id: u64
+    pub media: Media
+    pub file_name: str
+    pub duration: f64
+    pub chunk_size: u32
+    pub hash_table_digest: str
+    pub cert_fingerprint: str
+    pub candidates: Vec<str>
+}
+
+pub fn StreamOffer.valid(o: StreamOffer) -> bool {
+    valid_chunking(o.media, o.chunk_size)
+        && valid_file_name(o.file_name)
+        && at_least_zero(o.duration)
+        && is_hex(o.hash_table_digest, 64)
+        && is_hex(o.cert_fingerprint, 64)
+        && !o.candidates.is_empty()
+        && o.candidates.len() <= 16
+        && o.candidates.all { c => (try std.sys.SocketAddr.parse(c)).is_ok() }
+}
+
+@derive(std.Json, Eq)
+pub struct WebStreamOffer {
+    pub id: u64
+    pub sdp: str
+}
+
+pub fn WebStreamOffer.valid(o: WebStreamOffer) -> bool { o.id != 0 && valid_sdp(o.sdp) }
+
+@derive(std.Json, Eq)
+pub struct AudioTrackInfo {
+    pub index: u8
+    pub language: Option<str>
+    pub title: Option<str>
+    pub codec: str
+    pub channels: u8
+    pub default: bool
+}
+
+pub fn AudioTrackInfo.valid(t: AudioTrackInfo) -> bool {
+    t.index < std.u8.MAX && valid_codec(t.codec) && valid_label(t.language, 32) && valid_label(t.title, 128)
+}
+
+@derive(std.Json)
+pub struct WebStreamMse {
+    pub mime: str
+    pub duration: f64
+    pub segments: u32
+    pub audio_tracks: Vec<AudioTrackInfo> = []
+    pub default_audio: Option<u8> = .None
+    pub audio_transcoded: bool = false
+}
+
+pub fn WebStreamMse.valid(m: WebStreamMse) -> bool {
+    let selected_exists = match m.default_audio {
+        .None => true,
+        .Some(selected) => m.audio_tracks.any { t => t.index == selected },
+    }
+    selected_exists
+        && m.mime.starts_with("video/")
+        && m.mime.len() <= 128
+        && !has_control(m.mime)
+        && at_least_zero(m.duration)
+        && m.segments > 0
+        && m.segments <= MAX_MSE_SEGMENTS
+        && m.audio_tracks.len() <= MAX_AUDIO_TRACKS
+        && m.audio_tracks.all { t => t.valid() }
+}
+
+@derive(std.Json, Eq)
+pub struct SubtitleTrackInfo {
+    pub index: u8
+    pub language: Option<str>
+    pub title: Option<str>
+    pub codec: str
+    pub default: bool
+}
+
+pub fn SubtitleTrackInfo.valid(t: SubtitleTrackInfo) -> bool {
+    t.index < std.u8.MAX && valid_codec(t.codec) && valid_label(t.language, 32) && valid_label(t.title, 128)
+}
+
+@derive(std.Json)
+pub struct WebStreamAnswer {
+    pub id: u64
+    pub sdp: str
+    pub media: Media
+    pub file_name: str
+    pub duration: f64
+    pub chunk_size: u32
+    pub hash_table_digest: str
+    pub mse: Option<WebStreamMse> = .None
+    pub subtitle_tracks: Vec<SubtitleTrackInfo> = []
+}
+
+pub fn WebStreamAnswer.valid(a: WebStreamAnswer) -> bool {
+    let mse_valid = match a.mse {
+        .None => true,
+        .Some(mse) => mse.valid(),
+    }
+    mse_valid
+        && a.id != 0
+        && valid_sdp(a.sdp)
+        && valid_chunking(a.media, a.chunk_size)
+        && valid_file_name(a.file_name)
+        && at_least_zero(a.duration)
+        && is_hex(a.hash_table_digest, 64)
+        && a.subtitle_tracks.len() <= MAX_SUBTITLE_TRACKS
+        && a.subtitle_tracks.all { t => t.valid() }
+}
+
+@derive(std.Json, Eq)
+pub struct SubtitleChunk {
+    pub id: u64
+    pub name: str
+    pub index: u32
+    pub total: u32
+    pub data: str
+    @std.Json(omit_empty: true) pub track: Option<u8> = .None
+}
+
+pub fn SubtitleChunk.valid(c: SubtitleChunk) -> bool {
+    c.id != 0
+        && valid_file_name(c.name)
+        && c.total > 0
+        && c.total <= MAX_SUBTITLE_CHUNKS
+        && c.index < c.total
+        && !c.data.is_empty()
+        && c.data.len() <= MAX_SUBTITLE_CHUNK
+        && !c.data.contains("\0")
+}
+
+@derive(std.Json, Copy, Eq)
+pub struct Verification {
+    pub bytes: u64
+    pub total: u64
+}
+
+pub fn Verification.valid(v: Verification) -> bool { v.bytes <= v.total }
+
+pub fn Verification.fraction(v: Verification) -> f32 {
+    if v.total == 0 { 0.0 } else { v.bytes.to_f32() / v.total.to_f32() }
+}
+
+@derive(std.Json, Copy)
+pub struct Playback {
+    pub position: f64
+    pub host_ms: f64
+    pub speed: f64
+    pub paused: bool
+    pub seeking: bool
+}
+
+pub fn Playback.valid(p: Playback) -> bool {
+    at_least_zero(p.position) && p.host_ms.is_finite() && within(p.speed, 0.5, 2.0)
+}
+
+pub fn Playback.position_at(p: Playback, host_ms: f64) -> f64 {
+    if p.paused || p.seeking { return p.position }
+    p.position + ((host_ms - p.host_ms) / 1000.0).max(0.0) * p.speed
+}
+
+@derive(Copy, Eq)
+pub struct CachedRange {
+    pub start: u16
+    pub end: u16
+}
+
+impl std.Json for CachedRange {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        std.json.put(mut out, mut at, "[${x.start},${x.end}]")
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> CachedRange fails { std.json.Bad } {
+        std.Json.from_json_at(bytes, mut at, 0)?
+    }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> CachedRange fails { std.json.Bad } {
+        let start = at
+        let ends: Vec<u16> = std.Json.from_json_at(bytes, mut at, depth)?
+        if ends.len() != 2 {
+            fail std.json.Bad { at: start, expected: "a pair", found: .OpenList }
+        }
+        CachedRange { start: ends[0], end: ends[1] }
+    }
+    fn absent() -> CachedRange fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, expected: "a pair", found: .Missing }
+    }
+}
+
+@derive(std.Json, Eq)
+pub struct StreamProgress {
+    pub cached_bytes: u64
+    pub total_bytes: u64
+    pub transfer_bps: u64
+    pub link_bps: Option<u64>
+    pub buffered_ahead_bytes: u64
+    pub reconnecting: bool = false
+    pub complete: bool = false
+    pub cached_ranges: Vec<CachedRange> = []
+}
+
+pub fn StreamProgress.empty() -> StreamProgress {
+    StreamProgress { cached_bytes: 0, total_bytes: 0, transfer_bps: 0, link_bps: .None, buffered_ahead_bytes: 0 }
+}
+
+pub fn StreamProgress.valid(p: StreamProgress) -> bool {
+    p.cached_bytes <= p.total_bytes
+        && p.buffered_ahead_bytes <= p.total_bytes
+        && p.cached_ranges.len() <= 64
+        && p.cached_ranges.all { r => r.start < r.end && r.end <= 1000 }
+}
+
+pub fn StreamProgress.cache_fraction(p: StreamProgress) -> f32 {
+    if p.total_bytes == 0 { return 0.0 }
+    (p.cached_bytes.to_f64() / p.total_bytes.to_f64()).clamp(0.0, 1.0).to_f32()
+}
+
+@derive(std.Json)
+pub struct Presence {
+    pub media: Option<Media>
+    pub file_name: Option<str>
+    pub loading: bool
+    pub verification: Option<Verification>
+    pub ready: bool
+    pub blocked: bool
+    pub buffering: bool = false
+    pub ended: bool
+    pub duration: f64
+    pub clock_ready: bool
+    pub rtt_ms: f64
+    pub uncertainty_ms: f64
+    pub playback: Option<Playback>
+    pub streaming: bool = false
+    pub stream_progress: Option<StreamProgress> = .None
+    pub web_guest: bool = false
+    pub web_stream: bool = false
+    pub web_remux: bool = false
+    pub web_host: bool = false
+    pub stream_invite: bool = false
+    pub webrtc_stream: bool = false
+}
+
+pub fn Presence.empty() -> Presence {
+    Presence {
+        media: .None,
+        file_name: .None,
+        loading: false,
+        verification: .None,
+        ready: false,
+        blocked: false,
+        ended: false,
+        duration: 0.0,
+        clock_ready: false,
+        rtt_ms: 0.0,
+        uncertainty_ms: 0.0,
+        playback: .None,
+    }
+}
+
+pub fn Presence.can_negotiate_stream(p: Presence) -> bool { p.webrtc_stream || p.web_guest }
+
+pub fn Presence.valid(p: Presence) -> bool {
+    if p.file_name is .Some(name) && !valid_file_name(name) { return false }
+    if p.verification is .Some(v) && !v.valid() { return false }
+    if p.playback is .Some(playback) && !playback.valid() { return false }
+    if p.stream_progress is .Some(progress) && !progress.valid() { return false }
+    if p.media is .Some(media) && !media.valid() { return false }
+    at_least_zero(p.duration)
+        && within(p.rtt_ms, 0.0, MAX_CLOCK_MS)
+        && within(p.uncertainty_ms, 0.0, MAX_CLOCK_MS)
+}
+
+@derive(std.Json, Copy, Eq, Show)
+pub enum Side {
+    Host
+    Guest
+}
+
+@derive(Copy)
+pub enum Control {
+    Play
+    Pause
+    Seek(f64)
+}
+
+pub fn Control.valid(c: Control) -> bool {
+    match c {
+        .Seek(position) => at_least_zero(position),
+        .Play | .Pause => true,
+    }
+}
+
+@derive(std.Json, Copy)
+pub struct Transition {
+    pub id: u64
+    pub position: f64
+    pub resume: bool
+    pub start_at_ms: Option<f64>
+}
+
+pub fn Transition.valid(t: Transition) -> bool {
+    let start_valid = match t.start_at_ms {
+        .None => true,
+        .Some(at) => at_least_zero(at),
+    }
+    start_valid && at_least_zero(t.position)
+}
+
+@derive(std.Json)
+pub struct Snapshot {
+    pub revision: u64
+    pub position: f64
+    pub paused: bool
+    pub waiting_buffer: bool = false
+    pub paused_by: Option<Side> = .None
+    pub host_ms: f64
+    pub transition: Option<Transition>
+    pub host: Presence
+    pub guest: Presence
+}
+
+pub fn Snapshot.valid(s: Snapshot) -> bool {
+    if s.transition is .Some(t) && !t.valid() { return false }
+    at_least_zero(s.position) && at_least_zero(s.host_ms) && s.host.valid() && s.guest.valid()
+}
+
+pub fn Snapshot.playing_at(s: Snapshot, now: f64) -> bool {
+    match s.transition {
+        .None => !s.paused,
+        .Some(t) => match t.start_at_ms {
+            .Some(start) => t.resume && now >= start,
+            .None => false,
+        },
+    }
+}
+
+pub fn Snapshot.position_at(s: Snapshot, now: f64) -> f64 {
+    match s.transition {
+        .None => if s.paused { s.position } else { s.position + ((now - s.host_ms) / 1000.0).max(0.0) },
+        .Some(t) => match t.start_at_ms {
+            .Some(start) if t.resume => t.position + ((now - start) / 1000.0).max(0.0),
+            _ => t.position,
+        },
+    }
+}
+
+pub fn Snapshot.same_media(s: Snapshot) -> bool {
+    s.host.media.is_some() && s.host.media == s.guest.media
+}
+
+pub fn Snapshot.resuming(s: Snapshot) -> bool {
+    match s.transition {
+        .Some(t) => t.resume,
+        .None => false,
+    }
+}

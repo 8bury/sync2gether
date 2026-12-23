@@ -1,0 +1,331 @@
+namespace room
+
+priv const MAX_PINGS: u64 = 16
+priv const HOST_RESTART_MS: f64 = 5000.0
+
+@derive(Copy, Eq, Show)
+pub enum GuestNotice {
+    Reconnected
+    StartCancelled
+}
+
+pub enum GuestOutput {
+    Send(Message)
+    Player(PlayerCommand)
+    Notice(GuestNotice)
+    ClearNotice
+    Disconnect
+    WebStreamAnswer(WebStreamAnswer)
+    StreamStop { id: u64, ended: bool }
+    SubtitleChunk(SubtitleChunk)
+    SubtitleClear
+    SubtitleFailed { track: u8 }
+}
+
+pub struct Guest {
+    pub clock: Clock
+    priv pings: Vec<f64>
+    pub presence: Presence
+    pub snapshot: Option<Snapshot>
+    pub player: PlayerStatus
+    pub driver: PlayerDriver
+    pub watching: WatchingTracker
+    priv buffer: BufferLatch
+    priv buffer_hint: BufferHint
+    priv generation: u64
+    priv connected: bool
+    pub fatal_error: bool
+    priv player_failed: bool
+    pub peer_left: bool
+    priv outputs: Vec<GuestOutput>
+}
+
+pub fn Guest.new(web_guest: bool) -> Guest {
+    Guest {
+        clock: Clock.new(),
+        pings: [],
+        presence: Presence { web_guest, webrtc_stream: true, ..Presence.empty() },
+        snapshot: .None,
+        player: PlayerStatus {},
+        driver: PlayerDriver.new(),
+        watching: WatchingTracker {},
+        buffer: .Idle,
+        buffer_hint: BufferHint { web_mode: web_guest },
+        generation: 0,
+        connected: false,
+        fatal_error: false,
+        player_failed: false,
+        peer_left: false,
+        outputs: [],
+    }
+}
+
+pub fn Guest.take_outputs(mut g: Guest) -> Vec<GuestOutput> { std.mem.take(mut g.outputs) }
+
+pub fn Guest.host_outdated(g: Guest) -> bool {
+    match g.snapshot {
+        .Some(state) => !g.presence.web_guest && !state.host.can_negotiate_stream(),
+        .None => false,
+    }
+}
+
+pub fn Guest.is_player_failed(g: Guest) -> bool { g.player_failed }
+
+pub fn Guest.is_connected(g: Guest) -> bool { g.connected }
+
+pub fn Guest.generation(g: Guest) -> u64 { g.generation }
+
+pub fn Guest.set_generation(mut g: Guest, generation: u64) {
+    if generation != g.generation { g.player_failed = false }
+    g.generation = generation
+}
+
+pub fn Guest.set_buffer_hint(mut g: Guest, hint: BufferHint) {
+    g.buffer_hint = BufferHint { web_mode: g.presence.web_guest, ..hint }
+}
+
+pub fn Guest.reset_buffer_latch(mut g: Guest) { g.buffer = .Idle }
+
+pub fn Guest.reset_player(mut g: Guest) { g.player = PlayerStatus {} }
+
+priv fn guest_commands(mut g: Guest, commands: Vec<PlayerCommand>) {
+    for command in commands { g.outputs.push(.Player(command)) }
+}
+
+pub fn Guest.reset_operation(mut g: Guest, now: f64) {
+    let commands: Vec<PlayerCommand> = []
+    g.driver.reset_operation(now, mut commands)
+    guest_commands(mut g, commands)
+}
+
+priv fn guest_send(mut g: Guest, move message: Message) {
+    if g.connected { g.outputs.push(.Send(move message)) }
+}
+
+priv fn announce(mut g: Guest, now: f64) {
+    g.refresh_presence(now)
+    guest_send(mut g, .Presence(g.presence.clone()))
+}
+
+pub fn Guest.on_connected(mut g: Guest, now: f64) {
+    if g.watching.watching { g.outputs.push(.Notice(.Reconnected)) }
+    g.on_disconnected(now)
+    g.connected = true
+    g.peer_left = false
+    announce(mut g, now)
+}
+
+pub fn Guest.on_disconnected(mut g: Guest, now: f64) {
+    g.connected = false
+    g.clock = Clock.new()
+    g.snapshot = .None
+    g.pings.clear()
+    let commands: Vec<PlayerCommand> = []
+    g.driver.on_disconnected(now, mut commands)
+    guest_commands(mut g, commands)
+}
+
+pub fn Guest.on_peer_left(mut g: Guest, now: f64) {
+    g.on_disconnected(now)
+    g.peer_left = true
+}
+
+pub fn Guest.control(mut g: Guest, control: Control, now: f64) {
+    if !control.valid() { return }
+    g.outputs.push(.ClearNotice)
+    if control is .Play { g.buffer.clear_on_play(g.player.buffering) }
+    if !g.connected { return }
+    if control is .Play { announce(mut g, now) }
+    guest_send(mut g, .Request(control))
+}
+
+pub fn Guest.heartbeat(mut g: Guest, now: f64) {
+    if !g.connected { return }
+    announce(mut g, now)
+    g.pings.push(now)
+    if g.pings.len() > MAX_PINGS { g.pings.drop_front(g.pings.len() - MAX_PINGS) }
+    guest_send(mut g, .Ping(now))
+}
+
+priv fn receive_state(mut g: Guest, move state: Snapshot, now: f64) {
+    if g.snapshot is .Some(old) {
+        let newer = state.revision > old.revision || (state.revision == old.revision && state.host_ms >= old.host_ms)
+        if !newer { return }
+        if state.host_ms + HOST_RESTART_MS < old.host_ms { g.clock = Clock.new() }
+    }
+    guest_snapshot(mut g, move state, now)
+}
+
+priv fn receive_pong(mut g: Guest, t1: f64, t2: f64, t3: f64, t4: f64, now: f64) {
+    let .Some(index) = g.pings.find_index { sent => (sent - t1).abs() < 0.001 } else { return }
+    let _ = g.pings.try_remove(index)
+    g.clock.sample(t1, t2, t3, t4)
+    g.refresh_presence(now)
+}
+
+pub fn Guest.receive_message(mut g: Guest, move message: Message, received_ms: f64, now: f64) {
+    match move message {
+        .State(state) if state.valid() => receive_state(mut g, move state, now),
+        .Pong { sent_ms, received_ms: t2, sent_host_ms } => {
+            receive_pong(mut g, sent_ms, t2, sent_host_ms, received_ms, now)
+        }
+        .StreamOffer(offer) if offer.valid() => guest_send(mut g, .StreamStop { id: offer.id, ended: false }),
+        .WebStreamAnswer(answer) if answer.valid() => g.outputs.push(.WebStreamAnswer(move answer)),
+        .StreamStop { id, ended } => g.outputs.push(.StreamStop { id, ended }),
+        .SubtitleChunk(chunk) if chunk.valid() => g.outputs.push(.SubtitleChunk(move chunk)),
+        .SubtitleClear => g.outputs.push(.SubtitleClear),
+        .SubtitleFailed(track) => g.outputs.push(.SubtitleFailed(track)),
+        _ => {
+            if !g.presence.web_guest {
+                g.on_disconnected(now)
+                g.outputs.push(.Disconnect)
+            }
+        }
+    }
+}
+
+pub fn Guest.player_status(mut g: Guest, status: PlayerStatus, now: f64) {
+    if status.generation != g.generation {
+        g.progress(now)
+        return
+    }
+    if status.loaded && !status.blocked && !status.ended { g.player_failed = false }
+    g.player = status
+    g.refresh_presence(now)
+    if g.presence.blocked && !g.presence.web_guest && g.driver.starting is .Some(id) {
+        guest_failed(mut g, id, now)
+    }
+    g.progress(now)
+}
+
+pub fn Guest.player_prepared(mut g: Guest, token: u64, now: f64) {
+    if g.driver.player_prepared(token) is .Some(wire) { guest_send(mut g, .Prepared(wire)) }
+    g.progress(now)
+}
+
+pub fn Guest.player_started(mut g: Guest, token: u64, at_ms: f64, now: f64) {
+    let _ = g.driver.player_started(token, at_ms, g.clock, now)
+    g.progress(now)
+}
+
+pub fn Guest.player_missed(mut g: Guest, token: u64, now: f64) {
+    if g.driver.player_missed(token) is .Some(wire) { guest_failed(mut g, wire, now) }
+    g.progress(now)
+}
+
+pub fn Guest.player_error(mut g: Guest, now: f64) {
+    g.player_failed = true
+    g.control(.Pause, now)
+    g.progress(now)
+}
+
+pub fn Guest.player_unavailable(mut g: Guest, now: f64) {
+    g.fatal_error = true
+    g.control(.Pause, now)
+    g.progress(now)
+}
+
+pub fn Guest.refresh_presence(mut g: Guest, now: f64) {
+    let p = g.player
+    let buffering = g.buffer.update(p, g.buffer_hint, now)
+    let broken = g.fatal_error || g.player_failed
+    let blocked = p.blocked || buffering || broken
+    g.presence.buffering = buffering
+    g.presence.ready = p.loaded
+        && p.generation == g.generation
+        && g.presence.media.is_some()
+        && !broken
+        && now - p.measured_ms < STATUS_FRESH_MS
+    g.presence.blocked = blocked
+    g.presence.ended = p.ended
+    g.presence.duration = p.known_duration()
+    g.presence.clock_ready = g.clock.ready(now)
+    g.presence.rtt_ms = g.clock.rtt_ms.clamp(0.0, MAX_CLOCK_MS)
+    g.presence.uncertainty_ms = g.clock.uncertainty_ms.clamp(0.0, MAX_CLOCK_MS)
+    g.presence.playback = match g.clock.host_now(p.measured_ms) {
+        .Some(host_ms) => .Some(p.playback(host_ms, blocked)),
+        .None => .None,
+    }
+}
+
+priv fn guest_snapshot(mut g: Guest, move state: Snapshot, now: f64) {
+    g.watching.update(g.snapshot, state)
+    let transition = state.transition
+    let paused = state.paused
+    let revision = state.revision
+    g.snapshot = .Some(move state)
+    if transition is .Some(t) {
+        guest_transition(mut g, t, now)
+    } else if paused {
+        let commands: Vec<PlayerCommand> = []
+        g.driver.on_paused(revision, now, mut commands)
+        guest_commands(mut g, commands)
+    } else {
+        g.driver.clear_operation()
+    }
+}
+
+priv fn guest_transition(mut g: Guest, t: Transition, now: f64) {
+    if g.driver.failed == .Some(t.id) { return }
+    let commands: Vec<PlayerCommand> = []
+    let began = g.driver.begin_prepare(t.id, t.position, now, mut commands)
+    guest_commands(mut g, commands)
+    if began { g.outputs.push(.ClearNotice) }
+    let .Some(start) = t.start_at_ms else { return }
+    let web = g.presence.web_guest
+    let host_now = g.clock.host_now(now)
+    if g.driver.prepared != .Some(t.id) {
+        let early = match host_now {
+            .Some(at) => web && start > at + MIN_SCHEDULE_LEAD_MS,
+            .None => false,
+        }
+        if !early { guest_failed(mut g, t.id, now) }
+        return
+    }
+    if g.driver.scheduled == .Some(t.id) { return }
+    let .Some(at) = host_now else {
+        if !web { guest_failed(mut g, t.id, now) }
+        return
+    }
+    let lead = start - at
+    let earliest = if web { -LATE_START_MS } else { MIN_SCHEDULE_LEAD_MS }
+    if lead < earliest || lead > MAX_SCHEDULE_LEAD_MS {
+        guest_failed(mut g, t.id, now)
+        return
+    }
+    commands.clear()
+    g.driver.arm_schedule(t.id, start, now + lead.max(0.0), mut commands)
+    guest_commands(mut g, commands)
+    guest_send(mut g, .Armed(t.id))
+}
+
+pub fn Guest.progress(mut g: Guest, now: f64) {
+    g.refresh_presence(now)
+    let .Some(id) = g.driver.starting else { return }
+    let broken = if g.presence.web_guest {
+        let late = match g.driver.start_deadline_ms {
+            .Some(at) => now > at + START_GRACE_MS,
+            .None => false,
+        }
+        g.player.blocked || !g.player.loaded || late
+    } else {
+        !g.clock.ready(now) || !g.presence.ready || g.presence.blocked
+    }
+    if broken { guest_failed(mut g, id, now) }
+}
+
+pub fn Guest.correct(mut g: Guest, now: f64) {
+    let commands: Vec<PlayerCommand> = []
+    g.driver.correct(g.snapshot, g.player, g.presence.ready, g.clock, now, mut commands)
+    guest_commands(mut g, commands)
+}
+
+priv fn guest_failed(mut g: Guest, id: u64, now: f64) {
+    let commands: Vec<PlayerCommand> = []
+    let failed = g.driver.fail_operation(id, now, mut commands)
+    guest_commands(mut g, commands)
+    if failed {
+        g.outputs.push(.Notice(.StartCancelled))
+        guest_send(mut g, .Failed(id))
+    }
+}

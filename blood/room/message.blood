@@ -1,0 +1,79 @@
+namespace room
+
+impl std.Json for Control {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        match x {
+            .Play => std.json.put(mut out, mut at, "\"Play\""),
+            .Pause => std.json.put(mut out, mut at, "\"Pause\""),
+            .Seek(position) => {
+                std.json.put(mut out, mut at, "{\"Seek\":")
+                std.json.put_f64(mut out, mut at, position)
+                std.json.put(mut out, mut at, "}")
+            }
+        }
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Control fails { std.json.Bad } {
+        std.Json.from_json_at(bytes, mut at, 0)?
+    }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Control fails { std.json.Bad } {
+        let raw = std.json.raw_value_at(bytes, mut at, depth)?
+        if raw == "\"Play\"" { return .Play }
+        if raw == "\"Pause\"" { return .Pause }
+        .Seek(std.json.Cursor.new(raw).field("Seek")?.as_f64()?)
+    }
+    fn absent() -> Control fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, expected: "Control", found: .Missing }
+    }
+}
+
+@derive(std.Json)
+pub enum Message {
+    Discover { version: u32 }
+    RoomInfo { version: u32, name: str, available: bool }
+    JoinRequest { version: u32, name: str }
+    Pending
+    Approved { version: u32, token: str }
+    Rejected
+    Busy
+    Hello { version: u32, key: str }
+    Welcome { version: u32 }
+    Presence { @std.Json(flatten: true) value: Presence }
+    Request { value: Control }
+    State { @std.Json(flatten: true) value: Snapshot }
+    Prepared { id: u64 }
+    Armed { id: u64 }
+    Failed { id: u64 }
+    Ping { sent_ms: f64 }
+    Pong { sent_ms: f64, received_ms: f64, sent_host_ms: f64 }
+    StreamRequest
+    StreamOffer { @std.Json(flatten: true) value: StreamOffer }
+    StreamStop { id: u64, ended: bool = false }
+    Bye
+    WebStreamOffer { @std.Json(flatten: true) value: WebStreamOffer }
+    WebStreamAnswer { @std.Json(flatten: true) value: WebStreamAnswer }
+    SubtitleChunk { @std.Json(flatten: true) value: SubtitleChunk }
+    SubtitleClear
+    SubtitleRequest { track: u8 }
+    SubtitleFailed { track: u8 }
+}
+
+pub fn Message.encode(m: Message) -> str {
+    match m {
+        .Request(control) => "{\"Request\":${std.json.encode(control)}}",
+        _ => std.json.encode(m),
+    }
+}
+
+pub fn Message.decode(bytes: [u8]) -> Message fails { std.json.Bad } {
+    let end: u64 = 0
+    std.json.skip_value(bytes, mut end)?
+    end = std.json.skip_ws(bytes, end)
+    if end != bytes.len() {
+        fail std.json.Bad { at: end, expected: "the end", found: .Other }
+    }
+    let cursor = std.json.Cursor.new(bytes)
+    if cursor.kind()? is .Object && cursor.get_field("Request")? is .Some(control) {
+        return .Request(control.decode<Control>()?)
+    }
+    std.json.decode_bytes<Message>(bytes)?
+}

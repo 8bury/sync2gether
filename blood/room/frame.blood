@@ -1,0 +1,53 @@
+namespace room.frame
+
+@derive(Copy, Eq, Show)
+pub struct BadSize { pub size: u64 }
+
+priv const COMPACT_AFTER: u64 = 64 * 1024
+
+pub fn push(mut out: Vec<u8>, bytes: [u8], max: u64) fails { BadSize } {
+    if bytes.len() == 0 || bytes.len() > max { fail BadSize { size: bytes.len() } }
+    let size = bytes.len().to_u32()
+    for i in 0..4u32 { out.push((size >> (24 - i * 8)).to_u8()) }
+    out.push_bytes(bytes)
+}
+
+pub fn encode(bytes: [u8], max: u64) -> Vec<u8> fails { BadSize } {
+    let out: Vec<u8> = Vec.with_capacity(4 + bytes.len())
+    push(mut out, bytes, max)?
+    out
+}
+
+pub struct Reader {
+    priv buffer: Vec<u8> = []
+    priv start: u64 = 0
+}
+
+pub fn Reader.new() -> Reader { Reader {} }
+
+pub fn Reader.push(mut r: Reader, bytes: [u8]) {
+    if r.start > 0 && r.start == r.buffer.len() {
+        r.buffer.clear()
+        r.start = 0
+    }
+    r.buffer.push_bytes(bytes)
+}
+
+pub fn Reader.next(mut r: Reader, max: u64) -> Option<Vec<u8>> fails { BadSize } {
+    let pending = r.buffer.view_of()[r.start..]
+    if pending.len() < 4 { return .None }
+    let size: u64 = 0
+    for i in 0..4u64 { size = (size << 8) | pending[i].to_u64() }
+    if size == 0 || size > max { fail BadSize { size } }
+    if pending.len() < 4 + size { return .None }
+    let frame: Vec<u8> = Vec.with_capacity(size)
+    frame.push_bytes(pending[4..4 + size])
+    r.start += 4 + size
+    if r.start > COMPACT_AFTER {
+        r.buffer.drop_front(r.start)
+        r.start = 0
+    }
+    .Some(frame)
+}
+
+pub fn Reader.buffered(r: Reader) -> u64 { r.buffer.len() - r.start }

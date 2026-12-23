@@ -1,0 +1,58 @@
+namespace room
+
+pub const UNNAMED: str = "Outro computador"
+
+pub fn is_control(c: u32) -> bool { c < 0x20 || (c >= 0x7f && c <= 0x9f) }
+
+pub fn has_control(s: str) -> bool {
+    for c in s.chars() {
+        if is_control(c) { return true }
+    }
+    false
+}
+
+pub fn trim(s: str) -> str {
+    let first: Option<u64> = .None
+    let last: u64 = 0
+    let at: u64 = 0
+    while at < s.len() {
+        let char = std.text.decode_char(s, at)
+        let end = at + char.len
+        if !std.text.is_whitespace(char.c) {
+            if first.is_none() { first = .Some(at) }
+            last = end
+        }
+        at = end
+    }
+    match first {
+        .Some(start) => s[start..last].clone(),
+        .None => "",
+    }
+}
+
+pub fn is_blank(s: str) -> bool {
+    for c in s.chars() {
+        if !std.text.is_whitespace(std.text.Char(c)) { return false }
+    }
+    true
+}
+
+pub fn is_hex(s: str, len: u64) -> bool {
+    if s.len() != len { return false }
+    for i in 0..len {
+        if !std.text.is_ascii_hexdigit(s.byte(i)) { return false }
+    }
+    true
+}
+
+pub fn device_name(name: str) -> str {
+    let out = ""
+    let kept: u64 = 0
+    for c in name.chars() {
+        if is_control(c) { continue }
+        if kept == 64 { break }
+        std.text.push_scalar(mut out, c)
+        kept += 1
+    }
+    if is_blank(out) { UNNAMED } else { out }
+}

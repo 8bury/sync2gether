@@ -1,0 +1,131 @@
+namespace room
+
+pub const MAX_SAMPLE_AGE_MS: f64 = 10_000.0
+
+priv const KEPT_SAMPLES: u64 = 16
+priv const BEST_SAMPLES: u64 = 5
+priv const READY_SAMPLES: u64 = 3
+
+@derive(Copy)
+priv struct Sample {
+    rtt: f64
+    offset: f64
+    at: f64
+}
+
+pub struct Clock {
+    pub offset_ms: Option<f64> = .None
+    pub rtt_ms: f64 = 0.0
+    pub uncertainty_ms: f64 = 0.0
+    priv samples: Vec<Sample> = []
+    priv last_sample: f64 = 0.0
+    priv identity: bool = false
+}
+
+pub fn Clock.new() -> Clock { Clock {} }
+
+pub fn Clock.host() -> Clock { Clock { offset_ms: .Some(0.0), identity: true } }
+
+priv fn by_value(a: f64, b: f64) -> Ordering {
+    if a < b { .Less } else if a > b { .Greater } else { .Equal }
+}
+
+pub fn Clock.sample(mut c: Clock, t1: f64, t2: f64, t3: f64, t4: f64) {
+    if !t1.is_finite() || !t2.is_finite() || !t3.is_finite() || !t4.is_finite() { return }
+    if t4 < t1 || t3 < t2 || t4 < c.last_sample { return }
+    let rtt = (t4 - t1) - (t3 - t2)
+    if rtt < 0.0 || rtt > MAX_CLOCK_MS { return }
+    c.samples.push(Sample { rtt, offset: ((t2 - t1) + (t3 - t4)) / 2.0, at: t4 })
+    let stale: u64 = 0
+    while c.samples.len() - stale > KEPT_SAMPLES || t4 - c.samples[stale].at > MAX_SAMPLE_AGE_MS { stale += 1 }
+    c.samples.drop_front(stale)
+    let best = c.samples.clone()
+    best.sort_by { a, b => by_value(a.rtt, b.rtt) }
+    best.truncate(BEST_SAMPLES)
+    let offsets = best.map { s => s.offset }
+    offsets.sort_by { a, b => by_value(a, b) }
+    let middle = offsets[offsets.len() / 2]
+    c.offset_ms = match c.offset_ms {
+        .Some(old) => .Some(old + (middle - old) * 0.2),
+        .None => .Some(middle),
+    }
+    let spread: f64 = 0.0
+    for s in best { spread = spread.max((s.offset - middle).abs()) }
+    c.rtt_ms = best[0].rtt
+    c.uncertainty_ms = (c.rtt_ms / 2.0 + spread).clamp(0.0, MAX_CLOCK_MS)
+    c.last_sample = t4
+}
+
+pub fn Clock.ready(c: Clock, local_ms: f64) -> bool {
+    c.identity || (c.samples.len() >= READY_SAMPLES && local_ms - c.last_sample <= MAX_SAMPLE_AGE_MS)
+}
+
+pub fn Clock.host_now(c: Clock, local_ms: f64) -> Option<f64> {
+    if !c.ready(local_ms) { return .None }
+    .Some(local_ms + (c.offset_ms ?? 0.0))
+}
+
+pub fn Clock.position(c: Clock, state: Snapshot, local_ms: f64) -> Option<f64> {
+    .Some(state.position_at(c.host_now(local_ms)?))
+}
+
+@derive(Copy)
+pub enum Correction {
+    None
+    Speed(f64)
+    Seek(f64)
+}
+
+@derive(Copy)
+pub struct Controller {
+    priv filtered: Option<f64> = .None
+    priv active: bool = false
+    priv large_since: Option<f64> = .None
+    priv last_seek: Option<f64> = .None
+    priv quiet_until: f64 = 0.0
+    priv post_start_until: Option<f64> = .None
+}
+
+pub fn Controller.new() -> Controller { Controller {} }
+
+pub fn Controller.reset(mut c: Controller, now: f64) {
+    c = Controller { quiet_until: now + 500.0, post_start_until: .Some(now + 2500.0) }
+}
+
+priv fn seek_threshold(paused: bool, post_start: bool) -> (f64, f64) {
+    if paused { (0.1, 200.0) } else if post_start { (0.15, 300.0) } else { (0.6, 500.0) }
+}
+
+pub fn Controller.update(mut c: Controller, actual: f64, target: f64, paused: bool, now: f64) -> Correction {
+    if now < c.quiet_until || !actual.is_finite() || !target.is_finite() { return .None }
+    let error = target - actual
+    let filtered = match c.filtered {
+        .Some(old) => old + (error - old) * 0.25,
+        .None => error,
+    }
+    c.filtered = .Some(filtered)
+    let post_start = now <= (c.post_start_until ?? std.f64.NEG_INFINITY)
+    if !post_start { c.post_start_until = .None }
+    let (threshold, persistence) = seek_threshold(paused, post_start)
+    let distance = if paused { error.abs() } else { filtered.abs() }
+    if distance > threshold {
+        let since = c.large_since ?? now
+        c.large_since = .Some(since)
+        if now - since >= persistence && now - (c.last_seek ?? std.f64.NEG_INFINITY) >= 2000.0 {
+            c = Controller { last_seek: .Some(now), quiet_until: now + 500.0 }
+            return .Seek(target)
+        }
+    } else {
+        c.large_since = .None
+    }
+    if paused {
+        c.active = false
+        return .None
+    }
+    if c.active && filtered.abs() < 0.035 {
+        c.active = false
+    } else if !c.active && filtered.abs() > 0.08 {
+        c.active = true
+    }
+    if c.active { .Speed((1.0 + filtered * 0.05).clamp(0.98, 1.02)) } else { .None }
+}

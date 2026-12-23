@@ -1,0 +1,85 @@
+namespace room.subtitle
+
+test "converts srt with bom crlf numbered cues and html tags" {
+    let vtt = to_webvtt("\u{feff}1\r\n00:00:01,500 --> 00:00:04,250\r\n{\\an8}<i>Olá, mundo!</i>\r\n<font color=\"#ffff00\">Linha 2 & fim</font>\r\n\r\n2\r\n00:01:05,5 --> 00:01:08,05\r\n<b>Negrito</b> e 1 < 2\r\n")?
+    assert vtt == "WEBVTT\n\n00:00:01.500 --> 00:00:04.250\n<i>Olá, mundo!</i>\nLinha 2 &amp; fim\n\n00:01:05.500 --> 00:01:08.050\n<b>Negrito</b> e 1 &lt; 2\n"
+}
+
+test "accepts existing webvtt and normalizes line endings" {
+    let vtt = to_webvtt("\u{feff}WEBVTT - Teste\r\n\r\n00:00:01.000 --> 00:00:03.000 line:85%\r\nLegenda pronta\r\n")?
+    assert vtt == "WEBVTT - Teste\n\n00:00:01.000 --> 00:00:03.000 line:85%\nLegenda pronta\n"
+}
+
+test "refuses timestamps whose hours overflow the millisecond total" {
+    assert parse_timestamp("9223372036854775:00:00,000").is_none()
+    assert parse_timestamp("9223372036854775807:00:00.000").is_none()
+    assert parse_timestamp("00:00:00,000") == .Some(0)
+    assert parse_timestamp("01:02:03,004") == .Some(3_723_004)
+    let srt = "1\n9223372036854775:00:00,000 --> 9223372036854775:00:01,000\nLegenda\n"
+    assert (try to_webvtt(srt)) is .Err(Error.InvalidFormat)
+}
+
+test "decodes windows 1252 portuguese srt" {
+    let vtt = from_bytes(b"1\r\n00:00:01,000 --> 00:00:02,000\r\nA\xe7\xe3o e cora\xe7\xe3o\x85\r\n")?
+    assert vtt.contains("Ação e coração\u{2026}")
+}
+
+test "rejects empty invalid and oversized subtitles" {
+    assert (try to_webvtt("   \r\n\t ")) is .Err(Error.Empty)
+    assert (try to_webvtt("apenas texto sem tempos")) is .Err(Error.InvalidFormat)
+    assert (try to_webvtt("WEBVTT\n\nsem blocos validos")) is .Err(Error.InvalidFormat)
+    let huge = std.text.repeat("a", room.MAX_SUBTITLE_BYTES + 1)
+    assert (try to_webvtt(huge)) is .Err(Error.TooLarge)
+    assert (try from_bytes(huge)) is .Err(Error.TooLarge)
+}
+
+test "shifts webvtt cues with positive and negative delay" {
+    let vtt = "WEBVTT\n\n00:00:01.000 --> 00:00:03.000 align:center\nPrimeiro\n\n00:00:05.000 --> 00:00:07.500\nSegundo\n"
+    assert shift(vtt, 1500) == "WEBVTT\n\n00:00:02.500 --> 00:00:04.500 align:center\nPrimeiro\n\n00:00:06.500 --> 00:00:09.000\nSegundo\n"
+    assert shift(vtt, -2000) == "WEBVTT\n\n00:00:00.000 --> 00:00:01.000 align:center\nPrimeiro\n\n00:00:03.000 --> 00:00:05.500\nSegundo\n"
+    assert shift(vtt, -4000) == "WEBVTT\n\n00:00:01.000 --> 00:00:03.500\nSegundo\n"
+}
+
+test "splits and reassembles chunks within the message limit" {
+    let vtt = "WEBVTT\n\n"
+    for i in 0..400i64 {
+        vtt.push("${format_time(i * 2000)} --> ${format_time(i * 2000 + 1500)}\nFala com acentuação #$i e \"aspas\"\n\n")
+    }
+    for track in [Option<u8>.None, Option<u8>.Some(2)] {
+        let chunks = split(7, "filme.pt-BR.srt", vtt, track)?
+        assert chunks.len() > 2
+        let assembler = Assembler.new()
+        let done: Option<Assembled> = .None
+        for i in 0..chunks.len() {
+            let chunk = chunks[chunks.len() - 1 - i].clone()
+            assert chunk.valid() && !too_large(chunk)
+            done = assembler.push(move chunk)
+        }
+        assert done == .Some(Assembled { name: "filme.pt-BR.srt", vtt: vtt.clone(), track })
+    }
+}
+
+test "text full of escapes still fits each message" {
+    let vtt = std.text.repeat("\u{1}\u{2}", 10_000)
+    let chunks = split(1, "a.srt", vtt, .None)?
+    for chunk in chunks { assert !too_large(chunk) }
+    assert std.text.join(chunks.map { c => c.data.clone() }, "") == vtt
+}
+
+test "sanitizes ass packets and builds webvtt" {
+    assert sanitize_ass("0,0,Default,,0,0,0,,{\\an8\\i1}Primeira\\N{\\c&H00FF00&}Segunda\\hlinha & <teste>") == "Primeira\nSegunda linha &amp; &lt;teste&gt;"
+    assert sanitize_ass("Dialogue: 0,0:00:01.00,0:00:03.00,Default,,0,0,0,,{\\b1}Olá, mundo!") == "Olá, mundo!"
+    assert sanitize_ass("1,0,Default,,0,0,0,,{\\p1}m 0 0 l 100 0 100 100{\\p0}Texto visível") == "Texto visível"
+    assert sanitize_ass("2,0,Default,,0,0,0,,{\\p1}m 0 0 l 100 0") == ""
+    let vtt = build([
+        Cue { start_ms: 5000, end_ms: 7500, text: "Depois" },
+        Cue { start_ms: 1000, end_ms: 3000, text: "Antes" },
+        Cue { start_ms: 2000, end_ms: 2000, text: "Ignorado" },
+    ])?
+    assert vtt == "WEBVTT\n\n00:00:01.000 --> 00:00:03.000\nAntes\n\n00:00:05.000 --> 00:00:07.500\nDepois\n"
+}
+
+test "an ass packet with an unclosed brace ends" {
+    assert sanitize_ass("0,0,Default,,0,0,0,,antes {depois") == "antes {depois"
+    assert sanitize_ass("0,0,Default,,0,0,0,,{{") == "{{"
+}

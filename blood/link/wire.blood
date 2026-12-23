@@ -1,0 +1,47 @@
+namespace link
+
+pub const INTRO_PAKE: u8 = 1
+pub const INTRO_RESUME: u8 = 2
+pub const STEP_MS: f64 = 10_000.0
+pub const SILENCE_MS: f64 = 5_000.0
+
+@derive(Copy, Eq, Show)
+pub enum Error {
+    NotConnected
+    TooLarge
+    Unavailable
+}
+
+priv fn push_json(mut out: Vec<u8>, json: str) {
+    room.frame.push(mut out, json, room.relay.MAX_CONTROL) catch { room.frame.BadSize { .. } => {} }
+}
+
+priv fn pake_intro(message: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = [INTRO_PAKE]
+    out.push_bytes(message)
+    out
+}
+
+pub struct Channel {
+    priv cipher: secure.Cipher
+    priv sent: u64
+    priv received: u64
+}
+
+pub fn Channel.new(move cipher: secure.Cipher) -> Channel { Channel { cipher: move cipher, sent: 0, received: 0 } }
+
+pub fn Channel.seal(mut c: Channel, message: room.Message, mut out: Vec<u8>) needs { secure.Sodium } fails { Error } {
+    let sealed = c.cipher.seal(c.sent, message.encode()) catch {
+        secure.Error.TooLarge => fail Error.TooLarge,
+        _ => fail Error.Unavailable,
+    }
+    c.sent += 1
+    room.frame.push(mut out, sealed, secure.MAX_FRAME) catch { room.frame.BadSize { .. } => fail Error.TooLarge }
+}
+
+pub fn Channel.open(mut c: Channel, sealed: [u8]) -> Option<room.Message> needs { secure.Sodium } {
+    let plain = (try c.cipher.open(c.received, sealed)).ok()?
+    let message = (try room.Message.decode(plain)).ok()?
+    c.received += 1
+    .Some(message)
+}

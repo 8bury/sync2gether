@@ -1,0 +1,81 @@
+namespace room
+
+pub const CHUNK_SIZE: u32 = 256 * 1024
+
+@derive(Copy, Eq, Show)
+pub enum TableError {
+    WrongSize
+    WrongDigest
+}
+
+pub fn chunk_count(file_size: u64, chunk_size: u32) -> u64 {
+    if file_size == 0 || chunk_size == 0 { return 0 }
+    (file_size - 1) / chunk_size.to_u64() + 1
+}
+
+pub fn table_digest(hashes: Vec<[u8; 32]>) -> str {
+    let hasher = std.hash.Blake3.new()
+    for hash in hashes { hasher.update(hash) }
+    std.enc.hex_str(hasher.finish())
+}
+
+pub fn verify_table(raw: [u8], digest: str, file_size: u64, chunk_size: u32) -> Vec<[u8; 32]> fails { TableError } {
+    let count = chunk_count(file_size, chunk_size)
+    if raw.len() % 32 != 0 || raw.len() / 32 != count { fail .WrongSize }
+    if !std.text.eq_ignore_ascii_case(std.enc.hex_str(std.hash.blake3(raw)), digest) { fail .WrongDigest }
+    let hashes: Vec<[u8; 32]> = Vec.with_capacity(count)
+    for i in 0..count {
+        let hash: [u8; 32] = [0; 32]
+        for k in 0..32u64 { hash[k] = raw[i * 32 + k] }
+        hashes.push(hash)
+    }
+    hashes
+}
+
+pub fn chunk_matches(expected: [u8; 32], data: [u8]) -> bool { std.hash.blake3(data) == expected }
+
+pub struct Identifier {
+    priv whole: std.hash.Blake3
+    priv chunk: std.hash.Blake3
+    priv hashes: Vec<[u8; 32]>
+    priv chunk_size: u64
+    priv in_chunk: u64
+    priv bytes: u64
+}
+
+pub fn Identifier.new(chunk_size: u32) -> Identifier {
+    Identifier {
+        whole: std.hash.Blake3.new(),
+        chunk: std.hash.Blake3.new(),
+        hashes: [],
+        chunk_size: std.num.max(chunk_size.to_u64(), 1),
+        in_chunk: 0,
+        bytes: 0,
+    }
+}
+
+priv fn close_chunk(mut id: Identifier) {
+    id.hashes.push(id.chunk.finish())
+    id.chunk.reset()
+    id.in_chunk = 0
+}
+
+pub fn Identifier.update(mut id: Identifier, data: [u8]) {
+    id.whole.update(data)
+    id.bytes += data.len()
+    let at: u64 = 0
+    while at < data.len() {
+        let take = std.num.min(id.chunk_size - id.in_chunk, data.len() - at)
+        id.chunk.update(data[at..at + take])
+        id.in_chunk += take
+        at += take
+        if id.in_chunk == id.chunk_size { close_chunk(mut id) }
+    }
+}
+
+pub fn Identifier.bytes(id: Identifier) -> u64 { id.bytes }
+
+pub fn Identifier.finish(move id: Identifier) -> (Media, Vec<[u8; 32]>) {
+    if id.in_chunk > 0 { close_chunk(mut id) }
+    (Media { hash: std.enc.hex_str(id.whole.finish()), bytes: id.bytes }, move id.hashes)
+}

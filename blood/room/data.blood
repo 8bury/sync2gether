@@ -1,0 +1,212 @@
+namespace room.data
+
+pub const LABEL: str = "sync2gether-stream"
+pub const HEADER: u64 = 14
+pub const FRAGMENT: u64 = 16 * 1024 - HEADER
+pub const NO_AUDIO_TRACK: u8 = 255
+pub const MAX_MSE_SEGMENT_INDEX: u32 = 0x00ff_ffff
+
+priv const OP_HASH_TABLE: u8 = 1
+priv const OP_CHUNK: u8 = 2
+priv const OP_CANCEL: u8 = 3
+priv const OP_MSE_INDEX: u8 = 4
+priv const OP_MSE_INIT: u8 = 5
+priv const OP_MSE_SEGMENT: u8 = 6
+
+priv const STATUS_OK: u8 = 0
+priv const STATUS_ERR: u8 = 1
+
+@derive(Copy, Eq, Show)
+pub enum Error {
+    BadRequest
+    BadIndex
+    BadReply
+    OutOfOrder
+}
+
+@derive(Copy, Eq, Show)
+pub enum Request {
+    HashTable
+    Chunk(u32)
+    Cancel
+    MseIndex
+    MseInit(u8)
+    MseSegment { track: u8, segment: u32 }
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum Item {
+    HashTable
+    Chunk(u32)
+    MseIndex
+    MseInit(u8)
+    MseSegment { track: u8, segment: u32 }
+}
+
+@derive(Copy, Eq, Show)
+pub struct MseSegmentInfo {
+    pub start_ms: u64
+    pub duration_ms: u32
+}
+
+pub struct Fragment {
+    pub item: Item
+    pub ok: bool
+    pub offset: u32
+    pub total: u32
+    pub data: Vec<u8>
+}
+
+priv fn word(bytes: [u8], at: u64) -> u32 {
+    let out: u32 = 0
+    for i in 0..4u64 { out = (out << 8) | bytes[at + i].to_u32() }
+    out
+}
+
+pub fn Request.encode(r: Request) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(6)
+    match r {
+        .HashTable => out.push_byte(OP_HASH_TABLE),
+        .Chunk(index) => {
+            out.push_byte(OP_CHUNK)
+            out.push_u32_be(index)
+        }
+        .Cancel => out.push_byte(OP_CANCEL),
+        .MseIndex => out.push_byte(OP_MSE_INDEX),
+        .MseInit(track) => {
+            out.push_byte(OP_MSE_INIT)
+            out.push_byte(track)
+        }
+        .MseSegment { track, segment } => {
+            out.push_byte(OP_MSE_SEGMENT)
+            out.push_byte(track)
+            out.push_u32_be(segment)
+        }
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn Request.decode(bytes: [u8]) -> Request fails { Error } {
+    if bytes.len() == 0 { fail .BadRequest }
+    match (bytes[0], bytes.len()) {
+        (OP_HASH_TABLE, 1) => .HashTable,
+        (OP_CHUNK, 5) => .Chunk(word(bytes, 1)),
+        (OP_CANCEL, 1) => .Cancel,
+        (OP_MSE_INDEX, 1) => .MseIndex,
+        (OP_MSE_INIT, 2) => .MseInit(bytes[1]),
+        (OP_MSE_SEGMENT, 6) => {
+            let segment = word(bytes, 2)
+            if segment > MAX_MSE_SEGMENT_INDEX { fail .BadRequest }
+            .MseSegment { track: bytes[1], segment }
+        }
+        _ => fail .BadRequest,
+    }
+}
+
+pub fn encode_mse_index(segments: Vec<MseSegmentInfo>) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(4 + segments.len() * 12)
+    out.push_u32_be(segments.len().to_u32())
+    for s in segments {
+        out.push_u64_be(s.start_ms)
+        out.push_u32_be(s.duration_ms)
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn decode_mse_index(bytes: [u8]) -> Vec<MseSegmentInfo> fails { Error } {
+    if bytes.len() < 4 { fail .BadIndex }
+    let count = word(bytes, 0).to_u64()
+    if count > room.MAX_MSE_SEGMENTS || bytes.len() != 4 + count * 12 { fail .BadIndex }
+    let out: Vec<MseSegmentInfo> = Vec.with_capacity(count)
+    for i in 0..count {
+        let base = 4 + i * 12
+        let start_ms = (word(bytes, base).to_u64() << 32) | word(bytes, base + 4).to_u64()
+        out.push(MseSegmentInfo { start_ms, duration_ms: word(bytes, base + 8) })
+    }
+    out
+}
+
+priv fn item_parts(item: Item) -> (u8, u32) {
+    match item {
+        .HashTable => (OP_HASH_TABLE, 0),
+        .Chunk(index) => (OP_CHUNK, index),
+        .MseIndex => (OP_MSE_INDEX, 0),
+        .MseInit(track) => (OP_MSE_INIT, track.to_u32()),
+        .MseSegment { track, segment } => (OP_MSE_SEGMENT, (track.to_u32() << 24) | (segment & MAX_MSE_SEGMENT_INDEX)),
+    }
+}
+
+pub fn fragment_count(payload_len: u64) -> u64 {
+    if payload_len == 0 { 1 } else { (payload_len - 1) / FRAGMENT + 1 }
+}
+
+pub fn fragment(item: Item, payload: [u8], piece: u64) -> Vec<u8> {
+    let (kind, index) = item_parts(item)
+    let start = piece * FRAGMENT
+    let end = std.num.min(start + FRAGMENT, payload.len())
+    let out = std.bytes.Bytes.with_capacity(HEADER + end - start)
+    out.push_byte(STATUS_OK)
+    out.push_byte(kind)
+    out.push_u32_be(index)
+    out.push_u32_be(start.to_u32())
+    out.push_u32_be(payload.len().to_u32())
+    out.push_bytes(payload[start..end])
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn failure(item: Item) -> Vec<u8> {
+    let (kind, index) = item_parts(item)
+    let out = std.bytes.Bytes.with_capacity(HEADER)
+    out.push_byte(STATUS_ERR)
+    out.push_byte(kind)
+    out.push_u32_be(index)
+    out.push_u64_be(0)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn item_from(kind: u8, index: u32) -> Item fails { Error } {
+    match kind {
+        OP_HASH_TABLE if index == 0 => .HashTable,
+        OP_CHUNK => .Chunk(index),
+        OP_MSE_INDEX if index == 0 => .MseIndex,
+        OP_MSE_INIT if index <= 255 => .MseInit(index.to_u8()),
+        OP_MSE_SEGMENT => .MseSegment { track: (index >> 24).to_u8(), segment: index & MAX_MSE_SEGMENT_INDEX },
+        _ => fail .BadReply,
+    }
+}
+
+pub fn decode(bytes: [u8]) -> Fragment fails { Error } {
+    if bytes.len() < HEADER || bytes[0] > STATUS_ERR { fail .BadReply }
+    let item = item_from(bytes[1], word(bytes, 2))?
+    let ok = bytes[0] == STATUS_OK
+    let offset = word(bytes, 6)
+    let total = word(bytes, 10)
+    let size = bytes.len() - HEADER
+    if ok && (size > FRAGMENT || offset.to_u64() + size > total) { fail .BadReply }
+    let data: Vec<u8> = Vec.with_capacity(size)
+    data.push_bytes(bytes[HEADER..])
+    Fragment { item, ok, offset, total, data: move data }
+}
+
+pub struct Assembly {
+    priv item: Item
+    priv total: Option<u32>
+    priv buffer: Vec<u8>
+}
+
+pub fn Assembly.new(item: Item) -> Assembly { Assembly { item, total: .None, buffer: [] } }
+
+pub fn Assembly.item(a: Assembly) -> Item { a.item }
+
+pub fn Assembly.push(mut a: Assembly, fragment: Fragment, max: u64) -> Option<Vec<u8>> fails { Error } {
+    if fragment.item != a.item || fragment.total > max || fragment.offset != a.buffer.len() { fail .OutOfOrder }
+    if fragment.total != (a.total ?? fragment.total) { fail .OutOfOrder }
+    if a.buffer.len() + fragment.data.len() > fragment.total { fail .OutOfOrder }
+    if a.total.is_none() {
+        a.total = .Some(fragment.total)
+        a.buffer.reserve(fragment.total.to_u64())
+    }
+    a.buffer.push_bytes(fragment.data)
+    if a.buffer.len() < fragment.total { return .None }
+    .Some(std.mem.take(mut a.buffer))
+}

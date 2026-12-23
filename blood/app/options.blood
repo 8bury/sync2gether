@@ -2,7 +2,7 @@ namespace app
 
 pub struct Options {
     pub diagnostics: bool = false
-    pub file: Option<str> = .None
+    pub files: Vec<str> = []
     pub internet: bool = false
     pub code: Option<str> = .None
     pub relay: str = ""
@@ -33,7 +33,7 @@ sync2gether: assista ao mesmo filme com outra pessoa, cada um no seu PC.
 Uso: sync2gether [OPÇÕES]
 
   --diagnostics            grava um log de diagnóstico
-  --file ARQUIVO           abre um filme
+  --file ARQUIVO           abre um filme; repetido numa sala, monta a fila
   --internet               cria uma sala pela internet
   --code CÓDIGO            entra numa sala pela internet
   --relay NOME[:PORTA]     servidor das salas (SYNC2GETHER_RELAY)
@@ -118,7 +118,7 @@ pub fn Options.parse(args: Vec<str>, relay: Option<str>, web_url: Option<str>, l
             "--help" | "-h" => fail Stopped { asked: .Help },
             "--version" | "-V" => fail Stopped { asked: .Version },
             "--diagnostics" => o.diagnostics = true,
-            "--file" => o.file = .Some(r.value(name)?),
+            "--file" => o.files.push(r.value(name)?),
             "--internet" => o.internet = true,
             "--code" => o.code = .Some(r.value(name)?),
             "--relay" => o.relay = r.value(name)?,
@@ -151,7 +151,8 @@ pub fn Options.parse(args: Vec<str>, relay: Option<str>, web_url: Option<str>, l
     if rooms > 1 { fail wrong("use só uma entre --internet, --code, --host e --join") }
     if port_given && o.host.is_none() { fail wrong("--port só vale com --host") }
     if demo_given && !o.demo { fail wrong("as opções --demo-* só valem com --demo") }
-    if o.demo && (rooms > 0 || o.file.is_some()) { fail wrong("--demo não aceita filmes nem salas") }
+    if o.demo && (rooms > 0 || !o.files.is_empty()) { fail wrong("--demo não aceita filmes nem salas") }
+    if o.files.len() > 1 && rooms == 0 { fail wrong("vários --file só valem com uma sala") }
     o
 }
 
@@ -161,6 +162,6 @@ pub fn Options.commands(o: Options) -> Vec<desk.Command> {
     if o.join is .Some(address) { out.push(.RequestJoin(address.clone())) }
     if o.internet { out.push(.HostInternet(o.relay.clone())) }
     if o.code is .Some(code) { out.push(.JoinCode { relay: o.relay.clone(), code: code.clone() }) }
-    if o.file is .Some(path) { out.push(.OpenPath(path.clone())) }
+    if o.files.len() == 1 { out.push(.OpenPath(o.files[0].clone())) } else if !o.files.is_empty() { out.push(.AddEpisodePaths(o.files.clone())) }
     out
 }

@@ -15,6 +15,11 @@ pub fn Desk.find_episodes(mut d: Desk, source: EpisodeSource) {
     d.files.push(FileJob.FindEpisodes { scan: d.shelf.scan, source: source.clone() })
 }
 
+pub fn Desk.find_given(mut d: Desk) {
+    if d.shelf.given.is_empty() || d.view.role is .Local || d.shelf.picking { return }
+    d.find_episodes(.Paths(std.mem.take(mut d.shelf.given)))
+}
+
 pub fn Desk.pick_episode_file(mut d: Desk, id: u64) {
     if !(d.view.role is .Guest) { return }
     if d.view.episodes is .Some(shown) && shown.name_of(id) is .Some(name) { d.find_episodes(.FileOf { id, name }) }

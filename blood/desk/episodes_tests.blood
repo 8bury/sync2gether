@@ -41,6 +41,17 @@ test "a found folder becomes the queue and its first episode opens" {
     assert d.view.episodes is .Some(shown) && shown.rows[0].copy == .Some(.Ready) && shown.next == .Some(shown.rows[1].id)
 }
 
+test "files given before the room wait for it" {
+    let d = Desk.new(.En, 7)
+    d.shelf.given = ["/s/E1.mkv", "/s/E2.mkv"]
+    d.find_given()
+    assert d.files.is_empty()
+    d.view.role = .Host
+    d.find_given()
+    d.find_given()
+    assert d.files.len() == 1 && d.files[0] is .FindEpisodes { source, .. } && source is .Paths(paths) && paths.len() == 2
+}
+
 test "going to the next episode opens its file and keeps its identity for later" {
     let d = host_with_queue()
     verify(mut d, verified("a", "E1.mkv", 10), "E1.mkv")

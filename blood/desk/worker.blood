@@ -182,7 +182,7 @@ pub fn Desk.command(mut d: Desk, command: Command) {
         .OpenLocalSubtitlePath(path) => d.open_local_subtitle(.Some(path.clone())),
         .AddEpisodes => d.find_episodes(.Files),
         .AddEpisodeFolder => d.find_episodes(.Folder),
-        .AddEpisodePaths(paths) => d.find_episodes(.Paths(paths.clone())),
+        .AddEpisodePaths(paths) => d.shelf.given = paths.clone(),
         .PickEpisodeFile(id) => d.pick_episode_file(id),
         .PlayEpisode(id) => d.play_episode(id),
         .CancelCountdown => d.cancel_countdown(),
@@ -223,6 +223,7 @@ pub fn Desk.command(mut d: Desk, command: Command) {
 pub fn Desk.tick(mut d: Desk, roomy: bool) {
     if roomy { d.drain_outbox() }
     d.follow_host()
+    d.find_given()
     match d.view.role {
         .Host => {
             d.check_stream()

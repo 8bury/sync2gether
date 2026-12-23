@@ -1,10 +1,44 @@
 namespace reel
 
 priv const VIDEO_RATE: u32 = 90_000
-priv const AAC_PRIMING: i64 = 1024
+pub const AAC_FRAME: i64 = 1024
+priv const WARM_UP_FRAMES: i64 = 2
+priv const EXTRA_FRAMES: i64 = 2
 priv const SLACK_SECONDS: f64 = 0.015
 priv const LEAD_IN_SECONDS: f64 = 0.1
 priv const WAIT_SECONDS: u32 = 1
+
+@derive(Copy, Eq, Show)
+pub struct Encoded {
+    pub first: i64
+    pub warm_up: i64
+    pub count: Option<i64>
+}
+
+priv fn frame_at(seconds: f64, rate: u32) -> i64 { (seconds.max(0.0) * rate.to_f64() / AAC_FRAME.to_f64() + 0.001).floor().to_i64() }
+
+pub fn Encoded.of(start: f64, end: Option<f64>, rate: u32) -> Encoded {
+    let first = frame_at(start, rate)
+    let warm_up = std.num.min(first, WARM_UP_FRAMES)
+    if first == 0 {
+        first = -1
+        warm_up = -1
+    }
+    let count: Option<i64> = match end {
+        .Some(close) => .Some(std.num.max(frame_at(close, rate) + 1 - first, 1)),
+        .None => .None,
+    }
+    Encoded { first, warm_up, count }
+}
+
+pub fn Encoded.from_sample(e: Encoded) -> i64 { (e.first - e.warm_up) * AAC_FRAME }
+
+pub fn Encoded.to_sample(e: Encoded) -> Option<i64> {
+    match e.count {
+        .Some(count) => .Some((e.first + count + EXTRA_FRAMES) * AAC_FRAME),
+        .None => .None,
+    }
+}
 
 @derive(Copy)
 pub struct Span {
@@ -13,7 +47,7 @@ pub struct Span {
     pub start: f64
     pub end: Option<f64>
     pub with_audio: bool
-    pub transcoded: bool
+    pub encoded: Option<Encoded>
 }
 
 priv struct Piece {
@@ -119,8 +153,8 @@ priv fn put_sound(mut sound: Vec<remux.Packet>, track: remux.Track, origin: i64,
     for i in 0..sound.len() {
         let at = track.time_base.convert(sound[i].pts - origin, rate)
         if expected is .Some(next) && (base.is_some() || (next - at).abs() <= blur) { at = next }
-        expected = .Some(at + AAC_PRIMING)
-        out.push(remux.Packet { track: 1, pts: at, duration: .Some(AAC_PRIMING.to_u64()), key: true, data: std.mem.take(mut sound[i].data) })
+        expected = .Some(at + AAC_FRAME)
+        out.push(remux.Packet { track: 1, pts: at, duration: .Some(AAC_FRAME.to_u64()), key: true, data: std.mem.take(mut sound[i].data) })
     }
 }
 
@@ -151,8 +185,10 @@ pub fn piece_segment(span: Span) -> Vec<u8> needs { remux.Source } fails { Failu
         let track = p.media.tracks[at].clone()
         let own_clock = track.time_base
         let base: Option<i64> = .None
-        if span.transcoded {
-            base = .Some((((span.start - span.origin).max(0.0) * track.sample_rate.to_f64()).round()).to_i64() - AAC_PRIMING)
+        if span.encoded is .Some(encoded) {
+            base = .Some(encoded.first * AAC_FRAME)
+            sound.drop_front(std.num.min((encoded.warm_up + 1).to_u64(), sound.len()))
+            if encoded.count is .Some(count) { sound.truncate(count.to_u64()) }
         } else {
             let from = clock.convert(own.start, own_clock)
             if span.start <= span.origin { from -= own_clock.ticks(LEAD_IN_SECONDS) }

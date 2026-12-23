@@ -65,6 +65,29 @@ priv fn sound(p: Probe, track: u8) -> Option<Option<Audio>> {
 priv fn add(mut args: Vec<str>, more: Vec<str>) { for each in more { args.push(each.clone()) } }
 
 priv const AAC: [str; 8] = ["-c:a", "aac", "-ac", "2", "-ar", "48000", "-b:a", "192k"]
+priv const AAC_RATE: u32 = 48_000
+priv const SEEK_MARGIN: f64 = 0.5
+
+priv fn input(path: str, at: f64) -> Vec<str> {
+    let args: Vec<str> = ["-copyts"]
+    if at > SEEK_MARGIN { add(mut args, ["-ss", seconds(at - SEEK_MARGIN)]) }
+    add(mut args, ["-i", path.clone()])
+    args
+}
+
+priv fn steady_sound(origin: f64, encoded: reel.Encoded, length: f64) -> str {
+    let zero = (origin * AAC_RATE.to_f64()).round().to_i64()
+    let from = zero + encoded.from_sample()
+    let trim = "atrim=start=${seconds(from.to_f64() / AAC_RATE.to_f64())}"
+    let filled = "aresample=$AAC_RATE,aresample=async=1:first_pts=$from"
+    if encoded.to_sample() is .Some(to) {
+        trim.push(":end=${seconds((zero + to).to_f64() / AAC_RATE.to_f64())}")
+        "$trim,$filled,apad,$trim"
+    } else {
+        let least = encoded.warm_up * reel.AAC_FRAME + (length * AAC_RATE.to_f64()).ceil().to_i64()
+        "$trim,$filled,apad=whole_len=${std.num.max(least, 1)}"
+    }
+}
 
 priv fn init(k: Kitchen, path: str, p: Probe, track: u8, stopped: || -> bool) -> Option<Vec<u8>> needs { std.sys.Process } {
     let audio = sound(p, track)?
@@ -81,16 +104,19 @@ priv fn segment(k: Kitchen, path: str, p: Probe, track: u8, index: u32, stopped:
     if index.to_u64() >= p.segments.len() { return .None }
     let spec = p.segments[index.to_u64()].clone()
     let audio = sound(p, track)?
-    let transcoded = audio is .Some(a) && !a.copy
-    let args: Vec<str> = ["-hide_banner", "-loglevel", "error", "-copyts", "-ss", seconds(std.num.max(spec.start - p.begin - 0.15, 0.0)), "-i", path.clone()]
-    if transcoded { add(mut args, ["-copyts", "-ss", seconds(std.num.max(spec.start - p.begin - 0.5, 0.0)), "-i", path.clone()]) }
+    let encoded: Option<reel.Encoded> = if audio is .Some(a) && !a.copy {
+        .Some(reel.Encoded.of(spec.start - p.origin, spec.end.map { move end => end - p.origin }, AAC_RATE))
+    } else {
+        .None
+    }
+    let args: Vec<str> = ["-hide_banner", "-loglevel", "error"]
+    add(mut args, input(path, spec.start - p.begin))
+    if encoded.is_some() { add(mut args, input(path, spec.start - p.begin)) }
     add(mut args, ["-map", "0:${p.video}"])
-    if audio is .Some(a) { add(mut args, ["-map", if transcoded { "1:${a.stream}" } else { "0:${a.stream}" }]) }
+    if audio is .Some(a) { add(mut args, ["-map", if encoded.is_some() { "1:${a.stream}" } else { "0:${a.stream}" }]) }
     add(mut args, ["-c:v", "copy"])
-    if transcoded {
-        let trim = "atrim=start=${seconds(spec.start)}"
-        if spec.end is .Some(end) { trim.push(":end=${seconds(end + 0.06)}") }
-        add(mut args, ["-af", trim])
+    if encoded is .Some(plan) {
+        add(mut args, ["-af", steady_sound(p.origin, plan, spec.duration_ms.to_f64() / 1000.0)])
         for each in AAC { args.push(each.clone()) }
     } else if audio.is_some() {
         add(mut args, ["-c:a", "copy"])
@@ -98,7 +124,7 @@ priv fn segment(k: Kitchen, path: str, p: Probe, track: u8, index: u32, stopped:
     if spec.end is .Some(end) { add(mut args, ["-to", seconds(p.begin + end + 0.5)]) }
     add(mut args, ["-sn", "-dn", "-f", "matroska", "pipe:1"])
     let film = capture(k.tools.ffmpeg, args, stopped)?
-    let span = reel.Span { sequence: index + 1, origin: p.origin, start: spec.start, end: spec.end, with_audio: audio.is_some(), transcoded }
+    let span = reel.Span { sequence: index + 1, origin: p.origin, start: spec.start, end: spec.end, with_audio: audio.is_some(), encoded }
     provide { remux.Source.Memory(move film) } { (try reel.piece_segment(span)).ok() }
 }
 

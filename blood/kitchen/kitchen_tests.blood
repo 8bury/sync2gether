@@ -43,6 +43,19 @@ test "segments follow keyframes four seconds apart" {
     assert plan([0.0], 0.0, 0.0)[0].duration_ms == 1
 }
 
+test "converted sound sits on one grid of frames in every segment" {
+    let head = reel.Encoded.of(0.0, .Some(4.0), AAC_RATE)
+    let next = reel.Encoded.of(4.0, .Some(8.0), AAC_RATE)
+    let tail = reel.Encoded.of(8.0, .None, AAC_RATE)
+    assert head.first == -1 && head.from_sample() == 0
+    assert next.first == 187 && next.from_sample() == 185 * 1024
+    assert head.first + (head.count ?? 0) == next.first + 1
+    assert next.first + (next.count ?? 0) == tail.first + 1
+    assert tail.count == .None && tail.to_sample() == .None
+    assert steady_sound(0.0, head, 4.0) == "atrim=start=0.000000:end=4.053333,aresample=48000,aresample=async=1:first_pts=0,apad,atrim=start=0.000000:end=4.053333"
+    assert steady_sound(0.5, tail, 1.0) == "atrim=start=8.457333,aresample=48000,aresample=async=1:first_pts=405952,apad=whole_len=50048"
+}
+
 test "text subtitles are kept and pictures are not" {
     for name in ["hdmv_pgs_subtitle", "dvd_subtitle", "dvb_subtitle", "xsub"] { assert text_codec(name) == .None }
     for name in ["subrip", "srt", "webvtt", "text", "mov_text"] { assert text_codec(name) == .Some(.Srt) }

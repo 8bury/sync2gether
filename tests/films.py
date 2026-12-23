@@ -1,9 +1,11 @@
 """usage: films.py web|kitchen FOLDER TOOL FILM[=ORIGINAL]...: checks the parts of each film against the film itself or the one it was made from."""
-import collections, json, os, shutil, subprocess, sys
+import array, collections, json, operator, os, shutil, subprocess, sys
 from concurrent.futures import ThreadPoolExecutor
 
 kind, work, tool, films = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4:]
 SLACK = 0.0035
+FRAME = 1024 / 48000
+DRIFT = 48
 
 
 def call(*command):
@@ -24,6 +26,38 @@ def packets(path):
 def pictures(path, stream):
     _, out, err = call("ffmpeg", "-nostdin", "-v", "error", "-i", path, "-map", f"0:{stream}", "-fps_mode", "passthrough", "-f", "framehash", "-hash", "md5", "-")
     return [line.split(",")[-1].strip() for line in out.splitlines() if line and line[0] != "#"], err
+
+
+def samples(path, stream, *filters):
+    run = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-copyts", "-i", path, "-map", f"0:{stream}", *filters, "-ac", "1", "-f", "s16le", "-"], capture_output=True, timeout=120)
+    return array.array("h", run.stdout)
+
+
+def compare_sound(film, stream, first, whole, heard):
+    times = [at for at, _, _ in heard]
+    twice = [n for n, (a, b) in enumerate(zip(times, times[1:])) if abs(a - b) < 0.001]
+    if any(abs(at / FRAME - round(at / FRAME)) > 0.1 for at in times):
+        return "sound leaves the frame grid"
+    kept = [round(at / FRAME) for n, at in enumerate(times) if n not in twice]
+    if kept[0] not in (-1, 0) or kept != list(range(kept[0], kept[0] + len(kept))):
+        return "sound has holes"
+    single = whole + ".once.mp4"
+    drop = "+".join(f"eq(n\\,{n})" for n in twice) or "0"
+    call("ffmpeg", "-nostdin", "-v", "error", "-y", "-i", whole, "-map", "0:1", "-c", "copy", "-bsf:a", f"noise=drop='{drop}'", single)
+    want = samples(film, stream, "-af", f"atrim=start={first},aresample=48000,aresample=async=1:first_pts={round(first * 48000)},aformat=channel_layouts=stereo")
+    have = samples(single, 0)
+    if len(have) < len(want) - 2048:
+        return f"sound ends after {len(have) / 48000:.3f} s of {len(want) / 48000:.3f}"
+    loud = max(map(abs, want), default=0)
+    worst = (0, 0)
+    for at in range(2400, min(len(want), len(have)) - 4800, 2400):
+        window = want[at:at + 2400:5]
+        level = max(sum(map(abs, window)), loud * len(window) * 0.05, 1)
+        off = min(sum(map(abs, map(operator.sub, window, have[at + lag:at + lag + 2400:5]))) for lag in range(-DRIFT, DRIFT + 1, 4))
+        worst = max(worst, (off / level, at / 48000))
+    if worst[0] > 0.2:
+        return f"sound differs from the film by {worst[0]:.2f} at {worst[1]:.3f} s"
+    return None
 
 
 def judge(film, folder, said):
@@ -99,6 +133,9 @@ def judge(film, folder, said):
                 last = stored[sounds[0]][-1][0] - first
                 if not times or times[0] > start / 1000 + 0.005 or times[-1] + 0.022 < min(until, last) - 0.005:
                     bad.append(f"{name}: segment {i} has sound from {times[:1]} to {times[-1:]}, wanted {start / 1000} to {until}")
+            wrong = compare_sound(film, sounds[track], first, whole, heard)
+            if wrong:
+                bad.append(f"{name}: {wrong}")
         _, _, err = call("ffmpeg", "-nostdin", "-v", "error", "-i", whole, "-map", "0:a", "-f", "null", "-")
         ordered = all(a[0] <= b[0] for a, b in zip(stored[source], stored[source][1:]))
         if err and copied and ordered:

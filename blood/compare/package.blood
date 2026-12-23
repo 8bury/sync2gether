@@ -1,0 +1,5 @@
+Package {
+    name: "compare"
+    entry: "compare.main"
+    deps: [Dep { name: "room" }]
+}

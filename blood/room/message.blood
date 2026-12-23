@@ -19,7 +19,12 @@ impl std.Json for Control {
         let raw = std.json.raw_value_at(bytes, mut at, depth)?
         if raw == "\"Play\"" { return .Play }
         if raw == "\"Pause\"" { return .Pause }
-        .Seek(std.json.Cursor.new(raw).field("Seek")?.as_f64()?)
+        let cursor = std.json.Cursor.new(raw)
+        let position = cursor.field("Seek")?.as_f64()?
+        let fields: u64 = 0
+        while cursor.next_field()? is .Some(_) { fields += 1 }
+        if fields != 1 { fail std.json.Bad { at: 0, expected: "one control", found: .Other } }
+        .Seek(position)
     }
     fn absent() -> Control fails { std.json.Bad } {
         fail std.json.Bad { at: 0, expected: "Control", found: .Missing }
@@ -73,6 +78,9 @@ pub fn Message.decode(bytes: [u8]) -> Message fails { std.json.Bad } {
     }
     let cursor = std.json.Cursor.new(bytes)
     if cursor.kind()? is .Object && cursor.get_field("Request")? is .Some(control) {
+        let fields: u64 = 0
+        while cursor.next_field()? is .Some(_) { fields += 1 }
+        if fields != 1 { fail std.json.Bad { at: 0, expected: "one message", found: .Other } }
         return .Request(control.decode<Control>()?)
     }
     std.json.decode_bytes<Message>(bytes)?

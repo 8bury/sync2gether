@@ -333,6 +333,7 @@ dependencies = [
 name = "interop"
 version = "0.0.0"
 dependencies = [
+ "serde",
  "serde_json",
  "sync2gether-core",
 ]

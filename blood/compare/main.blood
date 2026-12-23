@@ -1,0 +1,123 @@
+namespace compare
+
+priv fn shown<T: std.Json>(value: T, valid: bool) -> str { "$valid ${std.json.encode(value)}" }
+
+priv fn message(bytes: [u8]) -> str fails { std.json.Bad } {
+    let m = room.Message.decode(bytes)?
+    let valid = match m {
+        .Presence(v) => v.valid(),
+        .Request(v) => v.valid(),
+        .State(v) => v.valid(),
+        .StreamOffer(v) => v.valid(),
+        .WebStreamOffer(v) => v.valid(),
+        .WebStreamAnswer(v) => v.valid(),
+        .SubtitleChunk(v) => v.valid(),
+        _ => true,
+    }
+    "$valid ${m.encode()}"
+}
+
+priv fn subtitle_error(e: room.subtitle.Error) -> str {
+    match e {
+        .TooLarge => "TooLarge",
+        .Empty => "Empty",
+        .InvalidFormat => "InvalidFormat",
+        .InvalidName => "InvalidName",
+    }
+}
+
+priv fn split(text: str) -> str {
+    let parts = room.subtitle.split(7, "Legenda.srt", text, .Some(2)) catch { e => return subtitle_error(e) }
+    let out = ""
+    for part in parts {
+        let m: room.Message = .SubtitleChunk(part.clone())
+        out.push(m.encode())
+    }
+    out
+}
+
+priv fn listed(bytes: [u8]) -> str {
+    let out = "["
+    for i in 0..bytes.len() {
+        if i > 0 { out.push(", ") }
+        out.push_u64(bytes[i].to_u64())
+    }
+    out.push("]")
+    out
+}
+
+priv fn media(bytes: [u8]) -> str {
+    let id = room.Identifier.new(4096)
+    let at: u64 = 0
+    while at < bytes.len() {
+        let end = std.num.min(at + 777, bytes.len())
+        id.update(bytes[at..end])
+        at = end
+    }
+    let (found, table) = room.Identifier.finish(move id)
+    "${found.hash} ${found.bytes} ${room.table_digest(table)}"
+}
+
+priv fn shifted(text: str) -> str {
+    let bar = text.find("|") ?? 0
+    let delay = std.num.parse_i64(text[..bar]) ?? 0
+    let vtt = text[bar + 1..].clone()
+    room.subtitle.shift(vtt, delay)
+}
+
+priv fn run(kind: str, bytes: [u8]) -> str {
+    let copy = std.bytes.Bytes.new()
+    copy.push_bytes(bytes)
+    let text = std.bytes.Bytes.into_str_lossy(move copy)
+    match kind {
+        "message" => message(bytes) catch { _ => "refused" },
+        "request" => match (try std.json.decode_bytes<room.relay.Request>(bytes)) {
+            .Ok(v) => shown(v, true),
+            .Err(_) => "refused",
+        },
+        "reply" => match (try std.json.decode_bytes<room.relay.Reply>(bytes)) {
+            .Ok(v) => shown(v, true),
+            .Err(_) => "refused",
+        },
+        "code" => match room.Code.parse(text) {
+            .Some(c) => c.text(),
+            .None => "refused",
+        },
+        "name" => "${room.valid_file_name(text)} ${room.device_name(text)}",
+        "vtt" => room.subtitle.from_bytes(bytes) catch { e => subtitle_error(e) },
+        "srt" => room.subtitle.sanitize_srt(text),
+        "ass" => room.subtitle.sanitize_ass(text),
+        "shift" => shifted(text),
+        "split" => split(text),
+        "data" => match (try room.data.Request.decode(bytes)) {
+            .Ok(v) => listed(v.encode()),
+            .Err(_) => "refused",
+        },
+        "index" => match (try room.data.decode_mse_index(bytes)) {
+            .Ok(v) => listed(room.data.encode_mse_index(v)),
+            .Err(_) => "refused",
+        },
+        "media" => media(bytes),
+        "css" => room.theme.css_tokens(),
+        _ => "unknown",
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        try {
+            let input = std.bytes.Bytes.to_str(std.sys.Fs.read_regular_bounded(args[0], 256 * 1024 * 1024)?)?
+            for line in input.lines() {
+                let space = line.find(" ") ?? 0
+                let bytes = std.enc.hex_decode_vec(line[space + 1..])?
+                let answer = std.enc.hex_str(run(line[..space], bytes))
+                answer.push("\n")
+                std.sys.Stdio.write_out(answer)?
+            }
+            0
+        } catch {
+            _ => 1,
+        }
+    }
+}

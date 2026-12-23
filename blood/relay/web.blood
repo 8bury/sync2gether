@@ -1,0 +1,187 @@
+namespace relay
+
+pub const PATH: str = "/relay"
+pub const MAX_WS_MESSAGE: u64 = 65_536
+pub const PING_EVERY_MS: u64 = 15_000
+pub const PING_SILENCE_MS: u64 = 45_000
+priv const MAX_HEAD: u64 = 16_384
+priv const FRAME_CHUNK: u64 = 16_384
+
+@derive(Eq)
+pub struct WebConfig {
+    pub origins: Vec<str> = []
+    pub client_ip_header: Option<str> = .None
+}
+
+@derive(Eq)
+pub enum Upgrade {
+    Pending
+    Ready { address: std.sys.IpAddr, response: str, consumed: u64 }
+    Refused { status: u16 }
+}
+
+priv struct Head {
+    priv path: str
+    priv headers: Vec<(str, str)>
+}
+
+priv fn Head.get(h: Head, name: str) -> Option<str> {
+    for pair in h.headers { if pair.0 == name { return .Some(pair.1.clone()) } }
+    .None
+}
+
+pub fn allowed_origin(origins: Vec<str>, origin: Option<str>) -> bool {
+    if origins.is_empty() { return true }
+    let .Some(given) = origin else { return false }
+    for allowed in origins { if std.text.eq_ignore_ascii_case(allowed, given) { return true } }
+    false
+}
+
+pub fn trusted_proxy(peer: std.sys.IpAddr) -> bool {
+    match peer {
+        .V4(four) => {
+            let o = four.octets()
+            o[0] == 127 || o[0] == 10 || (o[0] == 172 && o[1] >= 16 && o[1] < 32) || (o[0] == 192 && o[1] == 168)
+        },
+        .V6(six) => six == std.sys.Ipv6Addr.LOCALHOST || (six.octets()[0] & 0xfe) == 0xfc,
+    }
+}
+
+pub fn forwarded_client(value: str) -> Option<std.sys.IpAddr> {
+    let parts = value.split(",")
+    let last = parts[parts.len() - 1].trim()
+    .Some(canonical((try std.sys.IpAddr.parse(last)).ok()?))
+}
+
+priv fn head_end(bytes: [u8]) -> Option<u64> {
+    if bytes.len() < 4 { return .None }
+    for i in 0..bytes.len() - 3 {
+        if bytes[i] == '\r' && bytes[i + 1] == '\n' && bytes[i + 2] == '\r' && bytes[i + 3] == '\n' { return .Some(i) }
+    }
+    .None
+}
+
+priv fn parse_header(line: str) -> Option<(str, str)> from {} {
+    let at = (try line.find(":")).ok()?
+    if at == 0 { return .None }
+    let name: str = ""
+    for i in 0..at {
+        if line.byte(i) >= 128 { return .None }
+        name.push_byte(std.text.ascii_lower(line.byte(i)))
+    }
+    let value: str = ""
+    value.push(line[at + 1..].trim())
+    .Some((name, value))
+}
+
+priv fn parse_head(text: str) -> Option<Head> {
+    let lines = text.split("\r\n")
+    let request = lines[0].split(" ")
+    if request.len() != 3 || request[0] != "GET" || request[2] != "HTTP/1.1" { return .None }
+    let headers: Vec<(str, str)> = []
+    for i in 1..lines.len() {
+        headers.push(parse_header(lines[i])?)
+    }
+    let target = request[1].split("?")
+    .Some(Head { path: target[0].clone(), headers })
+}
+
+priv fn names(value: Option<str>, wanted: str) -> bool {
+    let .Some(list) = value else { return false }
+    for part in list.split(",") { if std.text.ascii_lower_str(part.trim()) == wanted { return true } }
+    false
+}
+
+pub fn upgrade(bytes: [u8], config: WebConfig, peer: std.sys.IpAddr) -> Upgrade {
+    let .Some(end) = head_end(bytes) else {
+        return if bytes.len() > MAX_HEAD { Upgrade.Refused { status: 431 } } else { Upgrade.Pending }
+    }
+    let text = std.bytes.to_str(bytes[0..end]) catch { std.Malformed { .. } => return .Refused { status: 400 } }
+    let .Some(head) = parse_head(text) else { return .Refused { status: 400 } }
+    let accept_key = http.websocket_accept_key(head.get("sec-websocket-key") ?? "")
+    let is_websocket = names(head.get("upgrade"), "websocket") && names(head.get("connection"), "upgrade")
+        && head.get("sec-websocket-version") == .Some("13") && !accept_key.is_empty()
+    if !is_websocket { return .Refused { status: 400 } }
+    if head.path != PATH { return .Refused { status: 404 } }
+    if !allowed_origin(config.origins, head.get("origin")) { return .Refused { status: 403 } }
+    let address = canonical(peer)
+    if config.client_ip_header is .Some(header) && trusted_proxy(address) {
+        let .Some(client) = forwarded_client(head.get(header) ?? "") else { return .Refused { status: 400 } }
+        address = client
+    }
+    let response = "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: $accept_key\r\n\r\n"
+    .Ready { address, response, consumed: end + 4 }
+}
+
+pub fn refusal(status: u16) -> str {
+    let reason = match status { 403 => "Forbidden", 404 => "Not Found", 431 => "Request Header Fields Too Large", _ => "Bad Request" }
+    "HTTP/1.1 $status $reason\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+}
+
+@derive(Copy, Eq, Show)
+pub enum Heard { Open, Closed, Broken }
+
+pub struct Socket {
+    priv rx: std.bytes.Bytes
+    priv message: std.bytes.Bytes
+    priv started: bool
+    priv next_ping: u64
+    priv last: u64
+}
+
+pub fn Socket.new(now: u64) -> Socket {
+    Socket { rx: std.bytes.Bytes.new(), message: std.bytes.Bytes.new(), started: false, next_ping: now + PING_EVERY_MS, last: now }
+}
+
+pub fn Socket.last_heard(w: Socket) -> u64 { w.last }
+
+pub fn Socket.feed(mut w: Socket, bytes: [u8], now: u64, mut payload: std.bytes.Bytes, mut reply: std.bytes.Bytes) -> Heard {
+    w.rx.push_bytes(bytes)
+    let at: u64 = 0
+    let heard = loop {
+        match http.ws_decode_frame(w.rx.view_of()[at..], MAX_WS_MESSAGE) {
+            .Incomplete => break Heard.Open,
+            .TooLarge { .. } | .Malformed => break Heard.Broken,
+            .Frame { frame, consumed } => {
+                if !frame.masked { break Heard.Broken }
+                at += consumed
+                w.last = now
+                if frame.opcode == http.WS_OPCODE_PING {
+                    http.ws_encode_frame_into(mut reply, true, http.WS_OPCODE_PONG, frame.payload, .None)
+                } else if frame.opcode == http.WS_OPCODE_CLOSE {
+                    http.ws_encode_frame_into(mut reply, true, http.WS_OPCODE_CLOSE, frame.payload, .None)
+                    break Heard.Closed
+                } else if frame.opcode != http.WS_OPCODE_PONG {
+                    let fits = w.message.len() + frame.payload.len() <= MAX_WS_MESSAGE
+                    let ordered = if w.started { frame.opcode == http.WS_OPCODE_CONTINUATION } else { frame.opcode == http.WS_OPCODE_BINARY }
+                    if !fits || !ordered { break Heard.Broken }
+                    w.message.push_bytes(frame.payload)
+                    w.started = !frame.fin
+                    if frame.fin {
+                        payload.push_bytes(w.message)
+                        w.message.clear()
+                    }
+                }
+            },
+        }
+    }
+    w.rx.consume(at)
+    heard
+}
+
+pub fn Socket.tick(mut w: Socket, now: u64, mut reply: std.bytes.Bytes) -> Heard {
+    if now < w.next_ping { return .Open }
+    w.next_ping = now + PING_EVERY_MS
+    if now >= w.last + PING_SILENCE_MS { return .Closed }
+    http.ws_encode_frame_into(mut reply, true, http.WS_OPCODE_PING, "", .None)
+    .Open
+}
+
+pub fn wrap(bytes: [u8], mut out: std.bytes.Bytes) {
+    let at: u64 = 0
+    while at < bytes.len() {
+        let end = std.num.min(at + FRAME_CHUNK, bytes.len())
+        http.ws_encode_frame_into(mut out, true, http.WS_OPCODE_BINARY, bytes[at..end], .None)
+        at = end
+    }
+}

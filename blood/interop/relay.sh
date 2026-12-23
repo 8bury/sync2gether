@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+root=$(cd "$here/../.." && pwd)
+tree=$root/.cache/relay-tests/tree
+export BLOOD_RELAY=${BLOOD_RELAY:-$root/.cache/out/relay}
+export CARGO_TARGET_DIR=$root/.cache/relay-tests/target
+export PATH=$HOME/.blood/bin:$PATH
+(cd "$root/blood" && blood build relay.main -o "$BLOOD_RELAY" </dev/null)
+mkdir -p "$tree"
+git -C "$root" archive HEAD | tar -x -C "$tree" --exclude=./blood
+python3 "$here/relay_shim.py" "$tree"
+cd "$tree"
+cargo gc test --locked --jobs "${JOBS:-6}" --test relay --test web --test web_host "$@"

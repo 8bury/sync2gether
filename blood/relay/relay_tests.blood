@@ -1,0 +1,392 @@
+namespace relay
+
+priv const SECRET: str = "00112233445566778899aabbccddeeff"
+
+priv fn local() -> std.sys.IpAddr { .V4(std.sys.Ipv4Addr.LOCALHOST) }
+
+priv fn other(n: u8) -> std.sys.IpAddr { .V4(std.sys.Ipv4Addr.from_octets([203, 0, 113, n])) }
+
+priv fn framed(request: room.relay.Request) -> Vec<u8> { room.frame.encode(std.json.encode(request), room.relay.MAX_CONTROL) ?? [] }
+
+priv fn ask(mut s: Server, request: room.relay.Request, now: u64) -> u64 needs { std.sys.Random } {
+    let slot = s.admit(local(), now) ?? 999
+    s.received(slot, framed(request), now)
+    slot
+}
+
+priv fn replies(mut s: Server, slot: u64, now: u64) -> Vec<room.relay.Reply> {
+    let reader = room.frame.Reader.new()
+    reader.push(s.take_output(slot))
+    s.flushed(slot, now)
+    let out: Vec<room.relay.Reply> = []
+    loop {
+        let .Some(frame) = (reader.next(room.relay.MAX_CONTROL) ?? Option<Vec<u8>>.None) else { return out }
+        let text = std.bytes.to_str(frame) ?? ""
+        let decoded: Option<room.relay.Reply> = (try std.json.decode<room.relay.Reply>(text)).ok()
+        let .Some(reply) = decoded else { return out }
+        out.push(reply)
+    }
+}
+
+priv fn open_room(mut s: Server, now: u64) -> (u64, str) needs { std.sys.Random } {
+    let slot = ask(mut s, .Host { version: room.relay.VERSION, room: .None, secret: SECRET }, now)
+    let answers = replies(mut s, slot, now)
+    let name = if answers.len() == 1 && answers[0] is .Hosting { room: given } { given.clone() } else { "" }
+    (slot, name)
+}
+
+priv fn knock(mut s: Server, name: str, now: u64) -> u64 needs { std.sys.Random } {
+    ask(mut s, .Join { version: room.relay.VERSION, room: name.clone() }, now)
+}
+
+priv fn incoming(mut s: Server, host: u64, now: u64) -> u64 {
+    for reply in replies(mut s, host, now) { if reply is .Incoming { ticket } { return ticket } }
+    0
+}
+
+priv fn answer_door(mut s: Server, name: str, ticket: u64, now: u64) -> u64 needs { std.sys.Random } {
+    ask(mut s, .Accept { version: room.relay.VERSION, room: name.clone(), secret: SECRET, ticket }, now)
+}
+
+priv fn pair(mut s: Server, now: u64) -> (u64, u64, u64) needs { std.sys.Random } {
+    let (host, name) = open_room(mut s, now)
+    let guest = knock(mut s, name, now)
+    let ticket = incoming(mut s, host, now)
+    let door = answer_door(mut s, name, ticket, now)
+    (host, guest, door)
+}
+
+priv fn text_of(mut s: Server, slot: u64, now: u64) -> str {
+    let out = s.take_output(slot)
+    s.flushed(slot, now)
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+test "a guest and the host are joined and bytes flow both ways" {
+    provide { std.sys.Host } {
+        let s = Server.new(Limits {})?
+        let (_, guest, door) = pair(mut s, 0)
+        assert replies(mut s, guest, 0) == [room.relay.Reply.Paired]
+        assert replies(mut s, door, 0) == [room.relay.Reply.Paired]
+        s.received(guest, "oi", 10)
+        s.received(door, "olá", 10)
+        assert text_of(mut s, door, 10) == "oi"
+        assert text_of(mut s, guest, 10) == "olá"
+        assert s.stats() == Stats { connections: 3, rooms: 1, pipes: 1 }
+        s.ended(guest, .Closed, 20)
+        assert s.is_ending(door) && s.is_ending(guest)
+        assert s.stats().pipes == 0
+    }
+}
+
+test "bytes that follow a request are kept until the pair is made" {
+    provide { std.sys.Host } {
+        let s = Server.new(Limits {})?
+        let (host, name) = open_room(mut s, 0)
+        let guest = s.admit(local(), 0) ?? 999
+        let early = framed(.Join { version: room.relay.VERSION, room: name.clone() })
+        early.push_bytes("cedo")
+        s.received(guest, early, 0)
+        let ticket = incoming(mut s, host, 0)
+        let door = answer_door(mut s, name, ticket, 0)
+        let out = s.take_output(door)
+        assert out.view_of().ends_with("cedo")
+    }
+}
+
+test "unknown rooms, wrong secrets, versions and tickets are refused" {
+    provide { std.sys.Host } {
+        let s = Server.new(Limits {})?
+        let stranger = knock(mut s, "9876", 0)
+        assert replies(mut s, stranger, 0) == [room.relay.Reply.Unknown]
+        assert s.is_ending(stranger)
+        let (_, name) = open_room(mut s, 0)
+        let thief = ask(mut s, .Host { version: room.relay.VERSION, room: .Some(name.clone()), secret: "00000000000000000000000000000000" }, 0)
+        assert replies(mut s, thief, 0) == [room.relay.Reply.Taken]
+        let old = ask(mut s, .Join { version: 2, room: name.clone() }, 0)
+        assert replies(mut s, old, 0) == [room.relay.Reply.Outdated { version: room.relay.VERSION }]
+        let guess = answer_door(mut s, name, 1, 0)
+        assert replies(mut s, guess, 0) == [room.relay.Reply.Unknown]
+    }
+}
+
+test "a control line that breaks keeps the room for the grace period only" {
+    provide { std.sys.Host } {
+        let s = Server.new(Limits {})?
+        let (host, name) = open_room(mut s, 0)
+        s.ended(host, .Lost, 1_000)
+        let early = knock(mut s, name, 2_000)
+        assert replies(mut s, early, 2_000) == [room.relay.Reply.Away]
+        let back = ask(mut s, .Host { version: room.relay.VERSION, room: .Some(name.clone()), secret: SECRET }, 60_000)
+        assert replies(mut s, back, 60_000) == [room.relay.Reply.Hosting { room: name.clone() }]
+        s.tick(100_000)
+        s.received(back, framed(.Alive), 104_000)
+        assert replies(mut s, back, 104_000) == [room.relay.Reply.Alive]
+        s.tick(122_000)
+        assert s.stats().rooms == 1
+        s.ended(back, .Lost, 130_000)
+        s.tick(249_999)
+        assert s.stats().rooms == 1
+        s.tick(250_000)
+        assert s.stats().rooms == 0
+    }
+}
+
+test "a host that closes its line closes the room at once" {
+    provide { std.sys.Host } {
+        let s = Server.new(Limits {})?
+        let (host, name) = open_room(mut s, 0)
+        s.ended(host, .Closed, 10)
+        let late = knock(mut s, name, 20)
+        assert replies(mut s, late, 20) == [room.relay.Reply.Unknown]
+    }
+}
+
+test "a second control line replaces the first without closing the room" {
+    provide { std.sys.Host } {
+        let s = Server.new(Limits {})?
+        let (first, name) = open_room(mut s, 0)
+        let second = ask(mut s, .Host { version: room.relay.VERSION, room: .Some(name.clone()), secret: SECRET }, 10)
+        assert s.is_ending(first)
+        s.ended(first, .Closed, 20)
+        assert s.stats().rooms == 1
+        let guest = knock(mut s, name, 30)
+        assert incoming(mut s, second, 30) != 0
+        assert !s.is_ending(guest)
+    }
+}
+
+test "a silent control line is lost after 45 seconds and an alive one is answered" {
+    provide { std.sys.Host } {
+        let s = Server.new(Limits {})?
+        let (host, _) = open_room(mut s, 0)
+        s.received(host, framed(.Alive), 40_000)
+        assert replies(mut s, host, 40_000) == [room.relay.Reply.Alive]
+        s.tick(84_999)
+        assert !s.is_ending(host)
+        s.tick(85_000)
+        assert s.is_ending(host)
+        assert s.stats().rooms == 1
+    }
+}
+
+test "a timed out join does not change a recreated room" {
+    provide { std.sys.Host } {
+        let s = Server.new(Limits { accept_ms: 50 })?
+        let (host, name) = open_room(mut s, 0)
+        let guest = knock(mut s, name, 0)
+        s.ended(host, .Closed, 10)
+        let _ = ask(mut s, .Host { version: room.relay.VERSION, room: .Some(name.clone()), secret: SECRET }, 20)
+        s.tick(60)
+        assert replies(mut s, guest, 60) == [room.relay.Reply.Away]
+        let .Some(existing) = s.rooms.get_cloned(name) else { assert false; return }
+        assert existing.pending == 0 && existing.generation == 2 && existing.pipes == 0
+        assert s.stats().pipes == 0
+    }
+}
+
+test "guests that arrive together do not exceed the pair limit" {
+    provide { std.sys.Host } {
+        let s = Server.new(Limits { pipes_per_room: 1 })?
+        let (host, name) = open_room(mut s, 0)
+        let a = knock(mut s, name, 0)
+        let first = incoming(mut s, host, 0)
+        let b = knock(mut s, name, 0)
+        let second = incoming(mut s, host, 0)
+        let _ = answer_door(mut s, name, first, 0)
+        let late = answer_door(mut s, name, second, 0)
+        assert replies(mut s, a, 0) == [room.relay.Reply.Paired]
+        assert replies(mut s, b, 0) == [room.relay.Reply.Limited]
+        assert s.is_ending(late)
+        assert s.stats().pipes == 1
+        let c = knock(mut s, name, 0)
+        assert replies(mut s, c, 0) == [room.relay.Reply.Limited]
+    }
+}
+
+test "connections and rooms are limited by address and freed on release" {
+    provide { std.sys.Host } {
+        let s = Server.new(Limits { per_address: 3, rooms_per_address: 1 })?
+        let (host, _) = open_room(mut s, 0)
+        let more = ask(mut s, .Host { version: room.relay.VERSION, room: .None, secret: SECRET }, 0)
+        assert replies(mut s, more, 0) == [room.relay.Reply.Limited]
+        assert s.admit(local(), 0) is .Some(_)
+        assert s.admit(local(), 0) is .None
+        assert s.admit(other(1), 0) is .Some(_)
+        s.release(more)
+        s.release(more)
+        assert s.admit(local(), 0) is .Some(_)
+        assert s.stats().connections == 4
+        assert !s.is_ending(host)
+    }
+}
+
+test "a connection that never asks anything is dropped" {
+    provide { std.sys.Host } {
+        let s = Server.new(Limits {})?
+        let slot = s.admit(local(), 0) ?? 999
+        s.received(slot, [0u8, 0u8], 100)
+        s.tick(4_999)
+        assert !s.is_ending(slot)
+        s.tick(5_000)
+        assert s.is_ending(slot)
+        let huge = s.admit(local(), 0) ?? 999
+        s.received(huge, [0u8, 0u8, 5u8, 0u8], 0)
+        assert s.is_ending(huge)
+    }
+}
+
+test "a quiet pair ends after 30 seconds and a slow reader stops the other side" {
+    provide { std.sys.Host } {
+        let s = Server.new(Limits {})?
+        let (_, guest, door) = pair(mut s, 0)
+        let _ = replies(mut s, guest, 0)
+        assert !s.wants_read(guest, 0)
+        let _ = replies(mut s, door, 0)
+        assert s.wants_read(guest, 0)
+        s.received(guest, "x", 20_000)
+        assert !s.wants_read(guest, 20_000)
+        let _ = text_of(mut s, door, 20_000)
+        assert s.wants_read(guest, 20_000)
+        s.received(door, "y", 25_000)
+        let _ = text_of(mut s, guest, 25_000)
+        s.tick(49_999)
+        assert !s.is_ending(guest)
+        s.tick(50_000)
+        assert s.is_ending(guest) && s.is_ending(door)
+    }
+}
+
+test "traffic above the rate is held back" {
+    provide { std.sys.Host } {
+        let s = Server.new(Limits { bytes_per_second: 1_000 })?
+        let (_, guest, door) = pair(mut s, 0)
+        let _ = replies(mut s, guest, 0)
+        let _ = replies(mut s, door, 0)
+        let burst: Vec<u8> = many(7u8, 3_000)
+        s.received(guest, burst, 0)
+        let _ = text_of(mut s, door, 0)
+        assert !s.wants_read(guest, 1_999)
+        assert s.wants_read(guest, 2_001)
+        assert s.wants_read(door, 0)
+    }
+}
+
+priv fn hello(path: str, origin: str, extra: str) -> str {
+    "GET $path HTTP/1.1\r\nHost: x\r\nUpgrade: WebSocket\r\nConnection: keep-alive, Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nOrigin: $origin\r\n$extra\r\n"
+}
+
+test "upgrades check the path, the origin and the proxy's address header" {
+    let config = WebConfig { origins: ["https://assistir.example"], client_ip_header: .Some("x-real-ip") }
+    let good = "https://assistir.example"
+    let proxy: std.sys.IpAddr = .V4(std.sys.Ipv4Addr.from_octets([172, 18, 0, 5]))
+    let real = "X-Real-IP: 198.51.100.4\r\n"
+    let through = upgrade(hello("/relay", good, real), config, proxy)
+    let .Ready { address, response, consumed } = through else { assert false; return }
+    assert address == .V4(std.sys.Ipv4Addr.from_octets([198, 51, 100, 4]))
+    assert response.contains("Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=")
+    assert consumed == hello("/relay", good, real).len()
+    let .Ready { address: direct, .. } = upgrade(hello("/relay?x=1", good, real), config, other(9)) else { assert false; return }
+    assert direct == other(9)
+    assert upgrade(hello("/relay", good, ""), config, proxy) == .Refused { status: 400 }
+    assert upgrade(hello("/outro", good, ""), config, other(9)) == .Refused { status: 404 }
+    assert upgrade(hello("/relay", "https://evil.example", ""), config, other(9)) == .Refused { status: 403 }
+    assert upgrade("GET /relay HTTP/1.1\r\nHost: x\r\n\r\n", config, other(9)) == .Refused { status: 400 }
+    assert upgrade("GET /relay HT", config, other(9)) == .Pending
+    assert upgrade("GET /relay HTTP/1.1\r\né: 1\r\n\r\n", config, other(9)) == .Refused { status: 400 }
+    let endless: Vec<u8> = many(65u8, 20_000)
+    assert upgrade(endless, config, other(9)) == .Refused { status: 431 }
+}
+
+test "origins and forwarded addresses" {
+    assert allowed_origin([], .None)
+    assert allowed_origin(["https://A.example"], .Some("https://a.example"))
+    assert !allowed_origin(["https://a.example"], .None)
+    assert trusted_proxy(local()) && !trusted_proxy(other(9))
+    assert trusted_proxy(std.sys.IpAddr.parse("fd00::1")?) && !trusted_proxy(std.sys.IpAddr.parse("2001:db8::1")?)
+    assert forwarded_client("198.51.100.1, 203.0.113.9") == .Some(other(9))
+    assert forwarded_client("::ffff:203.0.113.9") == .Some(other(9))
+    assert forwarded_client("unknown") is .None
+}
+
+priv fn client_frame(fin: bool, opcode: u8, payload: [u8]) -> std.bytes.Bytes {
+    http.ws_encode_frame(fin, opcode, payload, .Some([1u8, 2u8, 3u8, 4u8]))
+}
+
+test "websocket messages arrive whole, split and in pieces" {
+    let w = Socket.new(0)
+    let payload = std.bytes.Bytes.new()
+    let reply = std.bytes.Bytes.new()
+    let big: Vec<u8> = many(9u8, 40 * 1024)
+    let sent = client_frame(true, http.WS_OPCODE_BINARY, big)
+    let half = sent.len() / 2
+    assert w.feed(sent.view_of()[0..half], 1, mut payload, mut reply) == .Open
+    assert payload.len() == 0
+    assert w.feed(sent.view_of()[half..], 2, mut payload, mut reply) == .Open
+    assert payload.view_of() == big.view_of()
+    payload.clear()
+    let pieces = client_frame(false, http.WS_OPCODE_BINARY, "ab")
+    pieces.push_bytes(client_frame(true, http.WS_OPCODE_PING, "p"))
+    pieces.push_bytes(client_frame(true, http.WS_OPCODE_CONTINUATION, "cd"))
+    assert w.feed(pieces, 3, mut payload, mut reply) == .Open
+    assert (payload.to_str() ?? "") == "abcd"
+    assert reply.view_of() == http.ws_encode_frame(true, http.WS_OPCODE_PONG, "p", .None).view_of()
+    assert w.feed(client_frame(true, http.WS_OPCODE_CLOSE, ""), 4, mut payload, mut reply) == .Closed
+}
+
+test "text, unmasked and oversized websocket messages are refused" {
+    let payload = std.bytes.Bytes.new()
+    assert first_feed(client_frame(true, http.WS_OPCODE_TEXT, "oi"), mut payload) == .Broken
+    assert first_feed(http.ws_encode_frame(true, http.WS_OPCODE_BINARY, "oi", .None), mut payload) == .Broken
+    let huge: Vec<u8> = many(1u8, 65_537)
+    assert first_feed(client_frame(true, http.WS_OPCODE_BINARY, huge), mut payload) == .Broken
+    let part: Vec<u8> = many(1u8, 40_000)
+    let split = client_frame(false, http.WS_OPCODE_BINARY, part)
+    split.push_bytes(client_frame(true, http.WS_OPCODE_CONTINUATION, part))
+    assert first_feed(split, mut payload) == .Broken
+    assert payload.len() == 0
+}
+
+test "quiet websockets are pinged and dropped after 45 seconds" {
+    let w = Socket.new(0)
+    let reply = std.bytes.Bytes.new()
+    assert w.tick(14_999, mut reply) == .Open
+    assert reply.len() == 0
+    assert w.tick(15_000, mut reply) == .Open
+    assert reply.len() == 2
+    let payload = std.bytes.Bytes.new()
+    assert w.feed(client_frame(true, http.WS_OPCODE_PONG, ""), 16_000, mut payload, mut reply) == .Open
+    assert w.tick(46_000, mut reply) == .Open
+    assert w.tick(61_000, mut reply) == .Closed
+}
+
+test "options come from flags and the environment" {
+    let env = Environment { listen: .Some("127.0.0.1:8000"), tls_cert: .Some("e-c.pem"), tls_key: .Some("e-k.pem") }
+    let .Run(config) = parse_config(["--tls-cert", "c.pem"], env)? else { assert false; return }
+    assert config.listen.text() == "127.0.0.1:8000"
+    assert config.tls == .Some(TlsFiles { cert: "c.pem", key: "e-k.pem" })
+    let web = Environment { ws_listen: .Some("0.0.0.0:8080"), ws_origins: .Some("https://a.example, https://b.example"), ws_client_ip_header: .Some("CF-Connecting-IP") }
+    let .Run(browser) = parse_config(["--ws-origin", "https://c.example"], web)? else { assert false; return }
+    let .Some(listen) = browser.web else { assert false; return }
+    assert listen.config == WebConfig { origins: ["https://a.example", "https://b.example", "https://c.example"], client_ip_header: .Some("cf-connecting-ip") }
+    let blank = Environment { tls_cert: .Some(""), tls_key: .Some(" ") }
+    let .Run(plain) = parse_config([], blank)? else { assert false; return }
+    assert plain.tls is .None && plain.listen.text() == "0.0.0.0:7843"
+}
+
+test "incomplete options are refused" {
+    let bad: Vec<Vec<str>> = [["--tls-cert", "c.pem"], ["--tls-key", "k.pem"], ["--tls-cert"], ["--ws-listen"], ["--ws-listen", "nope"], ["--ws-origin", "https://a.example"], ["--nada"]]
+    for args in bad { assert (try parse_config(args, Environment {})).is_err() }
+}
+
+priv fn many(byte: u8, count: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(count)
+    for _ in 0..count { out.push(byte) }
+    out
+}
+
+priv fn first_feed(bytes: [u8], mut payload: std.bytes.Bytes) -> Heard {
+    let socket = Socket.new(0)
+    let reply = std.bytes.Bytes.new()
+    socket.feed(bytes, 0, mut payload, mut reply)
+}

@@ -1,0 +1,513 @@
+namespace relay
+
+priv const LISTENER: u64 = 0xffff_fff0
+priv const WEB_LISTENER: u64 = 0xffff_fff1
+priv const SIGNALS: u64 = 0xffff_fff2
+priv const RECV_CHUNK: u64 = 16_384
+priv const PENDING_UPGRADES: u64 = 256
+priv const TICK_MS: u64 = 250
+priv const REPORT_MS: u64 = 3_600_000
+priv const ACCEPT_BATCH: u64 = 64
+
+priv enum Shield {
+    Plain
+    Shaking { hs: tls.ServerHandshake }
+    Open { session: tls.Session }
+    Broken
+}
+
+priv enum Shape {
+    Raw
+    Upgrading { until: u64 }
+    Web { socket: Socket }
+}
+
+priv struct Line {
+    priv fd: std.os.Fd
+    priv serial: u64
+    priv address: std.sys.IpAddr
+    priv peer: Option<u64>
+    priv shield: Shield
+    priv shape: Shape
+    priv rx: std.bytes.Bytes
+    priv tx: std.bytes.Bytes
+    priv watching: Option<std.sys.Interest>
+}
+
+priv enum Seat { Empty, Taken { line: Line } }
+
+priv struct Hub {
+    priv server: Server
+    priv seats: Vec<Seat>
+    priv free: Vec<u64>
+    priv owners: Vec<u64>
+    priv sleepers: Vec<u64>
+    priv poller: std.sys.Poller
+    priv web: WebConfig
+    priv upgrades: u64
+    priv serial: u64
+    priv listening: bool
+}
+
+pub struct Listeners {
+    pub plain: std.os.Fd
+    pub web: Option<std.os.Fd>
+    pub web_config: WebConfig
+    pub tls: Option<tls.TlsServer>
+}
+
+priv fn now_ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1_000_000 }
+
+priv fn shield_drop(move shield: Shield) {
+    match move shield {
+        .Shaking { hs } => { let _ = hs.abort() },
+        .Open { session } => session.abort(),
+        .Plain | .Broken => {},
+    }
+}
+
+priv fn set_shield(mut line: Line, move shield: Shield) {
+    shield_drop(std.mem.replace(mut line.shield, move shield))
+}
+
+priv fn seal(mut line: Line, plain: [u8]) {
+    if plain.len() == 0 { return }
+    match std.mem.replace(mut line.shield, Shield.Broken) {
+        .Plain => {
+            line.tx.push_bytes(plain)
+            set_shield(mut line, Shield.Plain)
+        },
+        .Open { session } => {
+            line.tx.reserve(tls.sealed_len(plain.len()))
+            let _ = session.seal(plain, mut line.tx)
+            set_shield(mut line, Shield.Open { session })
+        },
+        other => set_shield(mut line, move other),
+    }
+}
+
+priv fn send(mut line: Line, payload: [u8]) {
+    if !(line.shape is .Web { .. }) { return seal(mut line, payload) }
+    let framed = std.bytes.Bytes.new()
+    wrap(payload, mut framed)
+    seal(mut line, framed)
+}
+
+@derive(Copy, Eq)
+priv enum Decrypted { Going, Established, Ended(End) }
+
+priv fn decrypt(mut line: Line, mut plain: std.bytes.Bytes) -> Decrypted {
+    match std.mem.replace(mut line.shield, Shield.Broken) {
+        .Plain => {
+            plain.push_bytes(line.rx)
+            line.rx.clear()
+            set_shield(mut line, Shield.Plain)
+            .Going
+        },
+        .Broken => .Ended(.Lost),
+        .Shaking { hs } => {
+            let step: Result<tls.ServerProgress, tls.Error> = try hs.step(mut line.rx, mut line.tx)
+            match move step {
+                .Err(_) => .Ended(.Lost),
+                .Ok(.NeedMore { hs: next }) => {
+                    set_shield(mut line, Shield.Shaking { hs: next })
+                    .Going
+                },
+                .Ok(.Established { session, .. }) => {
+                    set_shield(mut line, Shield.Open { session })
+                    .Established
+                },
+            }
+        },
+        .Open { session } => {
+            let outcome = loop {
+                match (try session.open(mut line.rx, mut plain, mut line.tx)) {
+                    .Ok(.NeedMore) => { break Decrypted.Going },
+                    .Ok(.PeerClosed) => { break Decrypted.Ended(.Closed) },
+                    .Ok(_) => {},
+                    .Err(_) => { break Decrypted.Ended(.Lost) },
+                }
+            }
+            set_shield(mut line, Shield.Open { session })
+            outcome
+        },
+    }
+}
+
+priv fn take(mut h: Hub, seat: u64) -> Option<Line> {
+    match std.mem.replace(mut h.seats[seat], Seat.Empty) {
+        .Taken { line } => .Some(line),
+        .Empty => .None,
+    }
+}
+
+priv fn seat_drop(move seat: Seat) needs { std.sys.Net } {
+    if move seat is .Taken { line } { hang_up(move line) }
+}
+
+priv fn hang_up(move line: Line) needs { std.sys.Net } {
+    let Line { fd, shield, .. } = line
+    shield_drop(move shield)
+    std.sys.Net.close_quiet(move fd)
+}
+
+priv fn put(mut h: Hub, seat: u64, move line: Line) needs { std.sys.Net } {
+    seat_drop(std.mem.replace(mut h.seats[seat], Seat.Taken { line }))
+}
+
+priv fn close(mut h: Hub, seat: u64, move line: Line) needs { std.sys.Net, std.sys.Poll } {
+    if line.watching is .Some(_) { let _ = try std.sys.Poll.deregister_fd(mut h.poller, std.os.Fd.borrow(line.fd)) }
+    if line.shape is .Upgrading { .. } { h.upgrades -= 1 }
+    if line.peer is .Some(slot) { h.server.release(slot) }
+    hang_up(move line)
+    h.free.push(seat)
+}
+
+priv fn watch(mut h: Hub, seat: u64, mut line: Line, read: bool, write: bool) needs { std.sys.Poll } {
+    let wanted = std.sys.Interest.empty()
+    if read { wanted = wanted.with(.Readable) }
+    if write { wanted = wanted.with(.Writable) }
+    let next: Option<std.sys.Interest> = if wanted.is_empty() { .None } else { .Some(wanted) }
+    if next == line.watching { return }
+    let fd = std.os.Fd.borrow(line.fd)
+    let token = std.sys.Token { raw: seat | (line.serial << 32) }
+    let done = if next is .None {
+        try std.sys.Poll.deregister_fd(mut h.poller, fd)
+    } else if line.watching is .None {
+        try std.sys.Poll.register_fd(mut h.poller, fd, token, wanted)
+    } else {
+        try std.sys.Poll.modify_fd(mut h.poller, fd, token, wanted)
+    }
+    if done.is_ok() { line.watching = next }
+}
+
+@derive(Copy, Eq)
+priv enum Sent { Drained, Blocked, Failed }
+
+priv fn flush(mut line: Line) -> Sent needs { std.sys.Net } {
+    let at: u64 = 0
+    let outcome = loop {
+        if at >= line.tx.len() { break Sent.Drained }
+        match (try std.sys.Net.send_from(line.fd, line.tx, at)) {
+            .Ok(n) => at += n,
+            .Err(error) => { break (if error.kind is .WouldBlock { Sent.Blocked } else { Sent.Failed }) },
+        }
+    }
+    line.tx.consume(at)
+    outcome
+}
+
+priv fn goodbye(mut line: Line) needs { std.sys.Net } {
+    match std.mem.replace(mut line.shield, Shield.Broken) {
+        .Open { session } => {
+            session.close_notify(mut line.tx)
+            let _ = flush(mut line)
+        },
+        other => set_shield(mut line, move other),
+    }
+}
+
+priv fn service(mut h: Hub, seat: u64, now: u64) needs { std.sys.Net, std.sys.Poll } {
+    let .Some(line) = take(mut h, seat) else { return }
+    let .Some(slot) = line.peer else {
+        let refused = line.shape is .Raw
+        match flush(mut line) {
+            .Failed => return close(mut h, seat, move line),
+            .Drained => if refused { return close(mut h, seat, move line) },
+            .Blocked => {},
+        }
+        let writing = line.tx.len() > 0
+        watch(mut h, seat, mut line, !refused, writing)
+        return put(mut h, seat, move line)
+    }
+    if h.server.is_cut(slot) && h.server.is_ending(slot) { return close(mut h, seat, move line) }
+    let output = h.server.take_output(slot)
+    send(mut line, output)
+    match flush(mut line) {
+        .Failed => {
+            h.server.ended(slot, End.Lost, now)
+            return close(mut h, seat, move line)
+        },
+        .Drained => {
+            h.server.flushed(slot, now)
+            if h.server.is_ending(slot) {
+                goodbye(mut line)
+                return close(mut h, seat, move line)
+            }
+        },
+        .Blocked => {},
+    }
+    let reads = h.server.wants_read(slot, now)
+    if !reads && h.server.resumes_at(slot) > now && !h.sleepers.contains(slot) { h.sleepers.push(slot) }
+    let writing = line.tx.len() > 0
+    watch(mut h, seat, mut line, reads, writing)
+    put(mut h, seat, move line)
+}
+
+priv fn settle(mut h: Hub, now: u64) needs { std.sys.Net, std.sys.Poll } {
+    loop {
+        let touched = h.server.take_touched()
+        if touched.is_empty() { return }
+        for slot in touched { service(mut h, h.owners[slot], now) }
+    }
+}
+
+priv fn upgraded(mut h: Hub, mut line: Line, now: u64) -> bool {
+    match upgrade(line.rx, h.web, line.address) {
+        .Pending => true,
+        .Refused { status } => {
+            line.tx.push_str(refusal(status))
+            line.shape = Shape.Raw
+            h.upgrades -= 1
+            true
+        },
+        .Ready { address, response, consumed } => {
+            h.upgrades -= 1
+            line.shape = Shape.Raw
+            let .Some(slot) = h.server.admit(address, now) else { return false }
+            line.rx.consume(consumed)
+            line.tx.push_str(response)
+            line.shape = Shape.Web { socket: Socket.new(now) }
+            line.peer = .Some(slot)
+            true
+        },
+    }
+}
+
+priv fn unframe(mut line: Line, plain: [u8], now: u64, mut payload: std.bytes.Bytes) -> Heard {
+    match std.mem.replace(mut line.shape, Shape.Raw) {
+        .Web { socket } => {
+            let heard = socket.feed(plain, now, mut payload, mut line.tx)
+            line.shape = Shape.Web { socket }
+            heard
+        },
+        other => {
+            line.shape = other
+            payload.push_bytes(plain)
+            Heard.Open
+        },
+    }
+}
+
+priv fn seat_line(mut h: Hub, slot: u64, seat: u64) {
+    while h.owners.len() <= slot { h.owners.push(0) }
+    h.owners[slot] = seat
+}
+
+priv fn readable(mut h: Hub, seat: u64, now: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Random } {
+    let .Some(line) = take(mut h, seat) else { return }
+    let ended: Option<End> = match (try std.sys.Net.recv_upto(line.fd, mut line.rx, RECV_CHUNK)) {
+        .Ok(0) => .Some(if line.shape is .Web { .. } { End.Lost } else { End.Closed }),
+        .Ok(_) => .None,
+        .Err(error) => if error.kind is .WouldBlock { .None } else { .Some(End.Lost) },
+    }
+    if line.shape is .Upgrading { .. } {
+        if ended is .Some(_) || !upgraded(mut h, mut line, now) { return close(mut h, seat, move line) }
+        if line.peer is .Some(slot) { seat_line(mut h, slot, seat) }
+    }
+    let .Some(slot) = line.peer else {
+        put(mut h, seat, move line)
+        return service(mut h, seat, now)
+    }
+    loop {
+        let plain = std.bytes.Bytes.new()
+        let state = decrypt(mut line, mut plain)
+        let payload = std.bytes.Bytes.new()
+        let heard = unframe(mut line, plain, now, mut payload)
+        if state is .Established { h.server.greet(slot, now) }
+        h.server.heard(slot, now)
+        if payload.len() > 0 { h.server.received(slot, payload, now) }
+        if state is .Ended(end) { h.server.ended(slot, end, now) }
+        if heard is .Closed { h.server.ended(slot, End.Closed, now) }
+        if heard is .Broken { h.server.ended(slot, End.Lost, now) }
+        if !(state is .Established) { break }
+    }
+    if ended is .Some(end) { h.server.ended(slot, end, now) }
+    put(mut h, seat, move line)
+    service(mut h, seat, now)
+    settle(mut h, now)
+}
+
+priv fn first_shield(web: bool, secure: Option<tls.TlsServer>) -> Option<Shield> needs { std.sys.Random } {
+    if web { return .Some(Shield.Plain) }
+    let .Some(server) = secure else { return .Some(Shield.Plain) }
+    let random = (try std.sys.Random.bytes(32)).ok()?
+    if random.len() < 32 { return .None }
+    let seed: [u8; 32] = [0u8; 32]
+    for i in 0..32u64 { seed[i] = random[i] }
+    .Some(Shield.Shaking { hs: server.handshake(seed) })
+}
+
+priv fn arrive(mut h: Hub, move fd: std.os.Fd, web: bool, secure: Option<tls.TlsServer>, now: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Random, PeerName } {
+    let .Some(address) = peer_address(fd) else { return std.sys.Net.close_quiet(move fd) }
+    if web && h.upgrades >= PENDING_UPGRADES { return std.sys.Net.close_quiet(move fd) }
+    let peer: Option<u64> = if web { .None } else { h.server.admit(address, now) }
+    if !web && peer is .None { return std.sys.Net.close_quiet(move fd) }
+    let .Some(shield) = first_shield(web, secure) else {
+        if peer is .Some(slot) { h.server.release(slot) }
+        return std.sys.Net.close_quiet(move fd)
+    }
+    if web { h.upgrades += 1 }
+    h.serial = (h.serial + 1) & 0x3fff_ffff
+    let line = Line {
+        fd,
+        serial: h.serial + 1,
+        address,
+        peer,
+        shield,
+        shape: if web { Shape.Upgrading { until: now + h.server.limits.first_request_ms } } else { Shape.Raw },
+        rx: std.bytes.Bytes.new(),
+        tx: std.bytes.Bytes.new(),
+        watching: .None,
+    }
+    let seat: u64 = if (try h.free.pop()).ok() is .Some(free) { free } else {
+        h.seats.push_linear(Seat.Empty)
+        h.seats.len_linear() - 1
+    }
+    if peer is .Some(slot) { seat_line(mut h, slot, seat) }
+    put(mut h, seat, move line)
+    service(mut h, seat, now)
+}
+
+priv fn accept_all(mut h: Hub, listener: std.os.Fd, web: bool, secure: Option<tls.TlsServer>, now: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Random, PeerName } {
+    for _ in 0..ACCEPT_BATCH {
+        match (try std.sys.Net.accept_nonblocking(listener)) {
+            .Ok(fd) => arrive(mut h, move fd, web, secure, now),
+            .Err(error) => {
+                if !(error.kind is .WouldBlock) { h.listening = false }
+                return
+            },
+        }
+    }
+}
+
+priv fn listen_on(mut h: Hub, l: Listeners, on: bool) needs { std.sys.Poll } {
+    let readable = std.sys.Interest.of(.Readable)
+    let plain = std.os.Fd.borrow(l.plain)
+    let _ = if on { try std.sys.Poll.register_fd(mut h.poller, plain, std.sys.Token { raw: LISTENER }, readable) } else { try std.sys.Poll.deregister_fd(mut h.poller, plain) }
+    if l.web is .Some(web) {
+        let fd = std.os.Fd.borrow(web)
+        let _ = if on { try std.sys.Poll.register_fd(mut h.poller, fd, std.sys.Token { raw: WEB_LISTENER }, readable) } else { try std.sys.Poll.deregister_fd(mut h.poller, fd) }
+    }
+}
+
+priv fn tick(mut h: Hub, now: u64) needs { std.sys.Net, std.sys.Poll } {
+    h.server.tick(now)
+    for seat in 0..h.seats.len_linear() {
+        let .Some(line) = take(mut h, seat) else { continue }
+        if line.shape is .Upgrading { until } && now >= until {
+            close(mut h, seat, move line)
+            continue
+        }
+        let quiet = false
+        match std.mem.replace(mut line.shape, Shape.Raw) {
+            .Web { socket } => {
+                let reads = line.peer is .Some(slot) && h.server.wants_read(slot, now)
+                if reads { quiet = socket.tick(now, mut line.tx) is .Closed }
+                line.shape = Shape.Web { socket }
+            },
+            other => line.shape = other,
+        }
+        if quiet && line.peer is .Some(slot) { h.server.ended(slot, End.Closed, now) }
+        let pending = line.tx.len() > 0 || quiet
+        put(mut h, seat, move line)
+        if pending { service(mut h, seat, now) }
+    }
+    settle(mut h, now)
+}
+
+priv fn wake_sleepers(mut h: Hub, now: u64) -> u64 needs { std.sys.Net, std.sys.Poll } {
+    let sleepers = std.mem.replace(mut h.sleepers, [])
+    let next = now + TICK_MS
+    for slot in sleepers {
+        let at = h.server.resumes_at(slot)
+        if at <= now {
+            service(mut h, h.owners[slot], now)
+        } else {
+            h.sleepers.push(slot)
+            next = std.num.min(next, at)
+        }
+    }
+    next
+}
+
+priv fn close_watcher(move watcher: std.sys.SignalWatcher) needs { std.sys.Signals } { let _ = try watcher.close() }
+
+priv fn close_listeners(move l: Listeners) needs { std.sys.Net } {
+    let Listeners { plain, web, tls: secure, .. } = l
+    std.sys.Net.close_quiet(move plain)
+    if move web is .Some(fd) { std.sys.Net.close_quiet(move fd) }
+    if move secure is .Some(server) { server.close() }
+}
+
+priv fn close_hub(move h: Hub) needs { std.sys.Net, std.sys.Poll } {
+    let _ = try std.sys.Poll.close(mut h.poller)
+    let Hub { seats, .. } = h
+    for seat in move seats { seat_drop(move seat) }
+}
+
+pub fn serve(move l: Listeners, limits: Limits, report: |Stats| -> ()) needs { std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Clock, std.sys.Signals, PeerName } fails { std.sys.IoError } {
+    defer close_listeners(move l)
+    let watcher = std.sys.Signals.open([std.sys.Signal.Int, std.sys.Signal.Term])?
+    defer close_watcher(move watcher)
+    let server = Server.new(limits)?
+    let poller = std.sys.Poll.open()?
+    let h = Hub {
+        server,
+        seats: Vec.new_linear<Seat>(),
+        free: [],
+        owners: [],
+        sleepers: [],
+        poller,
+        web: l.web_config.clone(),
+        upgrades: 0,
+        serial: 0,
+        listening: true,
+    }
+    defer close_hub(move h)
+    listen_on(mut h, l, true)
+    if std.sys.Signals.poll_fd(watcher) is .Some(fd) {
+        std.sys.Poll.register_fd(mut h.poller, fd, std.sys.Token { raw: SIGNALS }, std.sys.Interest.of(.Readable))?
+    }
+    let events: Vec<std.sys.PollEvent> = []
+    let now = now_ms()
+    let next_tick = now + TICK_MS
+    let next_report = now + REPORT_MS
+    let next_wake = next_tick
+    let running = true
+    while running {
+        let until = std.num.min(next_tick, next_wake)
+        let wait = if until > now { until - now } else { 0 }
+        let _ = std.sys.Poll.wait(mut h.poller, mut events, .Some(wait * 1_000_000))?
+        now = now_ms()
+        for event in events {
+            let raw = event.token.raw
+            if raw == SIGNALS { running = false } else if raw == LISTENER {
+                accept_all(mut h, l.plain, false, l.tls, now)
+            } else if raw == WEB_LISTENER {
+                if l.web is .Some(web) { accept_all(mut h, web, true, l.tls, now) }
+            } else {
+                let seat = raw & 0xffff_ffff
+                let current = h.seats[seat] is .Taken { line } && line.serial == raw >> 32
+                if !current { continue }
+                if event.readable || event.hangup || event.error { readable(mut h, seat, now) } else { service(mut h, seat, now) }
+                settle(mut h, now)
+            }
+        }
+        if !h.listening { listen_on(mut h, l, false) }
+        next_wake = wake_sleepers(mut h, now)
+        settle(mut h, now)
+        if now >= next_tick {
+            tick(mut h, now)
+            if !h.listening {
+                h.listening = true
+                listen_on(mut h, l, true)
+            }
+            next_tick = now + TICK_MS
+        }
+        if now >= next_report {
+            report(h.server.stats())
+            next_report = now + REPORT_MS
+        }
+    }
+}

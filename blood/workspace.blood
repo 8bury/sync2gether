@@ -1,1 +1,4 @@
-Workspace { members: ["room", "link", "compare", "remux", "secure", "rtc", "video", "web", "vendor/abi", "vendor/ui", "vendor/ui/authority", "vendor/ui/doc", "vendor/ui/handoff", "vendor/ui/render_plan", "vendor/ui/tokens"] }
+Workspace { members: ["room", "link", "compare", "remux", "relay", "secure", "rtc", "video", "web", "vendor/abi", "vendor/ui", "vendor/ui/authority", "vendor/ui/doc", "vendor/ui/handoff", "vendor/ui/render_plan", "vendor/ui/tokens"], grants: [
+    Grant { via: ["http", "schedule"], caps: [.Clock] }
+    Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
+] }

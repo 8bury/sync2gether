@@ -1,0 +1,18 @@
+namespace relay
+
+pub shareable extern service PeerName {
+    fn peer(fd: i32, @ptr mut address: [u8], mut size: u32) -> i32 = "getpeername"
+}
+
+priv const AF_INET: u16 = 2
+
+pub fn peer_address(fd: std.os.Fd) -> Option<std.sys.IpAddr> needs { PeerName } {
+    let raw: [u8; 128] = [0u8; 128]
+    let size: u32 = 128
+    if PeerName.peer(std.os.Fd.borrow(fd).raw_fd(), mut raw, mut size) != 0 { return .None }
+    let family = if std.os.target() is .MacOs { raw[1].to_u16() } else { raw[0].to_u16() | (raw[1].to_u16() << 8) }
+    if family == AF_INET { return .Some(.V4(std.sys.Ipv4Addr.from_octets([raw[4], raw[5], raw[6], raw[7]]))) }
+    let octets: [u8; 16] = [0u8; 16]
+    for i in 0..16u64 { octets[i] = raw[8 + i] }
+    .Some(canonical(.V6(std.sys.Ipv6Addr.from_octets(octets))))
+}

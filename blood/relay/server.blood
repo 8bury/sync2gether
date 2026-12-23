@@ -1,0 +1,476 @@
+namespace relay
+
+pub struct Limits {
+    pub connections: u64 = 4096
+    pub per_address: u64 = 32
+    pub rooms: u64 = 10_000
+    pub rooms_per_address: u64 = 8
+    pub grace_ms: u64 = 120_000
+    pub accept_ms: u64 = 10_000
+    pub idle_ms: u64 = 30_000
+    pub bytes_per_second: u64 = 262_144
+    pub pending_per_room: u64 = 4
+    pub pipes_per_room: u64 = 2
+    pub first_request_ms: u64 = 5_000
+    pub write_ms: u64 = 5_000
+    pub silence_ms: u64 = 45_000
+}
+
+@derive(Copy, Eq, Show)
+pub struct Stats {
+    pub connections: u64
+    pub rooms: u64
+    pub pipes: u64
+}
+
+@derive(Copy, Eq, Show)
+pub enum End { Closed, Lost }
+
+priv const CONTROL_BACKLOG: u64 = 512
+priv const ROOM_RANGES: [(u64, u64); 3] = [(1_000, 9_999), (100_000, 999_999), (10_000_000, 99_999_999)]
+
+priv struct Room {
+    priv secret: str
+    priv owner: std.sys.IpAddr
+    priv control: Option<u64>
+    priv expires: Option<u64>
+    priv pending: u64
+    priv pipes: u64
+    priv generation: u64
+}
+
+priv struct Ticket {
+    priv room: str
+    priv guest: u64
+}
+
+priv enum Stage {
+    Free
+    Greeting
+    Hosting { room: str }
+    Waiting { room: str, generation: u64, ticket: u64 }
+    Piped { other: u64, room: str, generation: u64 }
+    Ending
+}
+
+priv struct Peer {
+    priv stage: Stage
+    priv address: std.sys.IpAddr
+    priv reader: room.frame.Reader
+    priv out: std.bytes.Bytes
+    priv writing: Option<u64>
+    priv deadline: u64
+    priv heard: u64
+    priv allowance: f64
+    priv refilled: u64
+    priv resume: u64
+    priv gone: bool
+}
+
+pub struct Server {
+    priv limits: Limits
+    priv peers: Vec<Peer>
+    priv free: Vec<u64>
+    priv rooms: std.SecureMap<str, Room>
+    priv tickets: std.SecureMap<u64, Ticket>
+    priv addresses: std.SecureMap<str, u64>
+    priv connections: u64
+    priv pipes: u64
+    priv generations: u64
+    priv touched: Vec<u64>
+}
+
+pub fn Server.new(limits: Limits) -> Server needs { std.sys.Random } fails { std.sys.IoError } {
+    Server {
+        limits: limits.clone(),
+        peers: [],
+        free: [],
+        rooms: std.SecureMap.new()?,
+        tickets: std.SecureMap.new()?,
+        addresses: std.SecureMap.new()?,
+        connections: 0,
+        pipes: 0,
+        generations: 0,
+        touched: [],
+    }
+}
+
+pub fn Server.stats(s: Server) -> Stats {
+    Stats { connections: s.connections, rooms: s.rooms.len(), pipes: s.pipes }
+}
+
+pub fn canonical(ip: std.sys.IpAddr) -> std.sys.IpAddr {
+    let .V6(six) = ip else { return ip }
+    let octets = six.octets()
+    for i in 0..10u64 { if octets[i] != 0 { return ip } }
+    if octets[10] != 0xff || octets[11] != 0xff { return ip }
+    .V4(std.sys.Ipv4Addr.from_octets([octets[12], octets[13], octets[14], octets[15]]))
+}
+
+pub fn Server.admit(mut s: Server, address: std.sys.IpAddr, now: u64) -> Option<u64> {
+    let key = address.text()
+    let used = s.addresses.get_cloned(key) ?? 0
+    if s.connections >= s.limits.connections || used >= s.limits.per_address { return .None }
+    s.connections += 1
+    s.addresses.insert(key, used + 1)
+    let peer = Peer {
+        stage: Stage.Greeting,
+        address,
+        reader: room.frame.Reader.new(),
+        out: std.bytes.Bytes.new(),
+        writing: .None,
+        deadline: now + s.limits.first_request_ms,
+        heard: now,
+        allowance: s.limits.bytes_per_second.to_f64(),
+        refilled: now,
+        resume: 0,
+        gone: false,
+    }
+    if (try s.free.pop()).ok() is .Some(slot) {
+        s.peers[slot] = move peer
+        return .Some(slot)
+    }
+    s.peers.push(move peer)
+    .Some(s.peers.len() - 1)
+}
+
+pub fn Server.greet(mut s: Server, slot: u64, now: u64) {
+    if s.peers[slot].stage is .Greeting { s.peers[slot].deadline = now + s.limits.first_request_ms }
+}
+
+pub fn Server.release(mut s: Server, slot: u64) {
+    if s.peers[slot].stage is .Free { return }
+    let key = s.peers[slot].address.text()
+    let used = s.addresses.get_cloned(key) ?? 1
+    if used <= 1 { let _ = s.addresses.remove(key) } else { s.addresses.insert(key, used - 1) }
+    s.connections -= 1
+    s.peers[slot].stage = Stage.Free
+    s.peers[slot].out = std.bytes.Bytes.new()
+    s.peers[slot].reader = room.frame.Reader.new()
+    s.free.push(slot)
+}
+
+pub fn Server.wants_read(s: Server, slot: u64, now: u64) -> bool {
+    match s.peers[slot].stage {
+        .Greeting | .Hosting { .. } => true,
+        .Piped { other, .. } => s.peers[other].writing is .None && now >= s.peers[slot].resume,
+        _ => false,
+    }
+}
+
+pub fn Server.resumes_at(s: Server, slot: u64) -> u64 { s.peers[slot].resume }
+
+pub fn Server.is_ending(s: Server, slot: u64) -> bool { s.peers[slot].stage is .Ending | .Free }
+
+pub fn Server.take_touched(mut s: Server) -> Vec<u64> { std.mem.replace(mut s.touched, []) }
+
+pub fn Server.take_output(mut s: Server, slot: u64) -> std.bytes.Bytes {
+    std.mem.replace(mut s.peers[slot].out, std.bytes.Bytes.new())
+}
+
+pub fn Server.flushed(mut s: Server, slot: u64, now: u64) {
+    if s.peers[slot].out.len() > 0 { return }
+    if s.peers[slot].writing is .None { return }
+    s.peers[slot].writing = .None
+    if s.peers[slot].stage is .Piped { other, .. } {
+        s.peers[other].heard = std.num.max(s.peers[other].heard, now)
+        s.touched.push(other)
+    }
+}
+
+pub fn Server.heard(mut s: Server, slot: u64, now: u64) {
+    if s.peers[slot].stage is .Piped { .. } { s.peers[slot].heard = std.num.max(s.peers[slot].heard, now) }
+}
+
+pub fn Server.received(mut s: Server, slot: u64, bytes: [u8], now: u64) needs { std.sys.Random } {
+    match s.peers[slot].stage.clone() {
+        .Greeting => {
+            s.peers[slot].reader.push(bytes)
+            greeted(mut s, slot, now)
+        },
+        .Hosting { room: name } => {
+            s.peers[slot].reader.push(bytes)
+            controlled(mut s, slot, name, now)
+        },
+        .Waiting { .. } => s.peers[slot].reader.push(bytes),
+        .Piped { other, .. } => forward(mut s, slot, other, bytes, now),
+        .Free | .Ending => {},
+    }
+}
+
+pub fn Server.ended(mut s: Server, slot: u64, end: End, now: u64) {
+    match s.peers[slot].stage.clone() {
+        .Greeting => finish(mut s, slot, now),
+        .Hosting { room: name } => {
+            detach(mut s, name, slot, end, now)
+            finish(mut s, slot, now)
+        },
+        .Waiting { .. } => s.peers[slot].gone = true,
+        .Piped { .. } => unpipe(mut s, slot, now),
+        .Free | .Ending => {},
+    }
+}
+
+pub fn Server.tick(mut s: Server, now: u64) {
+    for slot in 0..s.peers.len() {
+        let stalled = s.peers[slot].writing is .Some(since) && now >= since + write_limit(s, slot)
+        match s.peers[slot].stage.clone() {
+            .Free => {},
+            .Greeting => if now >= s.peers[slot].deadline { finish(mut s, slot, now) },
+            .Hosting { room: name } => if stalled || now >= s.peers[slot].heard + s.limits.silence_ms {
+                detach(mut s, name, slot, End.Lost, now)
+                cut(mut s, slot)
+            },
+            .Waiting { room: name, generation, ticket } => if now >= s.peers[slot].deadline {
+                let _ = s.tickets.remove(ticket)
+                leave_pending(mut s, name, generation)
+                answer(mut s, slot, room.relay.Reply.Away, now)
+            },
+            .Piped { other, .. } => {
+                let blocked = s.peers[other].writing is .Some(_)
+                let quiet = !blocked && now >= std.num.max(s.peers[slot].heard, s.peers[slot].resume) + s.limits.idle_ms
+                if stalled || quiet { unpipe(mut s, slot, now) }
+            },
+            .Ending => if stalled { cut(mut s, slot) },
+        }
+    }
+    s.rooms.retain { _, existing => !expired(existing.expires, now) }
+}
+
+priv fn expired(at: Option<u64>, now: u64) -> bool { at is .Some(limit) && now >= limit }
+
+priv fn write_limit(s: Server, slot: u64) -> u64 {
+    if s.peers[slot].stage is .Piped { .. } { s.limits.idle_ms } else { s.limits.write_ms }
+}
+
+priv fn push_out(mut s: Server, slot: u64, bytes: [u8], now: u64) {
+    if bytes.len() == 0 { return }
+    s.peers[slot].out.push_bytes(bytes)
+    if s.peers[slot].writing is .None { s.peers[slot].writing = .Some(now) }
+    s.touched.push(slot)
+}
+
+priv fn say(mut s: Server, slot: u64, reply: room.relay.Reply, now: u64) {
+    let framed = room.frame.encode(std.json.encode(reply), room.relay.MAX_CONTROL) ?? []
+    push_out(mut s, slot, framed, now)
+}
+
+priv fn answer(mut s: Server, slot: u64, reply: room.relay.Reply, now: u64) {
+    say(mut s, slot, reply, now)
+    finish(mut s, slot, now)
+}
+
+priv fn finish(mut s: Server, slot: u64, now: u64) {
+    s.peers[slot].stage = Stage.Ending
+    if s.peers[slot].writing is .Some(_) { s.peers[slot].writing = .Some(now) }
+    s.touched.push(slot)
+}
+
+priv fn cut(mut s: Server, slot: u64) {
+    s.peers[slot].stage = Stage.Ending
+    s.peers[slot].out.clear()
+    s.peers[slot].writing = .None
+    s.peers[slot].gone = true
+    s.touched.push(slot)
+}
+
+pub fn Server.is_cut(s: Server, slot: u64) -> bool { s.peers[slot].gone }
+
+priv fn next_request(mut s: Server, slot: u64) -> Result<Option<room.relay.Request>, ()> {
+    let frame = s.peers[slot].reader.next(room.relay.MAX_CONTROL) catch { room.frame.BadSize { .. } => return .Err(()) }
+    let .Some(bytes) = frame else { return .Ok(.None) }
+    let text = std.bytes.to_str(bytes) catch { std.Malformed { .. } => return .Err(()) }
+    let request: room.relay.Request = std.json.decode(text) catch { _ => return .Err(()) }
+    .Ok(.Some(request))
+}
+
+priv fn greeted(mut s: Server, slot: u64, now: u64) needs { std.sys.Random } {
+    match next_request(mut s, slot) {
+        .Err(_) => finish(mut s, slot, now),
+        .Ok(.None) => {},
+        .Ok(.Some(request)) => dispatch(mut s, slot, request, now),
+    }
+}
+
+priv fn dispatch(mut s: Server, slot: u64, request: room.relay.Request, now: u64) needs { std.sys.Random } {
+    let version = match request {
+        .Host { version, .. } | .Accept { version, .. } | .Join { version, .. } => version,
+        .Alive => return finish(mut s, slot, now),
+    }
+    if version != room.relay.VERSION {
+        return answer(mut s, slot, room.relay.Reply.Outdated { version: room.relay.VERSION }, now)
+    }
+    match request {
+        .Host { room: name, secret, .. } => host(mut s, slot, name, secret, now),
+        .Accept { room: name, secret, ticket, .. } => accept(mut s, slot, name, secret, ticket, now),
+        .Join { room: name, .. } => join(mut s, slot, name, now),
+        .Alive => {},
+    }
+}
+
+priv fn random_u64() -> Option<u64> needs { std.sys.Random } {
+    let bytes = (try std.sys.Random.bytes(8)).ok()?
+    let value: u64 = 0
+    for byte in bytes { value = (value << 8) | byte.to_u64() }
+    .Some(value)
+}
+
+priv fn new_room(s: Server) -> Option<str> needs { std.sys.Random } {
+    for range in ROOM_RANGES {
+        for _ in 0..32u64 {
+            let name = "${range.0 + random_u64()? % (range.1 - range.0 + 1)}"
+            if !s.rooms.contains(name) { return .Some(name) }
+        }
+    }
+    .None
+}
+
+priv fn host(mut s: Server, slot: u64, requested: Option<str>, secret: str, now: u64) needs { std.sys.Random } {
+    let valid = room.relay.valid_secret(secret) && !(requested is .Some(name) && !room.relay.valid_room(name))
+    if !valid { return answer(mut s, slot, room.relay.Reply.Unknown, now) }
+    let address = s.peers[slot].address
+    let owned: u64 = 0
+    for existing in s.rooms.values_view() { if existing.owner == address { owned += 1 } }
+    let can_create = s.rooms.len() < s.limits.rooms && owned < s.limits.rooms_per_address
+    if requested is .Some(name) && s.rooms.get_cloned(name) is .Some(existing) {
+        if !std.crypto.ct_eq(existing.secret, secret) { return answer(mut s, slot, room.relay.Reply.Taken, now) }
+        let replaced = existing.control
+        existing.control = .Some(slot)
+        existing.owner = address
+        existing.expires = .None
+        s.rooms.insert(name.clone(), existing)
+        if replaced is .Some(old) && old != slot { finish(mut s, old, now) }
+        return hosting(mut s, slot, name, now)
+    }
+    if !can_create { return answer(mut s, slot, room.relay.Reply.Limited, now) }
+    let chosen = if requested is .Some(name) { Option<str>.Some(name.clone()) } else { new_room(s) }
+    let .Some(name) = chosen else { return answer(mut s, slot, room.relay.Reply.Limited, now) }
+    s.generations += 1
+    s.rooms.insert(name.clone(), Room {
+        secret: secret.clone(),
+        owner: address,
+        control: .Some(slot),
+        expires: .None,
+        pending: 0,
+        pipes: 0,
+        generation: s.generations,
+    })
+    hosting(mut s, slot, name, now)
+}
+
+priv fn hosting(mut s: Server, slot: u64, name: str, now: u64) {
+    s.peers[slot].stage = Stage.Hosting { room: name.clone() }
+    s.peers[slot].heard = now
+    say(mut s, slot, room.relay.Reply.Hosting { room: name.clone() }, now)
+    controlled(mut s, slot, name, now)
+}
+
+priv fn controlled(mut s: Server, slot: u64, name: str, now: u64) {
+    loop {
+        match next_request(mut s, slot) {
+            .Ok(.None) => return,
+            .Ok(.Some(.Alive)) => {
+                s.peers[slot].heard = now
+                if s.peers[slot].out.len() < CONTROL_BACKLOG { say(mut s, slot, room.relay.Reply.Alive, now) }
+            },
+            _ => {
+                detach(mut s, name, slot, End.Lost, now)
+                return finish(mut s, slot, now)
+            },
+        }
+    }
+}
+
+priv fn detach(mut s: Server, name: str, slot: u64, end: End, now: u64) {
+    let .Some(existing) = s.rooms.get_cloned(name) else { return }
+    if existing.control != .Some(slot) { return }
+    if end is .Closed {
+        let _ = s.rooms.remove(name)
+        return
+    }
+    existing.control = .None
+    existing.expires = .Some(now + s.limits.grace_ms)
+    s.rooms.insert(name.clone(), existing)
+}
+
+priv fn leave_pending(mut s: Server, name: str, generation: u64) {
+    let .Some(existing) = s.rooms.get_cloned(name) else { return }
+    if existing.generation != generation || existing.pending == 0 { return }
+    existing.pending -= 1
+    s.rooms.insert(name.clone(), existing)
+}
+
+priv fn join(mut s: Server, slot: u64, name: str, now: u64) needs { std.sys.Random } {
+    if !room.relay.valid_room(name) { return answer(mut s, slot, room.relay.Reply.Unknown, now) }
+    let .Some(existing) = s.rooms.get_cloned(name) else { return answer(mut s, slot, room.relay.Reply.Unknown, now) }
+    let .Some(control) = existing.control else { return answer(mut s, slot, room.relay.Reply.Away, now) }
+    if existing.pending >= s.limits.pending_per_room || existing.pipes >= s.limits.pipes_per_room {
+        return answer(mut s, slot, room.relay.Reply.Limited, now)
+    }
+    let .Some(ticket) = random_u64() else { return answer(mut s, slot, room.relay.Reply.Away, now) }
+    if s.peers[control].out.len() >= CONTROL_BACKLOG { return answer(mut s, slot, room.relay.Reply.Away, now) }
+    let generation = existing.generation
+    existing.pending += 1
+    s.rooms.insert(name.clone(), existing)
+    s.tickets.insert(ticket, Ticket { room: name.clone(), guest: slot })
+    s.peers[slot].stage = Stage.Waiting { room: name.clone(), generation, ticket }
+    s.peers[slot].deadline = now + s.limits.accept_ms
+    say(mut s, control, room.relay.Reply.Incoming { ticket }, now)
+}
+
+priv fn accept(mut s: Server, slot: u64, name: str, secret: str, ticket: u64, now: u64) {
+    let authorized = s.tickets.get_view(ticket) is .Some(pending) && pending.room == name
+        && s.rooms.get_view(name) is .Some(existing) && std.crypto.ct_eq(existing.secret, secret)
+    if !authorized { return answer(mut s, slot, room.relay.Reply.Unknown, now) }
+    let .Some(taken) = s.tickets.remove(ticket) else { return answer(mut s, slot, room.relay.Reply.Unknown, now) }
+    let guest = taken.guest
+    let .Waiting { generation, .. } = s.peers[guest].stage.clone() else {
+        return answer(mut s, slot, room.relay.Reply.Unknown, now)
+    }
+    leave_pending(mut s, name, generation)
+    let .Some(existing) = s.rooms.get_cloned(name) else { return refuse(mut s, slot, guest, room.relay.Reply.Away, now) }
+    if existing.generation != generation { return refuse(mut s, slot, guest, room.relay.Reply.Away, now) }
+    if existing.pipes >= s.limits.pipes_per_room { return refuse(mut s, slot, guest, room.relay.Reply.Limited, now) }
+    existing.pipes += 1
+    s.pipes += 1
+    s.rooms.insert(name.clone(), existing)
+    for (end, other) in [(slot, guest), (guest, slot)] {
+        s.peers[end].stage = Stage.Piped { other, room: name.clone(), generation }
+        s.peers[end].heard = now
+        s.peers[end].refilled = now
+        say(mut s, end, room.relay.Reply.Paired, now)
+    }
+    for (end, other) in [(slot, guest), (guest, slot)] {
+        let early = s.peers[end].reader.take_rest()
+        forward(mut s, end, other, early, now)
+    }
+    if s.peers[guest].gone { unpipe(mut s, guest, now) }
+}
+
+priv fn refuse(mut s: Server, slot: u64, guest: u64, reply: room.relay.Reply, now: u64) {
+    finish(mut s, slot, now)
+    answer(mut s, guest, reply, now)
+}
+
+priv fn forward(mut s: Server, slot: u64, other: u64, bytes: [u8], now: u64) {
+    if bytes.len() == 0 { return }
+    let rate = std.num.max(s.limits.bytes_per_second, 1).to_f64()
+    let elapsed = (now - s.peers[slot].refilled).to_f64() / 1000.0
+    let allowance = std.num.min(s.peers[slot].allowance + elapsed * rate, rate) - bytes.len().to_f64()
+    s.peers[slot].allowance = allowance
+    s.peers[slot].refilled = now
+    s.peers[slot].heard = now
+    if allowance < 0.0 { s.peers[slot].resume = now + (-allowance / rate * 1000.0).to_u64() + 1 }
+    push_out(mut s, other, bytes, now)
+}
+
+priv fn unpipe(mut s: Server, slot: u64, now: u64) {
+    let .Piped { other, room: name, generation } = s.peers[slot].stage.clone() else { return }
+    if s.pipes > 0 { s.pipes -= 1 }
+    if s.rooms.get_cloned(name) is .Some(existing) && existing.generation == generation && existing.pipes > 0 {
+        existing.pipes -= 1
+        s.rooms.insert(name, existing)
+    }
+    finish(mut s, slot, now)
+    finish(mut s, other, now)
+}

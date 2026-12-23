@@ -51,3 +51,11 @@ pub fn Reader.next(mut r: Reader, max: u64) -> Option<Vec<u8>> fails { BadSize }
 }
 
 pub fn Reader.buffered(r: Reader) -> u64 { r.buffer.len() - r.start }
+
+pub fn Reader.take_rest(mut r: Reader) -> Vec<u8> {
+    let rest: Vec<u8> = Vec.with_capacity(r.buffer.len() - r.start)
+    rest.push_bytes(r.buffer.view_of()[r.start..])
+    r.buffer.clear()
+    r.start = 0
+    rest
+}

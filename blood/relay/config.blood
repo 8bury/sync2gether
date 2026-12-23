@@ -1,0 +1,110 @@
+namespace relay
+
+pub const RELEASE: str = "0.1.0"
+
+@derive(Eq)
+pub struct TlsFiles { pub cert: str, pub key: str }
+
+@derive(Eq)
+pub struct WebListen { pub address: std.sys.SocketAddr, pub config: WebConfig }
+
+@derive(Eq)
+pub struct Config {
+    pub listen: std.sys.SocketAddr
+    pub tls: Option<TlsFiles>
+    pub web: Option<WebListen>
+}
+
+@derive(Eq)
+pub enum Action { Run(Config), Print(str) }
+
+@derive(Show)
+pub struct BadConfig { pub message: str }
+
+pub struct Environment {
+    pub listen: Option<str> = .None
+    pub tls_cert: Option<str> = .None
+    pub tls_key: Option<str> = .None
+    pub ws_listen: Option<str> = .None
+    pub ws_origins: Option<str> = .None
+    pub ws_client_ip_header: Option<str> = .None
+}
+
+pub fn Environment.read() -> Environment needs { std.sys.Env } {
+    Environment {
+        listen: std.sys.Env.var("RELAY_LISTEN"),
+        tls_cert: std.sys.Env.var("RELAY_TLS_CERT"),
+        tls_key: std.sys.Env.var("RELAY_TLS_KEY"),
+        ws_listen: std.sys.Env.var("RELAY_WS_LISTEN"),
+        ws_origins: std.sys.Env.var("RELAY_WS_ORIGINS"),
+        ws_client_ip_header: std.sys.Env.var("RELAY_WS_CLIENT_IP_HEADER"),
+    }
+}
+
+priv fn present(value: Option<str>) -> Option<str> {
+    let .Some(text) = value else { return .None }
+    let trimmed = text.trim()
+    if trimmed.is_empty() { .None } else { .Some(trimmed) }
+}
+
+priv fn address(value: str) -> std.sys.SocketAddr fails { BadConfig } {
+    std.sys.SocketAddr.parse(value) catch { std.Malformed { .. } => fail BadConfig { message: "Endereço inválido; use IP:PORTA" } }
+}
+
+priv fn usage() -> str {
+    std.text.join([
+        "Uso: sync2gether-relay [--listen ENDEREÇO:PORTA] [--tls-cert ARQUIVO --tls-key ARQUIVO]",
+        "                         [--ws-listen ENDEREÇO:PORTA] [--ws-origin ORIGEM]... [--ws-client-ip-header NOME]",
+        "Padrão: 0.0.0.0:${room.relay.PORT}. Também aceita RELAY_LISTEN, RELAY_TLS_CERT, RELAY_TLS_KEY,",
+        "RELAY_WS_LISTEN, RELAY_WS_ORIGINS (separadas por vírgula) e RELAY_WS_CLIENT_IP_HEADER.",
+    ], "\n")
+}
+
+priv fn value_after(args: Vec<str>, mut at: u64, message: str) -> str fails { BadConfig } {
+    at += 1
+    args.get_cloned(at) ?? fail BadConfig { message: message.clone() }
+}
+
+pub fn parse_config(args: Vec<str>, env: Environment) -> Action fails { BadConfig } {
+    let listen = present(env.listen)
+    let cert = present(env.tls_cert)
+    let key = present(env.tls_key)
+    let ws_listen = present(env.ws_listen)
+    let header = present(env.ws_client_ip_header)
+    let origins: Vec<str> = []
+    if present(env.ws_origins) is .Some(list) {
+        for origin in list.split(",") { if present(.Some(origin.clone())) is .Some(kept) { origins.push(kept.clone()) } }
+    }
+    let at: u64 = 0
+    while at < args.len() {
+        match args[at] {
+            "--listen" => listen = .Some(value_after(args, mut at, "--listen requer um endereço")?),
+            "--tls-cert" => cert = .Some(value_after(args, mut at, "--tls-cert requer um caminho")?),
+            "--tls-key" => key = .Some(value_after(args, mut at, "--tls-key requer um caminho")?),
+            "--ws-listen" => ws_listen = .Some(value_after(args, mut at, "--ws-listen requer um endereço")?),
+            "--ws-origin" => origins.push(value_after(args, mut at, "--ws-origin requer uma origem")?),
+            "--ws-client-ip-header" => header = .Some(value_after(args, mut at, "--ws-client-ip-header requer um nome")?),
+            "--version" => return .Print("sync2gether-relay $RELEASE"),
+            "--help" | "-h" => return .Print(usage()),
+            other => fail BadConfig { message: "Argumento desconhecido: $other" },
+        }
+        at += 1
+    }
+    let bound = address(listen ?? "0.0.0.0:${room.relay.PORT}")?
+    let tls: Option<TlsFiles> = if cert is .Some(c) && key is .Some(k) {
+        .Some(TlsFiles { cert: c.clone(), key: k.clone() })
+    } else if cert is .None && key is .None {
+        .None
+    } else {
+        fail BadConfig { message: "Informe --tls-cert e --tls-key juntos (ou RELAY_TLS_CERT e RELAY_TLS_KEY)." }
+    }
+    let web: Option<WebListen> = if ws_listen is .Some(text) {
+        let lowered: Option<str> = if header is .Some(name) { .Some(std.text.ascii_lower_str(name)) } else { .None }
+        .Some(WebListen { address: address(text)?, config: WebConfig { origins, client_ip_header: lowered } })
+    } else if !origins.is_empty() || header is .Some(_) {
+        fail BadConfig { message: "As opções de WebSocket exigem --ws-listen (ou RELAY_WS_LISTEN)." }
+    } else {
+        .None
+    }
+    .Run(Config { listen: bound, tls, web })
+}

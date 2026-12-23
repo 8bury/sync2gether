@@ -1,0 +1,93 @@
+namespace relay
+
+priv fn complain(text: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(text) }
+
+priv fn load_tls(files: TlsFiles) -> tls.TlsServer needs { std.sys.Fs } fails { BadConfig } {
+    let cert = std.sys.Fs.read(files.cert) catch {
+        error => fail BadConfig { message: "Não foi possível ler o certificado TLS: ${error.kind.message()}" },
+    }
+    let key = std.sys.Fs.read(files.key) catch {
+        error => fail BadConfig { message: "Não foi possível ler a chave privada TLS: ${error.kind.message()}" },
+    }
+    secure_server(cert, key)?
+}
+
+pub fn secure_server(cert: [u8], key: [u8]) -> tls.TlsServer fails { BadConfig } {
+    let identity = tls.ServerIdentity.from_pem(cert, key, []) catch {
+        _ => fail BadConfig { message: "Par certificado/chave TLS inválido" },
+    }
+    let identities = Vec.new_linear<tls.ServerIdentity>()
+    identities.push_linear(move identity)
+    tls.TlsServer.from_config(tls.ServerConfig { identities, fallback: .Some(0) }) catch {
+        _ => fail BadConfig { message: "Configuração TLS inválida" },
+    }
+}
+
+priv fn listen(address: std.sys.SocketAddr) -> std.os.Fd needs { std.sys.Net } fails { BadConfig } {
+    let fd = std.sys.Net.listen(address, std.sys.ListenOptions { backlog: 1024 }) catch {
+        error => fail BadConfig { message: "Não foi possível escutar em ${address.text()}: ${error.kind.message()}" },
+    }
+    std.sys.Net.set_nonblocking(fd, true) catch {
+        error => {
+            std.sys.Net.close_quiet(move fd)
+            fail BadConfig { message: "Não foi possível escutar em ${address.text()}: ${error.kind.message()}" }
+        },
+    }
+    fd
+}
+
+
+priv fn open_listeners(config: Config) -> Listeners needs { std.sys.Net, std.sys.Fs } fails { BadConfig } {
+    let plain = listen(config.listen)?
+    errdefer std.sys.Net.close_quiet(move plain)
+    let web: Option<std.os.Fd> = if config.web is .Some(web) { .Some(listen(web.address)?) } else { .None }
+    errdefer close_web(move web)
+    let secure: Option<tls.TlsServer> = if config.tls is .Some(files) { .Some(load_tls(files)?) } else { .None }
+    let web_config = if config.web is .Some(given) { given.config.clone() } else { WebConfig {} }
+    Listeners { plain, web, web_config, tls: secure }
+}
+
+priv fn close_web(move web: Option<std.os.Fd>) needs { std.sys.Net } {
+    if move web is .Some(fd) { std.sys.Net.close_quiet(move fd) }
+}
+
+priv fn run(config: Config) -> u8 needs { std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Clock, std.sys.Signals, std.sys.Stdio, std.sys.Fs, PeerName } {
+    try {
+        let listeners = open_listeners(config)?
+        let mode = if config.tls is .Some(_) { "TLS" } else { "TCP" }
+        complain("sync2gether-relay $RELEASE escutando em ${config.listen.text()} ($mode), protocolo ${room.relay.VERSION}")
+        if config.web is .Some(shown) { complain("WebSocket para navegadores em ${shown.address.text()}$PATH") }
+        serve(move listeners, Limits {}) { stats =>
+            complain("conexões=${stats.connections} salas=${stats.rooms} pareadas=${stats.pipes}")
+        }?
+        complain("Encerrando o relay")
+        0
+    } catch {
+        BadConfig { message } => {
+            complain(message)
+            1
+        },
+        std.sys.IoError { kind, .. } => {
+            complain("O relay parou: ${kind.message()}")
+            1
+        },
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, PeerName } {
+        let action = parse_config(std.os.args(), Environment.read()) catch {
+            BadConfig { message } => {
+                complain(message)
+                return 2
+            },
+        }
+        match action {
+            .Print(text) => {
+                let _ = try std.sys.Stdio.write_out("$text\n")
+                0
+            },
+            .Run(config) => run(config),
+        }
+    }
+}

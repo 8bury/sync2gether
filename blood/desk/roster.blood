@@ -1,0 +1,90 @@
+namespace desk
+
+priv fn checking(d: Desk, key: u64) -> Option<EpisodeCopy> {
+    if d.view.loading && d.shelf.opening == .Some(key) { return .Some(.Checking(d.view.verification)) }
+    if d.shelf.hashing is .Some(job) && job.key == key { return .Some(.Checking(job.progress)) }
+    .None
+}
+
+pub fn Desk.episodes_view(d: Desk) -> Option<EpisodesView> {
+    match d.view.role {
+        .Host => host_roster(d),
+        .Guest => guest_roster(d),
+        .Local => .None,
+    }
+}
+
+priv fn host_copy(d: Desk, id: u64, unavailable: bool) -> Option<EpisodeCopy> {
+    let .Some(at) = d.shelf.at(id) else { return .Some(.Unreadable) }
+    if unavailable || d.shelf.files[at].failed { return .Some(.Unreadable) }
+    if d.shelf.files[at].identity.is_some() { return .Some(.Ready) }
+    checking(d, id)
+}
+
+priv fn host_roster(d: Desk) -> Option<EpisodesView> {
+    let cursor = d.host.episodes.cursor()?
+    let rows: Vec<EpisodeRow> = []
+    for entry in d.host.episodes.entries {
+        let id = entry.episode.id
+        rows.push(EpisodeRow { id, name: entry.episode.name.clone(), current: cursor.current == .Some(id), copy: host_copy(d, id, entry.unavailable) })
+    }
+    .Some(EpisodesView {
+        rows,
+        previous: cursor.previous,
+        next: cursor.next,
+        countdown: seconds_left(cursor, .Some(d.now)),
+        switching: cursor.switching,
+        editable: true,
+        peer_outdated: d.view.connected && d.host.guest_lacks_episodes(),
+    })
+}
+
+priv fn seconds_left(cursor: room.EpisodeCursor, host_now: Option<f64>) -> Option<f64> { .Some(cursor.countdown_left_ms(host_now?)? / 1000.0) }
+
+priv fn guest_roster(d: Desk) -> Option<EpisodesView> {
+    let cursor = d.guest.episode_cursor()?
+    if d.guest.episodes.revision.is_none() { return .None }
+    let list = d.guest.episodes.episodes().to_owned()
+    let streaming = d.shelf.follows_stream || d.stream.session.is_some()
+    let statuses = room.match_episodes(list, d.shelf.local_files())
+    let host_media = d.found_media()
+    let playing = host_media.is_some() && d.presence.media == host_media
+    let rows: Vec<EpisodeRow> = []
+    let missing: Option<u64> = .None
+    for i in 0..list.len() {
+        let id = list[i].id
+        let current = cursor.current == .Some(id)
+        let copy: Option<EpisodeCopy> = if streaming && statuses[i] is .Missing {
+            .None
+        } else if current && playing {
+            .Some(.Ready)
+        } else {
+            .Some(guest_copy(d, id, statuses[i]))
+        }
+        if current && copy is .Some(.Missing | .Different | .Unreadable) && !streaming && !d.view.loading { missing = .Some(id) }
+        rows.push(EpisodeRow { id, name: list[i].name.clone(), current, copy })
+    }
+    .Some(EpisodesView {
+        rows,
+        previous: cursor.previous,
+        next: cursor.next,
+        countdown: seconds_left(cursor, d.guest.clock.host_now(d.now)),
+        switching: cursor.switching,
+        missing,
+    })
+}
+
+priv fn guest_copy(d: Desk, id: u64, status: room.CopyStatus) -> EpisodeCopy {
+    match status {
+        .Ready(_) => .Ready,
+        .Candidate(key) => checking(d, key) ?? EpisodeCopy.Found,
+        .Different => .Different,
+        .Missing => {
+            let copy = EpisodeCopy.Missing
+            for file in d.shelf.files {
+                if file.wanted == .Some(id) { copy = if file.failed { .Unreadable } else { .Different } }
+            }
+            copy
+        },
+    }
+}

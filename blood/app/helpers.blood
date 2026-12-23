@@ -1,9 +1,19 @@
 namespace app
 
-pub fn file_work(w: Wires, work: std.sync.Channel<jobs.Work>, config: Option<str>) needs { dialog.Portal, std.sys.Fs, std.sys.Clock } {
+pub fn file_work(w: Wires, work: std.sync.Channel<jobs.Work>, places: jobs.Places) needs { dialog.Portal, std.sys.Fs, std.sys.Clock } {
     while true {
         let next = work.recv() catch { _ => return }
-        jobs.run(next, config, w.dismissed) { news =>
+        jobs.run(next, places, w.dismissed) { news =>
+            let _ = w.filed.try_send(news.clone())
+            w.ring()
+        }
+    }
+}
+
+pub fn hash_work(w: Wires) needs { std.sys.Fs, std.sys.Clock } {
+    while true {
+        let next = w.hashes.recv() catch { _ => return }
+        jobs.hash_ahead(next.path, next.job, w.hashing, w.pace) { news =>
             let _ = w.filed.try_send(news.clone())
             w.ring()
         }
@@ -37,7 +47,7 @@ pub fn streaming(w: Wires, base: str, language: words.Language, origin: u64) nee
         }
         while true {
             let extract = w.extracts.try_recv() catch { _ => break }
-            let _ = w.readings.try_send(Reading { labels: labels.clone(), extract })
+            let _ = w.readings.try_send(Reading.Subtitle { labels: labels.clone(), extract })
         }
         for news in move carrier.pump(net.clock_ms(origin)) {
             let _ = w.streamed.try_send(news)
@@ -70,6 +80,10 @@ pub fn cooking(w: Wires, tools_dir: Option<str>) needs { std.sys.Fs, std.sys.Pro
     let k = kitchen.Kitchen.new(tools)
     while true {
         let chore = w.chores.recv() catch { _ => return }
+        while true {
+            let ready = w.warmed.try_recv() catch { _ => break }
+            k.keep_ahead(ready)
+        }
         let _ = w.meals.try_send(prepare(w, mut k, chore))
     }
 }
@@ -77,13 +91,25 @@ pub fn cooking(w: Wires, tools_dir: Option<str>) needs { std.sys.Fs, std.sys.Pro
 pub fn captions(w: Wires, tools_dir: Option<str>) needs { std.sys.Fs, std.sys.Process } {
     while true {
         let reading = w.readings.recv() catch { _ => return }
-        let Extract { track, id, language } = reading.extract
-        let chunks: Option<Vec<room.SubtitleChunk>> = .None
-        if reading.labels is .Some(labels) && kitchen.Tools.find(tools_dir) is .Some(tools) {
-            chunks = labels.extract(tools, track, id, language.text().player.track, || w.is_stopped())
+        match reading {
+            .Ahead(path) => warm(w, path, tools_dir),
+            .Subtitle { labels, extract } => caption(w, labels, extract, tools_dir),
         }
-        let news = if chunks is .Some(found) { desk.FileNews.Extracted { id, track, chunks: found.clone() } } else { desk.FileNews.NotExtracted { id, track } }
-        let _ = w.filed.try_send(news)
-        w.ring()
     }
+}
+
+priv fn warm(w: Wires, path: str, tools_dir: Option<str>) needs { std.sys.Fs, std.sys.Process } {
+    let .Some(tools) = kitchen.Tools.find(tools_dir) else { return }
+    if kitchen.Open.take(tools, path, || w.is_stopped()) is .Some(ready) { let _ = w.warmed.try_send(ready) }
+}
+
+priv fn caption(w: Wires, known: Option<kitchen.Labels>, extract: Extract, tools_dir: Option<str>) needs { std.sys.Fs, std.sys.Process } {
+    let Extract { track, id, language } = extract
+    let chunks: Option<Vec<room.SubtitleChunk>> = .None
+    if known is .Some(labels) && kitchen.Tools.find(tools_dir) is .Some(tools) {
+        chunks = labels.extract(tools, track, id, language.text().player.track, || w.is_stopped())
+    }
+    let news = if chunks is .Some(found) { desk.FileNews.Extracted { id, track, chunks: found.clone() } } else { desk.FileNews.NotExtracted { id, track } }
+    let _ = w.filed.try_send(news)
+    w.ring()
 }

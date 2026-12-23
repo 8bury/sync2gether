@@ -19,6 +19,7 @@ priv fn step(mut b: Bench) needs { player.Mpv, std.sys.Clock } {
             .Started { id, .. } => b.seen.push("started ${id}"),
             .Missed { id } => b.seen.push("missed ${id}"),
             .Fault(_) => b.seen.push("fault"),
+            .TrackRefused(_) => b.seen.push("refused"),
             .Gone(_) => b.seen.push("gone"),
         }
     }
@@ -73,13 +74,27 @@ priv fn rehearse(mut b: Bench, film: str, subtitle: str) -> bool needs { player.
     std.sys.Stdio.eprintln("moved ${moved} s in one second")
     if moved < 0.7 || moved > 1.3 || b.last.status.paused { return false }
     if !paints(mut b) { return false }
-    b.player.obey(.AddSubtitle(subtitle.clone()), now(b))
+    b.player.obey(.AddSubtitle { path: subtitle.clone(), title: .Some("Oi"), select: true }, now(b))
+    b.player.obey(.AddSubtitle { path: subtitle.clone(), title: .Some("Oi"), select: true }, now(b))
+    b.player.obey(.AudioTrack(77), now(b))
     b.player.obey(.Seek(1000.0), now(b))
     for _ in 0..400 { step(mut b) }
     if !b.last.status.ended { return false }
-    let subtitled = b.last.tracks.any { t => t.kind is .Subtitle && t.selected }
+    let subtitled = b.last.tracks.any { t => t.kind is .Subtitle && t.selected && t.title is .Some(title) && title == "Oi" && t.external is .Some(file) && file == subtitle }
+    let once = b.last.tracks.filter({ t => t.kind is .Subtitle }).len() == 1
+    b.player.obey(.RemoveSubtitle(subtitle.clone()), now(b))
+    for _ in 0..100 { step(mut b) }
+    let removed = !b.last.tracks.any { t => t.kind is .Subtitle }
+    std.sys.Stdio.eprintln("subtitle shown ${subtitled}, once ${once}, removed ${removed}")
     b.player.obey(.Load { path: "/nonexistent.mkv", generation: 4 }, now(b))
-    wait(mut b, "fault") && subtitled
+    b.player.obey(.AddSubtitle { path: subtitle.clone(), title: .None, select: true }, now(b))
+    if !wait(mut b, "fault") { return false }
+    b.player.obey(.Load { path: film.clone(), generation: 5 }, now(b))
+    b.player.obey(.AddSubtitle { path: subtitle.clone(), title: .None, select: true }, now(b))
+    for _ in 0..400 { step(mut b) }
+    let early = b.last.tracks.any { t => t.kind is .Subtitle && t.selected }
+    std.sys.Stdio.eprintln("subtitle added before the film loaded: ${early}")
+    subtitled && once && removed && early
 }
 
 pub fn main() -> u8 {

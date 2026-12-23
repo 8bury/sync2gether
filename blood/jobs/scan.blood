@@ -1,0 +1,110 @@
+namespace jobs
+
+priv const VIDEOS: [str; 12] = ["mkv", "mp4", "avi", "mov", "webm", "m4v", "mpeg", "mpg", "ts", "m2ts", "wmv", "flv"]
+priv const SUBTITLES: [str; 2] = ["srt", "vtt"]
+
+priv fn cut_extension(name: str) -> (str, str) {
+    match (try std.text.rsplit_once(name, ".")) {
+        .Ok(pair) => if pair.before.is_empty() { (name.clone(), "") } else { (pair.before.clone(), std.text.lower(pair.after)) },
+        .Err(_) => (name.clone(), ""),
+    }
+}
+
+priv fn is_one_of(name: str, known: [str]) -> bool {
+    let (_, extension) = cut_extension(name)
+    known.any { each => each == extension }
+}
+
+pub fn is_subtitle(path: str) -> bool { is_one_of(path, SUBTITLES) }
+
+pub fn is_video(path: str) -> bool { is_one_of(path, VIDEOS) }
+
+priv fn cut_folder(path: str) -> (str, str) {
+    match (try std.text.rsplit_once(path, "/")) {
+        .Ok(pair) => (pair.before.clone(), pair.after.clone()),
+        .Err(_) => (".", path.clone()),
+    }
+}
+
+priv fn names_in(folder: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for entry in std.sys.Fs.list(folder) ?? [] { out.push(entry.name.clone()) }
+    out
+}
+
+pub fn subtitle_among(film: str, names: Vec<str>, language: str) -> Option<str> {
+    let (stem, _) = cut_extension(std.text.lower(film))
+    let best: Option<(u64, str)> = .None
+    for name in names {
+        if !is_subtitle(name) { continue }
+        let (other, _) = cut_extension(std.text.lower(name))
+        let rank: u64 = 3
+        if other == stem {
+            rank = 0
+        } else if other.starts_with("${stem}.") {
+            rank = if other[stem.len() + 1..].starts_with(language) { 1 } else { 2 }
+        }
+        if rank == 3 { continue }
+        let better = match best {
+            .Some((known, held)) => rank < known || (rank == known && name < held),
+            .None => true,
+        }
+        if better { best = .Some((rank, name.clone())) }
+    }
+    match best {
+        .Some((_, name)) => .Some(name),
+        .None => .None,
+    }
+}
+
+priv fn short_tag(language: words.Language) -> str {
+    match language {
+        .En => "en",
+        .PtBr => "pt",
+    }
+}
+
+pub fn subtitle_beside(path: str, language: words.Language) -> Option<str> needs { std.sys.Fs } {
+    let (folder, name) = cut_folder(path)
+    let found = subtitle_among(name, names_in(folder), short_tag(language))?
+    .Some("${folder}/${found}")
+}
+
+priv fn read_file(path: str, fallback: str) -> Option<desk.FoundFile> needs { std.sys.Fs } {
+    let full = (try std.sys.Fs.resolve(path)).ok()?
+    let stamp = stamp_of(full)?
+    .Some(desk.FoundFile { name: display_name(full, fallback), path: full, stamp })
+}
+
+priv fn is_folder(path: str) -> bool needs { std.sys.Fs } {
+    let full = std.sys.Fs.resolve(path) catch { _ => return false }
+    let seen = std.sys.Fs.stat(full) catch { _ => return false }
+    seen.kind == std.sys.FileKind.Dir
+}
+
+pub fn find(paths: Vec<str>, language: words.Language) -> Vec<desk.FoundFile> needs { std.sys.Fs } {
+    let fallback = language.text().errors.local_file
+    let out: Vec<desk.FoundFile> = []
+    for path in paths {
+        let films: Vec<str> = []
+        if is_folder(path) {
+            for name in names_in(path) { if is_video(name) && !name.starts_with(".") { films.push("${path}/${name}") } }
+        } else {
+            films.push(path.clone())
+        }
+        for film in films { if read_file(film, fallback) is .Some(file) && !out.any({ known => known.path == file.path }) { out.push(file) } }
+    }
+    out.sort_by { a, b => room.natural_order(a.name, b.name) }
+    let listed: Option<(str, Vec<str>)> = .None
+    for i in 0..out.len() {
+        let (folder, name) = cut_folder(out[i].path)
+        if !(listed is .Some((known, _)) && known == folder) { listed = .Some((folder.clone(), names_in(folder))) }
+        if listed is .Some((_, names)) && subtitle_among(name, names, short_tag(language)) is .Some(found) { out[i].subtitle = .Some("${folder}/${found}") }
+    }
+    out
+}
+
+pub fn all_folders(paths: Vec<str>) -> bool needs { std.sys.Fs } {
+    for path in paths { if !is_folder(path) { return false } }
+    true
+}

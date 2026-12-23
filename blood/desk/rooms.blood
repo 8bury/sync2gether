@@ -42,7 +42,9 @@ pub fn Desk.leave(mut d: Desk) {
     d.view.room_addresses.clear()
     d.stop_stream(false)
     d.clear_shared_subtitle(false)
+    d.reset_caption()
     d.clear_embedded()
+    d.reset_episodes()
     if !(d.view.role is .Local) || !(d.opening is .Nothing) { d.lines.push(RoomOrder.Leave) }
     d.opening = .Nothing
     d.disconnected()
@@ -242,6 +244,7 @@ priv fn connected(mut d: Desk) {
         return d.flush_host()
     }
     d.control_back()
+    d.shelf.reconsider()
     d.feed_guest()
     d.guest.on_connected(d.now)
     d.flush_guest()

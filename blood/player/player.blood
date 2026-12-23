@@ -37,6 +37,12 @@ priv struct Due {
     at_ms: f64
 }
 
+priv struct WaitingSubtitle {
+    path: str
+    title: str
+    select: bool
+}
+
 pub struct Player {
     priv raw: u64
     priv loaded: bool = false
@@ -45,6 +51,7 @@ pub struct Player {
     priv seeking: Option<Seeking> = .None
     priv prepared: Option<u64> = .None
     priv due: Option<Due> = .None
+    priv waiting: Vec<WaitingSubtitle> = []
     priv status_at: f64 = 0.0
     priv news: Vec<desk.PlayerNews> = []
 }
@@ -100,16 +107,32 @@ priv fn order(raw: u64, a: str, b: str, c: str, d: str) -> i32 needs { Mpv } fai
     }
 }
 
-priv fn run(mut p: Player, a: str, b: str, c: str = "", d: str = "") -> bool needs { Mpv } {
-    let fault: desk.PlayerFault = match (try order(p.raw, a, b, c, d)) {
-        .Ok(code) => {
-            if code >= 0 { return true }
-            .Refused
-        },
-        .Err(_) => .BadPath,
+priv fn refusal(p: Player, a: str, b: str, c: str, d: str) -> Option<desk.PlayerFault> needs { Mpv } {
+    match (try order(p.raw, a, b, c, d)) {
+        .Ok(code) => if code >= 0 { .None } else { .Some(.Refused) },
+        .Err(_) => .Some(.BadPath),
     }
+}
+
+priv fn run(mut p: Player, a: str, b: str, c: str = "", d: str = "") -> bool needs { Mpv } {
+    let .Some(fault) = refusal(p, a, b, c, d) else { return true }
     p.news.push(desk.PlayerNews.Fault(fault))
     false
+}
+
+priv fn change_track(mut p: Player, a: str, b: str, c: str = "", d: str = "") needs { Mpv } {
+    if refusal(p, a, b, c, d) is .Some(fault) { p.news.push(desk.PlayerNews.TrackRefused(fault)) }
+}
+
+priv fn remove_subtitle(mut p: Player, path: str) needs { Mpv } {
+    for track in tracks(p) {
+        if track.kind is .Subtitle && track.external is .Some(known) && known == path { let _ = refusal(p, "sub-remove", "${track.id}", "", "") }
+    }
+}
+
+priv fn add_subtitle(mut p: Player, path: str, title: str, select: bool) needs { Mpv } {
+    remove_subtitle(mut p, path)
+    change_track(mut p, "sub-add", path, if select { "select" } else { "auto" }, title)
 }
 
 priv fn forget(mut p: Player) {
@@ -127,13 +150,15 @@ pub fn Player.obey(mut p: Player, order: desk.PlayerOrder, now: f64) needs { Mpv
             p.generation = generation
             p.wanted = true
             p.loaded = false
-            let _paused = run(mut p, "set", "pause", "yes")
+            p.waiting.clear()
+            for (name, value) in [("pause", "yes"), ("aid", "auto"), ("sid", "auto")] { let _ = refusal(p, "set", name, value, "") }
             let _loading = run(mut p, "loadfile", path, "replace")
         },
         .Stop => {
             forget(mut p)
             p.loaded = false
             p.wanted = false
+            p.waiting.clear()
             let _paused = run(mut p, "set", "pause", "yes")
             let _stopped = run(mut p, "stop", "")
         },
@@ -159,17 +184,24 @@ pub fn Player.obey(mut p: Player, order: desk.PlayerOrder, now: f64) needs { Mpv
         },
         .Speed(speed) => { let _done = run(mut p, "set", "speed", "${speed}") },
         .Volume(volume) => { let _done = run(mut p, "set", "volume", "${volume}") },
-        .NextAudio => { let _done = run(mut p, "cycle", "aid") },
-        .NextSubtitle => { let _done = run(mut p, "cycle", "sid") },
-        .AudioTrack(id) => { let _done = run(mut p, "set", "aid", "${id}") },
+        .NextAudio => change_track(mut p, "cycle", "aid"),
+        .NextSubtitle => change_track(mut p, "cycle", "sid"),
+        .AudioTrack(id) => change_track(mut p, "set", "aid", "${id}"),
         .SubtitleTrack(id) => {
             let wanted = match id {
                 .Some(track) => "${track}",
                 .None => "no",
             }
-            let _done = run(mut p, "set", "sid", wanted)
+            change_track(mut p, "set", "sid", wanted)
         },
-        .AddSubtitle(path) => { let _done = run(mut p, "sub-add", path, "select") },
+        .AddSubtitle { path, title, select } => {
+            if p.loaded { return add_subtitle(mut p, path, title ?? "", select) }
+            p.waiting.push(WaitingSubtitle { path: path.clone(), title: title.clone() ?? "", select })
+        },
+        .RemoveSubtitle(path) => {
+            p.waiting.retain { each => each.path != path }
+            remove_subtitle(mut p, path)
+        },
     }
 }
 
@@ -181,7 +213,10 @@ priv fn take_events(mut p: Player) needs { Mpv } {
             let seen = seeking.seen || event == EVENT_SEEK
             p.seeking = .Some(Seeking { seen, restarted: seeking.restarted || (event == EVENT_RESTART && seen), ..seeking })
         }
-        if event == EVENT_FILE_LOADED { p.loaded = true }
+        if event == EVENT_FILE_LOADED {
+            p.loaded = true
+            for each in std.mem.take(mut p.waiting) { add_subtitle(mut p, each.path, each.title, each.select) }
+        }
         if event == EVENT_END_FILE {
             p.loaded = false
             p.news.push(desk.PlayerNews.Fault(.CannotPlay))
@@ -217,7 +252,7 @@ priv fn start_due(mut p: Player, now: f64) needs { Mpv } {
 priv fn text_of(p: Player, name: str) -> Option<str> needs { Mpv } {
     provide { std.mem.Arena } {
         let wanted = std.ffi.CStr.from_str(name) catch { _ => return .None }
-        let out: [u8; 512] = [0; 512]
+        let out: [u8; 4096] = [0; 4096]
         let size = Mpv.text(p.raw, wanted, mut out)
         if size == 0 { return .None }
         .Some(std.text.from_utf8_lossy(out[..size]))
@@ -236,6 +271,7 @@ priv fn track(p: Player, at: u64) -> Option<desk.Track> needs { Mpv } {
         kind,
         title: text_of(p, "${base}/title"),
         language: text_of(p, "${base}/lang"),
+        external: text_of(p, "${base}/external-filename"),
         selected: (text_of(p, "${base}/selected") ?? "") == "yes",
     })
 }

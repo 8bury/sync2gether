@@ -8,6 +8,9 @@ pub struct Kept {
 
 pub struct LocalMedia {
     pub path: str
+    pub name: str
+    pub stamp: Stamp
+    pub subtitle: Option<str>
     pub hashes: Vec<[u8; 32]>
 }
 
@@ -35,8 +38,16 @@ pub struct Desk {
     priv next_id: u64
     priv stream: StreamDesk
     priv subtitle_id: u64
+    priv subtitle_generation: u64
+    priv extraction_id: u64
+    priv extracting: Vec<Extraction>
     priv shared: Vec<room.SubtitleChunk>
     priv embedded: Vec<Embedded>
+    priv caption: GuestCaption
+    priv shelf: Shelf
+    priv pages: Vec<room.Message>
+    priv warmed: Option<str>
+    pub pace: Pace
     priv has_embedded: bool
     priv can_remux: bool
     priv outbox: Vec<room.Message>
@@ -64,8 +75,16 @@ pub fn Desk.new(language: words.Language, seed: u64) -> Desk {
         next_id: seed | 1,
         stream: StreamDesk {},
         subtitle_id: 0,
+        subtitle_generation: 0,
+        extraction_id: 0,
+        extracting: [],
         shared: [],
         embedded: [],
+        caption: GuestCaption { assembler: room.subtitle.Assembler.new() },
+        shelf: Shelf {},
+        pages: [],
+        warmed: .None,
+        pace: .Full,
         has_embedded: false,
         can_remux: false,
         outbox: [],
@@ -128,6 +147,7 @@ pub fn Desk.reset_operation(mut d: Desk) {
 pub fn Desk.disconnected(mut d: Desk) {
     d.control_lost()
     d.outbox.clear()
+    d.pages.clear()
     d.view.connected = false
     match d.view.role {
         .Host => {
@@ -154,7 +174,21 @@ pub fn Desk.command(mut d: Desk, command: Command) {
         .ShareSubtitlePath(path) => d.share_subtitle(.Some(path.clone())),
         .ClearSharedSubtitle => d.clear_shared_subtitle(true),
         .StartStream => d.ask_for_stream(),
-        .StopStream => d.stop_stream(true),
+        .StopStream => {
+            d.shelf.follows_stream = false
+            d.stop_stream(true)
+        },
+        .OpenLocalSubtitle => d.open_local_subtitle(.None),
+        .OpenLocalSubtitlePath(path) => d.open_local_subtitle(.Some(path.clone())),
+        .AddEpisodes => d.find_episodes(.Files),
+        .AddEpisodeFolder => d.find_episodes(.Folder),
+        .AddEpisodePaths(paths) => d.find_episodes(.Paths(paths.clone())),
+        .PickEpisodeFile(id) => d.pick_episode_file(id),
+        .PlayEpisode(id) => d.play_episode(id),
+        .CancelCountdown => d.cancel_countdown(),
+        .MoveEpisode { id, to } => d.move_episode(id, to),
+        .RemoveEpisode(id) => d.remove_episode(id),
+        .ClearEpisodes => d.clear_episodes(),
         .HostAuto(port) => d.host_auto(port),
         .Discover => d.discover(),
         .CancelDiscovery => d.stop_search(),
@@ -169,9 +203,15 @@ pub fn Desk.command(mut d: Desk, command: Command) {
         .Control(control) => d.control(control),
         .Volume(volume) => d.player.push(PlayerOrder.Volume(volume.clamp(0.0, 100.0))),
         .NextAudio => d.player.push(PlayerOrder.NextAudio),
-        .NextSubtitle => d.player.push(PlayerOrder.NextSubtitle),
+        .NextSubtitle => {
+            d.chose_subtitle(.None)
+            d.player.push(PlayerOrder.NextSubtitle)
+        },
         .AudioTrack(id) => d.player.push(PlayerOrder.AudioTrack(id)),
-        .SubtitleTrack(id) => d.player.push(PlayerOrder.SubtitleTrack(id)),
+        .SubtitleTrack(id) => {
+            d.chose_subtitle(id)
+            d.player.push(PlayerOrder.SubtitleTrack(id))
+        },
         .SetLanguage(language) => {
             d.view.language = language
             d.files.push(FileJob.SaveLanguage(language))
@@ -182,6 +222,7 @@ pub fn Desk.command(mut d: Desk, command: Command) {
 
 pub fn Desk.tick(mut d: Desk, roomy: bool) {
     if roomy { d.drain_outbox() }
+    d.follow_host()
     match d.view.role {
         .Host => {
             d.check_stream()
@@ -215,5 +256,7 @@ pub fn Desk.heartbeat(mut d: Desk) {
         },
         .Local => {},
     }
+    d.pump_hashing()
+    d.warm_next()
     d.refresh()
 }

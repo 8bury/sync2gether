@@ -1,0 +1,153 @@
+namespace desk
+
+priv fn listener(loaded: bool) -> Desk {
+    let d = Desk.new(.En, 7)
+    d.view.role = .Guest
+    d.view.player.status.loaded = loaded
+    d
+}
+
+priv fn piece(id: u64, line: str) -> room.SubtitleChunk {
+    room.SubtitleChunk { id, name: "legenda.srt", index: 0, total: 1, data: "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\n${line}\n" }
+}
+
+priv fn added(mut d: Desk) -> Option<(str, Option<str>, bool)> {
+    for order in std.mem.take(mut d.player) { if order is .AddSubtitle { path, title, select } { return .Some((path.clone(), title.clone(), select)) } }
+    .None
+}
+
+test "the shared subtitle is shown with its name and removed with the share" {
+    let d = listener(true)
+    d.receive_caption(piece(1, "Primeira"))
+    assert d.files.any { f => f is .WriteSubtitle { text, .. } && text.contains("Primeira") }
+    d.filed(.Written { id: 1, path: .Some("/c/1.vtt") })
+    assert added(mut d) == .Some(("/c/1.vtt", .Some("legenda.srt"), true))
+    d.clear_caption()
+    assert d.player.any { o => o is .RemoveSubtitle(path) && path == "/c/1.vtt" }
+    assert d.files.any { f => f is .RemoveFile(path) && path == "/c/1.vtt" }
+}
+
+test "a subtitle that arrives before the film is added when it loads" {
+    let d = listener(false)
+    d.receive_caption(piece(1, "Cedo"))
+    d.filed(.Written { id: 1, path: .Some("/c/1.vtt") })
+    assert added(mut d).is_none()
+    d.restore_caption()
+    assert added(mut d) is .Some((_, _, select)) && select
+}
+
+test "a subtitle replaced while it was being written is thrown away" {
+    let d = listener(true)
+    d.receive_caption(piece(1, "Primeira"))
+    d.receive_caption(piece(2, "Segunda"))
+    d.filed(.Written { id: 1, path: .Some("/c/1.vtt") })
+    assert added(mut d).is_none()
+    assert d.files.any { f => f is .RemoveFile(path) && path == "/c/1.vtt" }
+    d.filed(.Written { id: 2, path: .Some("/c/2.vtt") })
+    assert added(mut d) is .Some((path, _, _)) && path == "/c/2.vtt"
+}
+
+test "a resend changes nothing but a new subtitle replaces the old one" {
+    let d = listener(true)
+    d.receive_caption(piece(1, "Primeira"))
+    d.filed(.Written { id: 1, path: .Some("/c/1.vtt") })
+    d.chose_subtitle(.None)
+    d.files.clear()
+    d.player.clear()
+    d.receive_caption(piece(2, "Primeira"))
+    assert d.files.is_empty()
+    d.receive_caption(piece(3, "Segunda"))
+    d.filed(.Written { id: 2, path: .Some("/c/2.vtt") })
+    assert d.player.any { o => o is .RemoveSubtitle(path) && path == "/c/1.vtt" }
+    assert added(mut d) == .Some(("/c/2.vtt", .Some("legenda.srt"), true))
+}
+
+test "an own subtitle stays selected until another choice or film" {
+    let d = listener(true)
+    d.use_local_subtitle("/tmp/minha.srt")
+    assert added(mut d) == .Some(("/tmp/minha.srt", .None, true))
+    d.receive_caption(piece(1, "Do anfitrião"))
+    d.filed(.Written { id: 1, path: .Some("/c/1.vtt") })
+    assert added(mut d) is .Some((_, _, select)) && !select
+    d.view.player.tracks = [
+        Track { id: 1, kind: .Subtitle },
+        Track { id: 2, kind: .Subtitle, external: .Some("/tmp/minha.srt") },
+        Track { id: 3, kind: .Subtitle, external: .Some("/c/1.vtt") },
+    ]
+    for (id, choice) in [(3i64, CaptionChoice.Shared), (1, CaptionChoice.Other), (2, CaptionChoice.Local)] {
+        d.chose_subtitle(.Some(id))
+        assert d.caption.choice == choice
+    }
+    d.caption.forget_local()
+    assert d.caption.follows_host()
+}
+
+test "a subtitle turned off stays off but available after a reload" {
+    let d = listener(true)
+    d.receive_caption(piece(1, "Primeira"))
+    d.filed(.Written { id: 1, path: .Some("/c/1.vtt") })
+    d.player.clear()
+    d.chose_subtitle(.None)
+    d.restore_caption()
+    assert added(mut d) is .Some((_, _, select)) && !select
+}
+
+priv fn sharing() -> Desk {
+    let d = Desk.new(.En, 7)
+    d.view.role = .Host
+    d
+}
+
+test "a result from an older subtitle request is dropped" {
+    let d = sharing()
+    d.share_subtitle(.Some("a.vtt"))
+    d.share_subtitle(.Some("b.vtt"))
+    d.filed(.Subtitle { id: 1, file: SubtitleFile { path: "a.vtt", name: "a.vtt", chunks: [piece(1, "a")] } })
+    assert d.view.shared_subtitle.is_none() && d.player.is_empty()
+    d.filed(.Subtitle { id: 2, file: SubtitleFile { path: "b.vtt", name: "b.vtt", chunks: [piece(2, "b")] } })
+    assert d.view.shared_subtitle == .Some("b.vtt")
+    assert added(mut d) == .Some(("b.vtt", .Some("b.vtt"), true))
+}
+
+test "a subtitle is refused while a film loads and dropped when the film changed" {
+    let d = sharing()
+    d.view.loading = true
+    d.share_subtitle(.Some("a.vtt"))
+    assert d.files.is_empty()
+    d.view.loading = false
+    d.share_subtitle(.Some("a.vtt"))
+    d.new_generation()
+    d.filed(.Subtitle { id: d.subtitle_id, file: SubtitleFile { path: "a.vtt", name: "a.vtt", chunks: [piece(1, "a")] } })
+    assert d.view.shared_subtitle.is_none()
+}
+
+test "clearing the shared subtitle keeps embedded chunks in flight" {
+    let d = sharing()
+    let own = piece(1, "a")
+    let inside = piece(2, "b")
+    inside.track = .Some(2)
+    d.outbox.push(room.Message.SubtitleChunk(own))
+    d.outbox.push(room.Message.SubtitleChunk(inside))
+    d.clear_shared_subtitle(false)
+    assert d.outbox.len() == 1 && d.outbox[0] is .SubtitleChunk(chunk) && chunk.track == .Some(2)
+}
+
+test "an embedded subtitle is extracted once per track" {
+    let d = sharing()
+    d.view.connected = true
+    d.host.on_connected(0.0)
+    d.host.receive_message(room.Message.Presence(room.Presence { web_guest: true, ..room.Presence.empty() }), 1.0, 1.0)
+    d.has_embedded = true
+    d.wants_embedded(2)
+    d.wants_embedded(2)
+    assert d.files.len() == 1
+    d.filed(.Extracted { id: 1, track: 2, chunks: [] })
+    assert d.extracting.is_empty()
+}
+
+test "a refused track warns without pausing" {
+    let d = listener(true)
+    d.played(.TrackRefused(.Refused))
+    assert d.view.error.is_some()
+    assert !d.guest.is_player_failed()
+}

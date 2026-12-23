@@ -95,3 +95,65 @@ test "subtitles are read, named and refused when they are not subtitles" {
         assert (try subtitle("${dir}/bad.srt", 7, "?")) is .Err(Trouble { fault: .BadSubtitle })
     }
 }
+
+priv fn names(files: Vec<desk.FoundFile>) -> Vec<str> { files.map { file => file.name.clone() } }
+
+test "a folder lists only visible videos in natural order" {
+    provide { std.sys.Host } {
+        let dir = scratch("order")
+        for name in ["Show E10.mkv", "Show E9.MKV", "Show E1.mp4", "Show E1.srt", "notes.txt", ".hidden.mkv"] { fixture("${dir}/${name}", name) }
+        assert (try std.sys.Fs.make_dir_all("${dir}/Extras.mkv")).is_ok()
+        let found = find([dir.clone()], .En)
+        assert names(found) == ["Show E1.mp4", "Show E9.MKV", "Show E10.mkv"]
+        assert found[0].subtitle is .Some(path) && path.ends_with("/Show E1.srt")
+        assert found[1].subtitle.is_none()
+        assert found[0].stamp.bytes == 11
+    }
+}
+
+test "repeated and unreadable paths are dropped" {
+    provide { std.sys.Host } {
+        let dir = scratch("repeat")
+        for name in ["b.mkv", "a.mkv"] { fixture("${dir}/${name}", name) }
+        assert names(find(["${dir}/b.mkv", dir.clone(), "${dir}/missing.mkv"], .En)) == ["a.mkv", "b.mkv"]
+        assert find(["${dir}/missing.mkv"], .En).is_empty()
+        assert all_folders([dir.clone()]) && !all_folders([dir.clone(), "${dir}/a.mkv"])
+    }
+}
+
+test "each episode gets its own subtitle preferring the exact name then the language" {
+    let names: Vec<str> = ["Show E1.en.srt", "Show E1.pt-BR.srt", "Show E10.srt", "Show E2.en.srt", "Show E3.srt", "Show E3.pt.vtt"]
+    assert subtitle_among("Show E1.mkv", names, "pt") == .Some("Show E1.pt-BR.srt")
+    assert subtitle_among("Show E2.mkv", names, "pt") == .Some("Show E2.en.srt")
+    assert subtitle_among("show e3.mkv", names, "pt") == .Some("Show E3.srt")
+    assert subtitle_among("Show E4.mkv", names, "pt").is_none()
+}
+
+test "a received subtitle is private and is forgotten on exit" {
+    provide { std.sys.Host } {
+        let dir = scratch("received")
+        let path = write_received(dir, 3, "WEBVTT") ?? ""
+        assert std.sys.Fs.read_text(path)? == "WEBVTT"
+        assert std.sys.Fs.stat(path)?.mode.to_u32() % 0o1000 == 0o600
+        assert std.sys.Fs.stat("${dir}/subtitles")?.mode.to_u32() % 0o1000 == 0o700
+        fixture("${dir}/subtitles/other.vtt", "keep")
+        forget_received(dir)
+        assert !std.sys.Fs.exists(path)? && std.sys.Fs.exists("${dir}/subtitles/other.vtt")?
+    }
+}
+
+test "files are verified ahead until another one is wanted" {
+    provide { std.sys.Host } {
+        let dir = scratch("ahead")
+        fixture("${dir}/a.mkv", "synthetic fixture")
+        let wanted: std.sync.Atomic<u64> = std.sync.Atomic.new(1u64)
+        let pace: std.sync.Atomic<u64> = std.sync.Atomic.new(2u64)
+        let hashed: u64 = 0
+        hash_ahead("${dir}/a.mkv", 1, wanted, pace) { news => if news is .Hashed { file: .Some(_), .. } { hashed += 1 } }
+        hash_ahead("${dir}/a.mkv", 2, wanted, pace) { news => if news is .Hashed { .. } { hashed += 10 } }
+        hash_ahead("${dir}/none.mkv", 1, wanted, pace) { news => if news is .Hashed { file: .None, .. } { hashed += 100 } }
+        let _ = std.sync.Atomic.into_inner(move wanted)
+        let _ = std.sync.Atomic.into_inner(move pace)
+        assert hashed == 101
+    }
+}

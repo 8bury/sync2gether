@@ -13,20 +13,27 @@ priv struct Plate {
     bytes: Vec<u8>
 }
 
-priv struct Open {
-    path: str
-    mark: Mark
-    probe: Probe
+pub struct Open {
+    priv path: str
+    priv mark: Mark
+    priv probe: Probe
+}
+
+pub fn Open.take(tools: Tools, path: str, stopped: || -> bool) -> Option<Open> needs { std.sys.Process, std.sys.Fs } {
+    let mark = mark_of(path)?
+    let probe = Probe.take(tools, path, stopped)?
+    .Some(Open { path: path.clone(), mark, probe })
 }
 
 pub struct Kitchen {
     priv tools: Tools
     priv open: Option<Open>
+    priv ahead: Option<Open>
     priv inits: Vec<Plate>
     priv plates: Vec<Plate>
 }
 
-pub fn Kitchen.new(tools: Tools) -> Kitchen { Kitchen { tools: tools.clone(), open: .None, inits: [], plates: [] } }
+pub fn Kitchen.new(tools: Tools) -> Kitchen { Kitchen { tools: tools.clone(), open: .None, ahead: .None, inits: [], plates: [] } }
 
 priv fn mark_of(path: str) -> Option<Mark> needs { std.sys.Fs } {
     let seen = (try std.sys.Fs.stat(path)).ok()?
@@ -39,10 +46,13 @@ pub fn Kitchen.probe(mut k: Kitchen, path: str, stopped: || -> bool) -> Option<P
     k.open = .None
     k.inits.clear()
     k.plates.clear()
-    let probe = Probe.take(k.tools, path, stopped)?
-    k.open = .Some(Open { path: path.clone(), mark, probe: probe.clone() })
-    .Some(probe)
+    let ready = std.mem.take(mut k.ahead)
+    let open = if ready is .Some(open) && open.path == path && open.mark == mark { open.clone() } else { Open.take(k.tools, path, stopped)? }
+    k.open = .Some(open.clone())
+    .Some(open.probe)
 }
+
+pub fn Kitchen.keep_ahead(mut k: Kitchen, ready: Open) { k.ahead = .Some(ready.clone()) }
 
 priv fn seconds(at: f64) -> str { std.text.fmt_f64_fixed(at, 6) }
 

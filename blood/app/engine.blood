@@ -136,6 +136,8 @@ priv fn obey_line(mut e: Engine, order: desk.RoomOrder) needs { net.LanSys, secu
 }
 
 priv fn hand_out(w: Wires, mut e: Engine) needs { net.LanSys, secure.Sodium, dialog.Portal, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    w.pace.store(jobs.pace_code(e.d.pace), .Release)
+    w.hashing.store(e.d.hash_job(), .Release)
     while !(e.d.lines.is_empty() && e.d.player.is_empty() && e.d.files.is_empty() && e.d.streams.is_empty()) {
         for order in move std.mem.take(mut e.d.player) { let _ = w.orders.try_send(order) }
         for order in std.mem.take(mut e.d.lines) { obey_line(mut e, order) }
@@ -148,7 +150,9 @@ priv fn hand_out(w: Wires, mut e: Engine) needs { net.LanSys, secure.Sodium, dia
                     let _ = w.films.try_send(work)
                 },
                 .ExtractSubtitle { track, id } => { let _ = w.extracts.try_send(Extract { track, id, language: work.language }) },
-                _ => { let _ = w.papers.try_send(work) },
+                .Hash { job: id, path } => { let _ = w.hashes.try_send(Hashing { job: id, path: path.clone() }) },
+                .Warm(path) => { let _ = w.readings.try_send(Reading.Ahead(path.clone())) },
+                _ => { let _ = if jobs.asks_someone(work.job) { w.questions.try_send(work) } else { w.papers.try_send(work) } },
             }
         }
         for order in move std.mem.take(mut e.d.streams) { let _ = w.hauls.try_send(Haul { order, language: e.d.view.language }) }

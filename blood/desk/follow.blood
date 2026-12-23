@@ -1,0 +1,77 @@
+namespace desk
+
+priv const STREAM_ATTEMPTS: u64 = 3
+priv const STREAM_RETRY_MS: f64 = 1000.0
+
+pub fn Desk.follow_stream(mut d: Desk) {
+    d.shelf.follows_stream = true
+    d.shelf.reconsider()
+    d.keep_current_copy()
+}
+
+pub fn Desk.keep_current_copy(mut d: Desk) { d.shelf.handled = d.found_media() }
+
+priv fn copy_of(d: Desk, media: room.Media) -> Option<u64> {
+    let found = d.shelf.files.find_index { file => !file.failed && file.identity is .Some(identity) && identity.media == media }
+    if found.is_some() { return found }
+    d.shelf.files.find_index { file => !file.failed && file.identity.is_none() && file.stamp.bytes == media.bytes }
+}
+
+pub fn Desk.follow_host(mut d: Desk) {
+    if !(d.view.role is .Guest) || !d.view.connected || d.view.loading { return }
+    let .Some(state) = d.guest.snapshot.clone() else { return }
+    let .Some(media) = state.host.media else { return }
+    if d.presence.media is .Some(mine) && mine == media {
+        d.shelf.handled = .Some(media)
+        return
+    }
+    if d.shelf.handled is .Some(handled) && handled == media { return }
+    if copy_of(d, media) is .Some(at) {
+        let file = d.shelf.files[at].clone()
+        d.remember_tracks()
+        d.stop_hashing_of(file.key)
+        return d.open_as(.Some(file.path), .Some(file.key), if file.identity.is_some() { .Some(file.stamp) } else { Option<Stamp>.None })
+    }
+    if d.shelf.follows_stream && d.stream.session.is_none() {
+        let waiting = d.shelf.stream_after is .Some(at) && d.now < at
+        if state.host.ready && !waiting && !d.view.stream.active {
+            d.shelf.handled = .Some(media)
+            d.start_guest_stream()
+        }
+        return
+    }
+    d.shelf.handled = .Some(media)
+    if d.switching_episode() && d.view.watching { d.set_watching(false, .None) }
+}
+
+pub fn Desk.follow_after_stop(mut d: Desk, id: u64, ended: bool) -> bool {
+    if !d.shelf.follows_stream { return false }
+    if ended {
+        if d.switching_episode() || (d.stream.session.is_some() && !d.streaming_the_host_movie()) {
+            d.leave_streamed_movie()
+            return true
+        }
+        if d.view.connected && d.found_media().is_some() { d.shelf.follows_stream = false }
+        return false
+    }
+    if id != d.stream.id || d.stream.session.is_some() || !d.switching_episode() { return false }
+    d.shelf.stream_attempts += 1
+    if d.shelf.stream_attempts >= STREAM_ATTEMPTS { return false }
+    d.stop_stream(false)
+    d.shelf.stream_after = .Some(d.now + STREAM_RETRY_MS)
+    d.shelf.handled = .None
+    true
+}
+
+pub fn Desk.leave_streamed_movie(mut d: Desk) {
+    if !d.shelf.follows_stream { return d.stop_stream(false) }
+    let watching = d.view.watching && d.switching_episode()
+    let watched = d.guest.watching.media.clone()
+    let streamed: Option<room.Media> = .None
+    if d.stream.session is .Some(session) { streamed = .Some(session.media.clone()) }
+    d.remember_tracks()
+    d.stop_stream(false)
+    d.shelf.reconsider()
+    d.shelf.handled = streamed
+    if watching { d.set_watching(true, watched) }
+}

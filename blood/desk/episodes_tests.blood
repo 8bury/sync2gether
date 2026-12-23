@@ -1,0 +1,280 @@
+namespace desk
+
+priv fn media_of(letter: str, bytes: u64) -> room.Media { room.Media { hash: letter.repeat(64), bytes } }
+
+priv fn file_of_bytes(name: str, bytes: u64) -> FoundFile { FoundFile { path: "/s/${name}", name: name.clone(), stamp: Stamp { bytes, modified: 1 } } }
+
+priv fn verified(letter: str, name: str, bytes: u64) -> Identified {
+    Identified { path: "/s/${name}", media: media_of(letter, bytes), hashes: [], stamp: Stamp { bytes, modified: 1 } }
+}
+
+priv fn host_with_queue() -> Desk {
+    let d = Desk.new(.En, 7)
+    d.view.role = .Host
+    d.view.connected = true
+    d.host.on_connected(0.0)
+    d.find_episodes(.Folder)
+    d.filed(.Found { scan: 1, wanted: .None, files: [file_of_bytes("E1.mkv", 10), file_of_bytes("E2.mkv", 20), file_of_bytes("E3.mkv", 30)] })
+    d
+}
+
+priv fn verify(mut d: Desk, file: Identified, name: str) {
+    d.filed(.Selected { generation: d.generation, name: name.clone() })
+    d.filed(.Identified { generation: d.generation, file: file.clone() })
+}
+
+priv fn last_load(d: Desk) -> Option<str> {
+    let path: Option<str> = .None
+    for order in d.player { if order is .Load { path: next, .. } { path = .Some(next.clone()) } }
+    path
+}
+
+test "a found folder becomes the queue and its first episode opens" {
+    let d = host_with_queue()
+    assert d.files.any { f => f is .FindEpisodes { .. } }
+    assert d.files.any { f => f is .Identify { path, known, .. } && path == .Some("/s/E1.mkv") && known.is_none() }
+    d.refresh()
+    assert d.view.episodes is .Some(shown) && shown.rows.len() == 3 && shown.editable && shown.current() == .Some(0)
+    verify(mut d, verified("a", "E1.mkv", 10), "E1.mkv")
+    d.refresh()
+    assert d.view.file == .Some("E1.mkv")
+    assert d.view.episodes is .Some(shown) && shown.rows[0].copy == .Some(.Ready) && shown.next == .Some(shown.rows[1].id)
+}
+
+test "going to the next episode opens its file and keeps its identity for later" {
+    let d = host_with_queue()
+    verify(mut d, verified("a", "E1.mkv", 10), "E1.mkv")
+    let first = d.host.episodes.entries[0].episode.id
+    let second = d.host.episodes.entries[1].episode.id
+    d.files.clear()
+    d.play_episode(second)
+    assert d.view.loading && d.switching_episode()
+    assert d.files.any { f => f is .Identify { path, .. } && path == .Some("/s/E2.mkv") }
+    verify(mut d, verified("b", "E2.mkv", 20), "E2.mkv")
+    assert last_load(d) == .Some("/s/E2.mkv")
+    d.files.clear()
+    d.play_episode(first)
+    assert d.files.any { f => f is .Identify { known, .. } && known == .Some(Stamp { bytes: 10, modified: 1 }) }
+    d.filed(.Unchanged { generation: d.generation })
+    assert last_load(d) == .Some("/s/E1.mkv")
+    assert d.presence.media == .Some(media_of("a", 10))
+}
+
+test "an episode that cannot be opened is marked and leaves the switch" {
+    let d = host_with_queue()
+    verify(mut d, verified("a", "E1.mkv", 10), "E1.mkv")
+    d.play_episode(d.host.episodes.entries[1].episode.id)
+    d.filed(.Unidentified { generation: d.generation, fault: .Unreadable })
+    d.refresh()
+    assert !d.switching_episode()
+    assert d.view.error == .Some("Couldn't open E2.mkv.")
+    assert d.view.file == .Some("E1.mkv")
+    assert d.presence.media == .Some(media_of("a", 10))
+    assert d.view.episodes is .Some(shown) && shown.rows[1].copy == .Some(.Unreadable)
+}
+
+test "cancelling the dialog that opens the next episode aborts the switch" {
+    let d = host_with_queue()
+    verify(mut d, verified("a", "E1.mkv", 10), "E1.mkv")
+    d.play_episode(d.host.episodes.entries[1].episode.id)
+    d.cancel_open()
+    assert !d.switching_episode() && !d.view.loading
+    assert d.view.file == .Some("E1.mkv")
+}
+
+test "a film opened by hand joins the queue after the current one" {
+    let d = host_with_queue()
+    verify(mut d, verified("a", "E1.mkv", 10), "E1.mkv")
+    d.open(.Some("/s/special.mkv"))
+    verify(mut d, verified("c", "special.mkv", 99), "special.mkv")
+    d.refresh()
+    assert d.view.episodes is .Some(shown) && shown.rows.len() == 4 && shown.rows[1].name == "special.mkv" && shown.rows[1].current
+}
+
+test "the film already open is the first of a new queue" {
+    let d = Desk.new(.En, 7)
+    d.view.role = .Host
+    d.open(.Some("/s/E1.mkv"))
+    verify(mut d, verified("a", "E1.mkv", 10), "E1.mkv")
+    d.files.clear()
+    d.find_episodes(.Files)
+    d.filed(.Found { scan: 1, wanted: .None, files: [file_of_bytes("E2.mkv", 20)] })
+    d.refresh()
+    assert d.view.episodes is .Some(shown) && shown.rows.len() == 2 && shown.rows[0].name == "E1.mkv" && shown.rows[0].current
+    assert !d.files.any { f => f is .Identify { .. } }
+    assert !d.view.loading
+}
+
+test "an empty folder explains itself and an old answer is ignored" {
+    let d = Desk.new(.En, 7)
+    d.view.role = .Host
+    d.find_episodes(.Folder)
+    d.filed(.NotFound { scan: 0, fault: .NoVideosInFolder })
+    assert d.view.error.is_none()
+    d.find_episodes(.Folder)
+    assert d.files.len() == 1
+    d.filed(.NotFound { scan: 1, fault: .NoVideosInFolder })
+    assert d.view.error == .Some(d.text().errors.no_videos_in_folder)
+    d.find_episodes(.Folder)
+    assert d.files.len() == 2
+}
+
+test "the next files are verified ahead, one at a time and never during a load" {
+    let d = host_with_queue()
+    d.files.clear()
+    d.pump_hashing()
+    assert d.pace is .Paused && d.hash_job() == 0
+    verify(mut d, verified("a", "E1.mkv", 10), "E1.mkv")
+    d.files.clear()
+    d.pump_hashing()
+    assert d.files.any { f => f is .Hash { path, job } && path == "/s/E2.mkv" && job == d.hash_job() }
+    d.filed(.HashProgress { job: d.hash_job(), verification: room.Verification { bytes: 1, total: 20 } })
+    d.refresh()
+    assert d.view.episodes is .Some(shown) && shown.rows[1].copy is .Some(.Checking(.Some(_)))
+    d.pump_hashing()
+    assert d.files.len() == 1
+    d.filed(.Hashed { job: d.hash_job(), file: .Some(verified("b", "E2.mkv", 20)) })
+    d.pump_hashing()
+    assert d.files.any { f => f is .Hash { path, .. } && path == "/s/E3.mkv" }
+    d.filed(.Hashed { job: d.hash_job(), file: .None })
+    d.pump_hashing()
+    d.refresh()
+    assert d.hash_job() == 0
+    assert d.view.episodes is .Some(shown) && shown.rows[2].copy == .Some(.Unreadable) && shown.rows[1].copy == .Some(.Ready)
+}
+
+priv fn told(mut d: Desk, media: room.Media, name: str, revision: u64, switching: bool) {
+    let state = room.Session.new().state
+    state.revision = revision
+    state.host.media = .Some(media.clone())
+    state.host.file_name = .Some(name.clone())
+    state.host.ready = true
+    state.host.duration = 60.0
+    state.host.episodes = true
+    if switching { state.episodes = .Some(room.EpisodeCursor { revision: 1, total: 1, current: .Some(1), previous: .None, next: .None, switching }) }
+    d.heard(.Message { message: room.Message.State(state), at: d.now })
+}
+
+priv fn guest_of(media: room.Media, name: str) -> Desk {
+    let d = Desk.new(.En, 7)
+    d.view.role = .Guest
+    d.view.connected = true
+    d.guest.on_connected(0.0)
+    told(mut d, media, name, 1, false)
+    d
+}
+
+test "a guest opens its own copy when the host changes the film" {
+    let d = guest_of(media_of("a", 10), "E1.mkv")
+    d.find_episodes(.Folder)
+    d.filed(.Found { scan: 1, wanted: .None, files: [file_of_bytes("E1.mkv", 10), file_of_bytes("E2.mkv", 20)] })
+    d.follow_host()
+    assert d.view.loading
+    verify(mut d, verified("a", "E1.mkv", 10), "E1.mkv")
+    assert last_load(d) == .Some("/s/E1.mkv")
+    d.files.clear()
+    d.follow_host()
+    assert d.files.is_empty()
+    told(mut d, media_of("b", 20), "E2.mkv", 2, false)
+    d.follow_host()
+    assert d.files.any { f => f is .Identify { path, .. } && path == .Some("/s/E2.mkv") }
+    verify(mut d, verified("c", "E2.mkv", 20), "E2.mkv")
+    assert last_load(d) == .Some("/s/E1.mkv")
+    d.files.clear()
+    d.follow_host()
+    assert d.files.is_empty() && !d.view.loading
+}
+
+test "a file that matches nothing is refused with an explanation" {
+    let d = guest_of(media_of("a", 10), "E1.mkv")
+    d.find_episodes(.Files)
+    d.filed(.Found { scan: 1, wanted: .None, files: [file_of_bytes("other.mkv", 999)] })
+    assert d.view.error == .Some(d.text().errors.no_matching_copies)
+}
+
+test "a guest that streams asks for the next film too" {
+    let d = guest_of(media_of("a", 10), "E1.mkv")
+    d.ask_for_stream()
+    assert d.shelf.follows_stream
+    d.stream.session = .Some(Holding { media: media_of("a", 10), digest: "d", stats: CacheStats {} })
+    d.view.stream.active = true
+    d.streams.clear()
+    told(mut d, media_of("b", 20), "E2.mkv", 2, true)
+    assert d.stream.session.is_none()
+    d.follow_host()
+    assert d.streams.any { o => o is .Offer { reuse, .. } && !reuse }
+}
+
+test "a refused reconnect is retried and an explicit stop holds for the next film" {
+    let d = guest_of(media_of("a", 10), "E1.mkv")
+    d.view.file = .Some("E1.mkv")
+    d.follow_stream()
+    d.stream.session = .Some(Holding { media: media_of("a", 10), digest: "d", stats: CacheStats {} })
+    d.stream_stopped(d.stream.id, false)
+    assert d.stream.session.is_some() && d.view.file == .Some("E1.mkv")
+    assert d.view.stream.phase is .Reconnecting
+    assert d.stream.reconnect_at.is_some()
+    d.stream_stopped(d.stream.id, true)
+    assert d.stream.session.is_none() && d.view.file.is_none()
+    told(mut d, media_of("b", 20), "E2.mkv", 2, false)
+    d.follow_host()
+    assert !d.view.stream.active
+}
+
+test "the host announces the new film before ending the old stream" {
+    let d = Desk.new(.En, 7)
+    d.view.role = .Host
+    d.view.connected = true
+    d.host.on_connected(0.0)
+    d.view.stream.active = true
+    let id = d.stream.id
+    d.lines.clear()
+    d.activate(verified("b", "E2.mkv", 20), "E2.mkv")
+    let announced: Option<u64> = .None
+    let stopped: Option<u64> = .None
+    let at: u64 = 0
+    for line in d.lines {
+        at += 1
+        if line is .Send(.State(state)) && state.host.media == .Some(media_of("b", 20)) && announced.is_none() { announced = .Some(at) }
+        if line is .Send(.StreamStop { id: ended, .. }) && ended == id { stopped = .Some(at) }
+    }
+    assert announced.is_some() && stopped.is_some()
+    assert (announced ?? 0) < (stopped ?? 0)
+}
+
+priv fn track(id: i64, kind: TrackKind, title: Option<str>, language: Option<str>, selected: bool) -> Track { Track { id, kind, title: title.clone(), language: language.clone(), selected } }
+
+test "the next episode keeps the equivalent track even with another id" {
+    let first: Vec<Track> = [
+        track(1, .Audio, .None, .Some("jpn"), false),
+        track(2, .Audio, .None, .Some("por"), true),
+        track(1, .Subtitle, .Some("Full"), .Some("eng"), true),
+    ]
+    let next: Vec<Track> = [
+        track(1, .Audio, .None, .Some("por"), false),
+        track(2, .Audio, .None, .Some("jpn"), true),
+        track(4, .Subtitle, .Some("Signs"), .Some("eng"), true),
+        track(5, .Subtitle, .Some("Full"), .Some("eng"), false),
+    ]
+    let d = Desk.new(.En, 7)
+    d.view.role = .Host
+    d.view.player.status.loaded = true
+    d.view.player.tracks = first
+    d.remember_tracks()
+    d.view.player.tracks = next
+    d.player.clear()
+    d.movie_loaded()
+    assert d.player.any { o => o is .AudioTrack(id) && id == 1 }
+    assert d.player.any { o => o is .SubtitleTrack(.Some(id)) && id == 5 }
+    d.player.clear()
+    d.movie_loaded()
+    assert d.player.is_empty()
+}
+
+test "unnamed tracks follow their position only among unnamed ones" {
+    let wanted = TrackChoice { title: .None, language: .None, index: 1 }
+    let plain: Vec<Track> = [track(1, .Audio, .None, .None, false), track(2, .Audio, .None, .None, true)]
+    assert equivalent(plain, .Audio, wanted) == .Some(2)
+    let named: Vec<Track> = [track(1, .Audio, .None, .None, false), track(2, .Audio, .None, .Some("eng"), false)]
+    assert equivalent(named, .Audio, wanted).is_none()
+}

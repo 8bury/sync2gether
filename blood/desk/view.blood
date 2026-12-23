@@ -12,6 +12,7 @@ pub struct Track {
     pub kind: TrackKind
     pub title: Option<str> = .None
     pub language: Option<str> = .None
+    pub external: Option<str> = .None
     pub selected: bool = false
 }
 
@@ -90,6 +91,43 @@ pub fn advise(link_bps: Option<u64>, file_bps: Option<u64>, remaining: u64) -> A
     .Prebuffer(std.num.max((missing * 8.0 / link).ceil().to_u64(), 1))
 }
 
+@derive(Copy, Eq)
+pub enum EpisodeCopy {
+    Ready
+    Checking(Option<room.Verification>)
+    Found
+    Missing
+    Different
+    Unreadable
+}
+
+@derive(Eq)
+pub struct EpisodeRow {
+    pub id: u64
+    pub name: str
+    pub current: bool = false
+    pub copy: Option<EpisodeCopy> = .None
+}
+
+@derive(Eq)
+pub struct EpisodesView {
+    pub rows: Vec<EpisodeRow> = []
+    pub previous: Option<u64> = .None
+    pub next: Option<u64> = .None
+    pub countdown: Option<f64> = .None
+    pub switching: bool = false
+    pub editable: bool = false
+    pub missing: Option<u64> = .None
+    pub peer_outdated: bool = false
+}
+
+pub fn EpisodesView.current(v: EpisodesView) -> Option<u64> { v.rows.find_index { row => row.current } }
+
+pub fn EpisodesView.name_of(v: EpisodesView, id: u64) -> Option<str> {
+    let at = v.rows.find_index { row => row.id == id }?
+    .Some(v.rows[at].name.clone())
+}
+
 @derive(Eq)
 pub struct View {
     pub role: Role = .Local
@@ -144,9 +182,11 @@ pub struct View {
     pub can_stream: bool = false
     pub peer_streaming: bool = false
     pub peer_web: bool = false
+    pub peer_subtitles: bool = false
     pub stream_invite: bool = false
     pub peer_outdated: bool = false
     pub shared_subtitle: Option<str> = .None
+    pub episodes: Option<EpisodesView> = .None
     pub language: words.Language = .En
 }
 
@@ -157,6 +197,17 @@ pub enum Command {
     ShareSubtitle
     ShareSubtitlePath(str)
     ClearSharedSubtitle
+    OpenLocalSubtitle
+    OpenLocalSubtitlePath(str)
+    AddEpisodes
+    AddEpisodeFolder
+    AddEpisodePaths(Vec<str>)
+    PickEpisodeFile(u64)
+    PlayEpisode(u64)
+    CancelCountdown
+    MoveEpisode { id: u64, to: u64 }
+    RemoveEpisode(u64)
+    ClearEpisodes
     StartStream
     StopStream
     Host { address: str, key: str }
@@ -192,7 +243,8 @@ pub enum PlayerOrder {
     NextSubtitle
     AudioTrack(i64)
     SubtitleTrack(Option<i64>)
-    AddSubtitle(str)
+    AddSubtitle { path: str, title: Option<str>, select: bool }
+    RemoveSubtitle(str)
 }
 
 @derive(Copy, Eq)
@@ -215,6 +267,7 @@ pub enum PlayerNews {
     Started { id: u64, at_ms: f64 }
     Missed { id: u64 }
     Fault(PlayerFault)
+    TrackRefused(PlayerFault)
     Gone(PlayerFault)
 }
 
@@ -227,8 +280,36 @@ pub enum RoomOrder {
     StopSearch
 }
 
+@derive(Copy, Eq)
+pub struct Stamp {
+    pub bytes: u64 = 0
+    pub modified: i64 = 0
+}
+
+pub struct FoundFile {
+    pub path: str
+    pub name: str
+    pub stamp: Stamp
+    pub subtitle: Option<str> = .None
+}
+
+pub enum EpisodeSource {
+    Files
+    Folder
+    Paths(Vec<str>)
+    FileOf { id: u64, name: str }
+}
+
+@derive(Copy, Eq)
+pub enum Pace { Paused, Gentle, Full }
+
 pub enum FileJob {
-    Identify { path: Option<str>, generation: u64 }
+    Identify { path: Option<str>, generation: u64, known: Option<Stamp> }
+    FindEpisodes { scan: u64, source: EpisodeSource }
+    Hash { job: u64, path: str }
+    WriteSubtitle { id: u64, text: str }
+    RemoveFile(str)
+    Warm(str)
     CancelIdentify
     LoadSubtitle { path: Option<str>, id: u64 }
     ExtractSubtitle { track: u8, id: u64 }
@@ -238,10 +319,15 @@ pub enum FileJob {
 @derive(Copy, Eq)
 pub enum FileFault { Unreadable, NotRegular, Changed, TooLarge, BadSubtitle }
 
+@derive(Copy, Eq)
+pub enum ScanFault { NoVideosInFolder, NoReadableVideos }
+
 pub struct Identified {
     pub path: str
     pub media: room.Media
     pub hashes: Vec<[u8; 32]>
+    pub stamp: Stamp = Stamp {}
+    pub subtitle: Option<str> = .None
 }
 
 pub struct SubtitleFile {
@@ -254,6 +340,7 @@ pub enum FileNews {
     Selected { generation: u64, name: str }
     Progress { generation: u64, verification: room.Verification }
     Identified { generation: u64, file: Identified }
+    Unchanged { generation: u64 }
     NothingPicked { generation: u64 }
     Unidentified { generation: u64, fault: FileFault }
     Subtitle { id: u64, file: SubtitleFile }
@@ -261,6 +348,11 @@ pub enum FileNews {
     BadSubtitle { id: u64, fault: FileFault }
     Extracted { id: u64, track: u8, chunks: Vec<room.SubtitleChunk> }
     NotExtracted { id: u64, track: u8 }
+    Found { scan: u64, wanted: Option<u64>, files: Vec<FoundFile> }
+    NotFound { scan: u64, fault: ScanFault }
+    HashProgress { job: u64, verification: room.Verification }
+    Hashed { job: u64, file: Option<Identified> }
+    Written { id: u64, path: Option<str> }
 }
 
 pub struct CacheStats {

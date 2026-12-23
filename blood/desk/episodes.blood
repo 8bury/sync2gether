@@ -1,0 +1,264 @@
+namespace desk
+
+pub fn Desk.switching_episode(d: Desk) -> bool {
+    match d.view.role {
+        .Host => d.host.episodes.is_switching(),
+        .Guest => d.guest.episode_cursor() is .Some(cursor) && cursor.switching,
+        .Local => false,
+    }
+}
+
+pub fn Desk.find_episodes(mut d: Desk, source: EpisodeSource) {
+    if d.view.role is .Local || d.shelf.picking { return }
+    d.shelf.picking = true
+    d.shelf.scan += 1
+    d.files.push(FileJob.FindEpisodes { scan: d.shelf.scan, source: source.clone() })
+}
+
+pub fn Desk.pick_episode_file(mut d: Desk, id: u64) {
+    if !(d.view.role is .Guest) { return }
+    if d.view.episodes is .Some(shown) && shown.name_of(id) is .Some(name) { d.find_episodes(.FileOf { id, name }) }
+}
+
+pub fn Desk.play_episode(mut d: Desk, id: u64) {
+    match d.view.role {
+        .Host => {
+            d.feed_host()
+            let _ = d.host.go_episode(id, d.now)
+            d.flush_host()
+        },
+        .Guest => {
+            d.feed_guest()
+            let _ = d.guest.request_episode(.Go(id), d.now)
+            d.flush_guest()
+        },
+        .Local => {},
+    }
+}
+
+pub fn Desk.cancel_countdown(mut d: Desk) {
+    match d.view.role {
+        .Host => {
+            let .Some(from) = d.host.episodes.current else { return }
+            d.feed_host()
+            let _ = d.host.cancel_episode_countdown(from, d.now)
+            d.flush_host()
+        },
+        .Guest => {
+            if d.guest.episode_cursor() is .Some(cursor) && cursor.current is .Some(from) {
+                let _ = d.guest.request_episode(.CancelCountdown(from), d.now)
+                d.flush_guest()
+            }
+        },
+        .Local => {},
+    }
+}
+
+pub fn Desk.move_episode(mut d: Desk, id: u64, to: u64) {
+    if !(d.view.role is .Host) { return }
+    d.feed_host()
+    let _ = d.host.move_episode(id, to, d.now)
+    d.flush_host()
+}
+
+pub fn Desk.remove_episode(mut d: Desk, id: u64) {
+    if !(d.view.role is .Host) { return }
+    d.feed_host()
+    if d.host.remove_episode(id, d.now) { d.shelf.files.retain { file => file.key != id } }
+    d.flush_host()
+}
+
+pub fn Desk.clear_episodes(mut d: Desk) {
+    if !(d.view.role is .Host) || d.view.loading { return }
+    d.feed_host()
+    d.host.clear_episodes(d.now)
+    d.flush_host()
+    d.shelf.hashing = .None
+    d.shelf.files.clear()
+}
+
+pub fn Desk.reset_episodes(mut d: Desk) {
+    d.shelf = Shelf { scan: d.shelf.scan + 1, last_job: d.shelf.last_job }
+    d.pages.clear()
+    d.warmed = .None
+}
+
+pub fn Desk.found_episodes(mut d: Desk, scan: u64, wanted: Option<u64>, found: Vec<FoundFile>) {
+    if scan != d.shelf.scan { return }
+    d.shelf.picking = false
+    if found.is_empty() { return }
+    d.view.error = .None
+    match d.view.role {
+        .Host => add_to_queue(mut d, found),
+        .Guest => add_copies(mut d, found, wanted),
+        .Local => {},
+    }
+}
+
+pub fn Desk.no_episodes(mut d: Desk, scan: u64, fault: ScanFault) {
+    if scan != d.shelf.scan { return }
+    d.shelf.picking = false
+    let text = d.text().errors
+    d.view.error = .Some(match fault {
+        .NoVideosInFolder => text.no_videos_in_folder,
+        .NoReadableVideos => text.no_readable_videos,
+    })
+}
+
+priv fn loaded_film(d: Desk) -> Option<Identified> {
+    let local = d.local_media.clone()?
+    let media = d.presence.media.clone()?
+    .Some(Identified { path: local.path, media, hashes: local.hashes, stamp: local.stamp, subtitle: local.subtitle })
+}
+
+priv fn shelved(key: u64, file: FoundFile, wanted: Option<u64>) -> ShelfFile {
+    ShelfFile { key, path: file.path.clone(), name: file.name.clone(), stamp: file.stamp, subtitle: file.subtitle.clone(), wanted }
+}
+
+priv fn queued_files(d: Desk, found: Vec<FoundFile>, loaded: Option<Identified>) -> Vec<FoundFile> {
+    let out: Vec<FoundFile> = []
+    if loaded is .Some(film) && d.local_media is .Some(local) && !found.any({ file => file.path == film.path }) {
+        out.push(FoundFile { path: film.path.clone(), name: local.name.clone(), stamp: film.stamp, subtitle: film.subtitle.clone() })
+    }
+    for file in found { if d.shelf.at_path(file.path).is_none() { out.push(file.clone()) } }
+    out
+}
+
+priv fn add_to_queue(mut d: Desk, found: Vec<FoundFile>) {
+    let loaded = if d.host.episodes.is_empty() { loaded_film(d) } else { Option<Identified>.None }
+    let files = queued_files(d, found, loaded)
+    if files.is_empty() { return }
+    let items: Vec<room.NewEpisode> = []
+    for file in files {
+        let hash: Option<str> = .None
+        if loaded is .Some(film) && film.path == file.path { hash = .Some(film.media.hash.clone()) }
+        items.push(room.NewEpisode { name: file.name.clone(), bytes: file.stamp.bytes, hash })
+    }
+    d.feed_host()
+    let ids = d.host.add_episodes(items, d.now)
+    if ids.len() < files.len() { d.view.error = .Some(d.text().errors.episodes_full) }
+    for i in 0..ids.len() {
+        d.shelf.files.push(shelved(ids[i], files[i], .None))
+        if loaded is .Some(film) && film.path == files[i].path {
+            d.shelf.remember(film)
+            let _ = d.host.set_current_episode(ids[i], d.now)
+        }
+    }
+    d.flush_host()
+    if d.host.episodes.current.is_some() || d.view.loading || ids.is_empty() { return }
+    let _ = d.host.set_current_episode(ids[0], d.now)
+    d.flush_host()
+    d.load_episode(ids[0])
+}
+
+pub fn Desk.load_episode(mut d: Desk, id: u64) {
+    d.stop_opening()
+    let .Some(at) = d.shelf.at(id) else {
+        let _ = d.host.episode_unavailable(id, d.now)
+        let _ = d.host.episode_switch_aborted(d.now)
+        return
+    }
+    let file = d.shelf.files[at].clone()
+    d.remember_choices()
+    d.stop_hashing_of(id)
+    d.open_as(.Some(file.path), .Some(id), if file.identity.is_some() { .Some(file.stamp) } else { Option<Stamp>.None })
+}
+
+pub fn Desk.opened_file(mut d: Desk, opening: Option<u64>, file: Identified) -> bool {
+    match d.view.role {
+        .Local => true,
+        .Host => {
+            if opening is .Some(id) {
+                d.shelf.remember(file)
+                let _ = d.host.episode_identified(id, file.media, d.now)
+            } else if !d.host.episodes.is_empty() {
+                queue_opened(mut d, file)
+            }
+            true
+        },
+        .Guest => {
+            if opening is .Some(_) {
+                d.shelf.remember(file)
+                let matches = d.found_media() is .Some(media) && media == file.media
+                d.shelf.handled = if matches { .Some(file.media.clone()) } else { Option<room.Media>.None }
+                return matches
+            }
+            remember_copy(mut d, file)
+            d.shelf.follows_stream = false
+            d.keep_current_copy()
+            true
+        },
+    }
+}
+
+priv fn as_found(d: Desk, file: Identified) -> FoundFile {
+    FoundFile { path: file.path.clone(), name: d.view.pending_file.clone() ?? "", stamp: file.stamp, subtitle: file.subtitle.clone() }
+}
+
+priv fn queue_opened(mut d: Desk, file: Identified) {
+    let id: Option<u64> = .None
+    if d.shelf.at_path(file.path) is .Some(at) {
+        id = .Some(d.shelf.files[at].key)
+    } else {
+        let found = as_found(d, file)
+        id = d.host.insert_episode(room.NewEpisode { name: found.name.clone(), bytes: file.media.bytes, hash: .Some(file.media.hash.clone()) }, d.now)
+        if id is .Some(key) { d.shelf.files.push(shelved(key, found, .None)) }
+    }
+    let .Some(key) = id else {
+        d.view.error = .Some(d.text().errors.episodes_full)
+        return
+    }
+    d.shelf.remember(file)
+    let _ = d.host.episode_identified(key, file.media, d.now)
+    let _ = d.host.set_current_episode(key, d.now)
+}
+
+pub fn Desk.opening_failed(mut d: Desk, key: u64) {
+    if d.shelf.at(key) is .Some(at) {
+        d.shelf.files[at].failed = true
+        d.shelf.files[at].identity = .None
+        d.view.error = .Some(words.fill(d.text().errors.episode_failed, d.shelf.files[at].name))
+    }
+    if !(d.view.role is .Host) { return d.shelf.reconsider() }
+    let _ = d.host.episode_unavailable(key, d.now)
+    let _ = d.host.episode_switch_aborted(d.now)
+}
+
+priv fn shelve(mut d: Desk, file: FoundFile, wanted: Option<u64>) {
+    d.shelf.last_key += 1
+    d.shelf.files.push(shelved(d.shelf.last_key, file, wanted))
+}
+
+priv fn remember_copy(mut d: Desk, file: Identified) {
+    if d.shelf.at_path(file.path).is_none() { shelve(mut d, as_found(d, file), .None) }
+    d.shelf.remember(file)
+}
+
+priv fn add_copies(mut d: Desk, found: Vec<FoundFile>, wanted: Option<u64>) {
+    let entries = d.known_episodes()
+    let useful = found.any { file => entries.any { e => e.bytes == file.stamp.bytes } }
+    if !entries.is_empty() && !useful { d.view.error = .Some(d.text().errors.no_matching_copies) }
+    for file in found {
+        let .Some(at) = d.shelf.at_path(file.path) else {
+            shelve(mut d, file, wanted)
+            continue
+        }
+        if wanted.is_some() { d.shelf.files[at].wanted = wanted }
+        if d.shelf.files[at].failed || d.shelf.files[at].stamp != file.stamp {
+            d.shelf.files[at].failed = false
+            d.shelf.files[at].identity = .None
+            d.shelf.files[at].stamp = file.stamp
+        }
+    }
+    d.shelf.reconsider()
+}
+
+pub fn Desk.warm_next(mut d: Desk) {
+    if !(d.view.role is .Host) || !d.view.stream.active || !d.host.guest_is_web() { return }
+    let .Some(next) = d.host.episodes.next() else { return }
+    let .Some(at) = d.shelf.at(next) else { return }
+    let path = d.shelf.files[at].path.clone()
+    if d.warmed is .Some(known) && known == path { return }
+    d.warmed = .Some(path.clone())
+    d.files.push(FileJob.Warm(path))
+}

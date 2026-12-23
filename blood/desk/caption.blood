@@ -1,0 +1,112 @@
+namespace desk
+
+@derive(Copy, Eq)
+pub enum CaptionChoice { Shared, Local, Other }
+
+pub struct Received {
+    pub id: u64
+    pub path: Option<str>
+    pub name: str
+    pub vtt: str
+}
+
+pub struct GuestCaption {
+    pub assembler: room.subtitle.Assembler
+    pub received: Option<Received> = .None
+    pub last_id: u64 = 0
+    pub local: Option<str> = .None
+    pub choice: CaptionChoice = .Shared
+}
+
+pub fn GuestCaption.follows_host(c: GuestCaption) -> bool { c.choice is .Shared }
+
+pub fn GuestCaption.forget_local(mut c: GuestCaption) {
+    c.local = .None
+    if c.choice is .Local { c.choice = .Shared }
+}
+
+pub fn Desk.receive_caption(mut d: Desk, move chunk: room.SubtitleChunk) {
+    if !(d.view.role is .Guest) { return }
+    let .Some(whole) = d.caption.assembler.push(move chunk) else { return }
+    if whole.track.is_some() { return }
+    if d.caption.received is .Some(old) && old.name == whole.name && old.vtt == whole.vtt { return }
+    if !(d.caption.choice is .Local) { d.caption.choice = .Shared }
+    drop_received(mut d)
+    d.caption.last_id += 1
+    d.files.push(FileJob.WriteSubtitle { id: d.caption.last_id, text: whole.vtt.clone() })
+    d.caption.received = .Some(Received { id: d.caption.last_id, path: .None, name: whole.name, vtt: whole.vtt })
+}
+
+pub fn Desk.caption_written(mut d: Desk, id: u64, path: Option<str>) {
+    if !(d.caption.received is .Some(received) && received.id == id) {
+        if path is .Some(stale) { d.files.push(FileJob.RemoveFile(stale.clone())) }
+        return
+    }
+    let .Some(written) = path else {
+        d.caption.received = .None
+        d.view.error = .Some(d.text().errors.subtitle_read_failed)
+        return
+    }
+    if std.mem.take(mut d.caption.received) is .Some(received) {
+        received.path = .Some(written.clone())
+        d.caption.received = .Some(received)
+    }
+    if d.view.player.status.loaded { add_received(mut d) }
+}
+
+priv fn add_received(mut d: Desk) {
+    if d.caption.received is .Some(received) && received.path is .Some(path) {
+        d.player.push(PlayerOrder.AddSubtitle { path: path.clone(), title: .Some(received.name.clone()), select: d.caption.choice is .Shared })
+    }
+}
+
+priv fn drop_received(mut d: Desk) {
+    if std.mem.take(mut d.caption.received) is .Some(received) && received.path is .Some(path) {
+        d.player.push(PlayerOrder.RemoveSubtitle(path.clone()))
+        d.files.push(FileJob.RemoveFile(path.clone()))
+    }
+}
+
+pub fn Desk.clear_caption(mut d: Desk) {
+    d.caption.assembler.clear()
+    drop_received(mut d)
+}
+
+pub fn Desk.reset_caption(mut d: Desk) {
+    d.clear_caption()
+    d.caption.local = .None
+    d.caption.choice = .Shared
+}
+
+priv fn add_local(mut d: Desk, path: str) { d.player.push(PlayerOrder.AddSubtitle { path: path.clone(), title: .None, select: true }) }
+
+pub fn Desk.restore_caption(mut d: Desk) {
+    add_received(mut d)
+    if d.caption.choice is .Local && d.caption.local is .Some(path) { add_local(mut d, path.clone()) }
+}
+
+pub fn Desk.use_local_subtitle(mut d: Desk, path: str) {
+    d.caption.choice = .Local
+    d.caption.local = .Some(path.clone())
+    add_local(mut d, path)
+}
+
+priv fn file_of(d: Desk, id: Option<i64>) -> Option<str> {
+    let wanted = id?
+    let at = d.view.player.tracks.find_index { track => track.kind is .Subtitle && track.id == wanted }?
+    d.view.player.tracks[at].external.clone()
+}
+
+pub fn Desk.chose_subtitle(mut d: Desk, id: Option<i64>) {
+    if !(d.view.role is .Guest) { return }
+    let file = file_of(d, id)
+    let received: Option<str> = .None
+    if d.caption.received is .Some(known) { received = known.path.clone() }
+    d.caption.choice = if file.is_some() && file == received {
+        .Shared
+    } else if file.is_some() && file == d.caption.local {
+        .Local
+    } else {
+        .Other
+    }
+}

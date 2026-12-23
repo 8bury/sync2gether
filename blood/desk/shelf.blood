@@ -1,0 +1,177 @@
+namespace desk
+
+priv const LOOKAHEAD: u64 = 3
+
+pub struct Identity {
+    pub media: room.Media
+    pub hashes: Vec<[u8; 32]>
+}
+
+pub struct ShelfFile {
+    pub key: u64
+    pub path: str
+    pub name: str
+    pub stamp: Stamp
+    pub subtitle: Option<str> = .None
+    pub identity: Option<Identity> = .None
+    pub failed: bool = false
+    pub wanted: Option<u64> = .None
+}
+
+@derive(Copy)
+pub struct HashJob {
+    pub id: u64
+    pub key: u64
+    pub progress: Option<room.Verification> = .None
+}
+
+pub struct Shelf {
+    pub files: Vec<ShelfFile> = []
+    pub last_key: u64 = 0
+    pub scan: u64 = 0
+    pub picking: bool = false
+    pub opening: Option<u64> = .None
+    pub follows_stream: bool = false
+    pub stream_attempts: u64 = 0
+    pub stream_after: Option<f64> = .None
+    pub handled: Option<room.Media> = .None
+    pub hashing: Option<HashJob> = .None
+    pub last_job: u64 = 0
+    pub share_subtitle: bool = false
+    pub audio: Option<TrackChoice> = .None
+    pub subtitle: SubtitleChoice = .Undecided
+}
+
+pub fn Shelf.at(s: Shelf, key: u64) -> Option<u64> { s.files.find_index { file => file.key == key } }
+
+pub fn Shelf.at_path(s: Shelf, path: str) -> Option<u64> { s.files.find_index { file => file.path == path } }
+
+pub fn Shelf.identified(s: Shelf, key: Option<u64>) -> Option<Identified> {
+    let file = s.files[s.at(key?)?].clone()
+    let identity = file.identity?
+    .Some(Identified { path: file.path, media: identity.media, hashes: identity.hashes, stamp: file.stamp, subtitle: file.subtitle })
+}
+
+pub fn Shelf.local_files(s: Shelf) -> Vec<room.LocalFile> {
+    let out: Vec<room.LocalFile> = []
+    for file in s.files {
+        let hash: Option<str> = .None
+        if file.identity is .Some(identity) { hash = .Some(identity.media.hash.clone()) }
+        out.push(room.LocalFile { local: file.key, bytes: file.stamp.bytes, hash, failed: file.failed })
+    }
+    out
+}
+
+pub fn Shelf.reconsider(mut s: Shelf) {
+    s.handled = .None
+    s.stream_attempts = 0
+    s.stream_after = .None
+}
+
+pub fn Shelf.remember(mut s: Shelf, file: Identified) {
+    let identity = Identity { media: file.media.clone(), hashes: file.hashes.clone() }
+    if s.at_path(file.path) is .Some(at) {
+        s.files[at].identity = .Some(identity)
+        s.files[at].stamp = file.stamp
+        s.files[at].failed = false
+    }
+}
+
+pub fn Desk.found_media(d: Desk) -> Option<room.Media> { if d.guest.snapshot is .Some(state) { state.host.media.clone() } else { .None } }
+
+pub fn Desk.known_episodes(d: Desk) -> Vec<room.Episode> {
+    if d.guest.episodes.revision.is_some() && d.guest.episode_cursor().is_some() { return d.guest.episodes.episodes().to_owned() }
+    let out: Vec<room.Episode> = []
+    if d.guest.snapshot is .Some(state) && state.host.media is .Some(media) && room.virtual_episode(media, state.host.file_name) is .Some(episode) {
+        out.push(episode)
+    }
+    out
+}
+
+priv fn host_file_to_hash(d: Desk) -> Option<u64> {
+    let start = d.host.episodes.index_of(d.host.episodes.current?)?
+    let seen: u64 = 0
+    for i in start..d.host.episodes.entries.len() {
+        if d.host.episodes.entries[i].unavailable { continue }
+        if seen == LOOKAHEAD { break }
+        seen += 1
+        let id = d.host.episodes.entries[i].episode.id
+        if d.shelf.at(id) is .Some(at) && d.shelf.files[at].identity.is_none() && !d.shelf.files[at].failed { return .Some(id) }
+    }
+    .None
+}
+
+priv fn guest_file_to_hash(d: Desk) -> Option<u64> {
+    if d.shelf.files.is_empty() { return .None }
+    let entries = d.known_episodes()
+    let current: Option<u64> = .None
+    if d.guest.episode_cursor() is .Some(cursor) { current = cursor.current }
+    let start: u64 = 0
+    if current is .Some(id) && entries.find_index({ e => e.id == id }) is .Some(at) { start = at }
+    let end = std.num.min(start + LOOKAHEAD, entries.len())
+    room.next_to_hash(entries[start..end], d.shelf.local_files(), current)
+}
+
+pub fn Desk.next_file_to_hash(d: Desk) -> Option<u64> {
+    match d.view.role {
+        .Host => host_file_to_hash(d),
+        .Guest => guest_file_to_hash(d),
+        .Local => .None,
+    }
+}
+
+priv fn hashing_pace(d: Desk) -> Pace {
+    if d.view.loading { return .Paused }
+    if !d.view.connected { return .Full }
+    let .Some(state) = d.snapshot else { return .Full }
+    let switching = state.episodes is .Some(cursor) && cursor.switching
+    if state.waiting_buffer || state.host.buffering || state.guest.buffering || state.transition.is_some() || switching { return .Paused }
+    if state.paused { .Full } else { .Gentle }
+}
+
+pub fn Desk.pump_hashing(mut d: Desk) {
+    d.pace = hashing_pace(d)
+    let wanted = d.next_file_to_hash()
+    if d.shelf.hashing is .Some(job) && wanted == .Some(job.key) { return }
+    d.shelf.hashing = .None
+    let .Some(key) = wanted else { return }
+    if d.pace is .Paused { return }
+    let .Some(at) = d.shelf.at(key) else { return }
+    d.shelf.last_job += 1
+    d.shelf.hashing = .Some(HashJob { id: d.shelf.last_job, key })
+    d.files.push(FileJob.Hash { job: d.shelf.last_job, path: d.shelf.files[at].path.clone() })
+}
+
+pub fn Desk.hash_job(d: Desk) -> u64 {
+    match d.shelf.hashing {
+        .Some(job) => job.id,
+        .None => 0,
+    }
+}
+
+pub fn Desk.stop_hashing_of(mut d: Desk, key: u64) {
+    if d.shelf.hashing is .Some(job) && job.key == key { d.shelf.hashing = .None }
+}
+
+pub fn Desk.hash_progress(mut d: Desk, id: u64, verification: room.Verification) {
+    if d.shelf.hashing is .Some(job) && job.id == id { d.shelf.hashing = .Some(HashJob { progress: .Some(verification), ..job }) }
+}
+
+pub fn Desk.hashed(mut d: Desk, id: u64, found: Option<Identified>) {
+    let .Some(job) = d.shelf.hashing else { return }
+    if job.id != id { return }
+    d.shelf.hashing = .None
+    let .Some(at) = d.shelf.at(job.key) else { return }
+    d.shelf.files[at].failed = found.is_none()
+    if found is .Some(file) {
+        d.shelf.files[at].stamp = file.stamp
+        d.shelf.files[at].identity = .Some(Identity { media: file.media.clone(), hashes: file.hashes.clone() })
+    }
+    if !(d.view.role is .Host) { return }
+    d.feed_host()
+    let _ = match found {
+        .Some(file) => d.host.episode_identified(job.key, file.media, d.now),
+        .None => d.host.episode_unavailable(job.key, d.now),
+    }
+    d.flush_host()
+}

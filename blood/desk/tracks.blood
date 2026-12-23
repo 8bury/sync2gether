@@ -1,0 +1,67 @@
+namespace desk
+
+pub struct TrackChoice {
+    pub title: Option<str>
+    pub language: Option<str>
+    pub index: u64
+}
+
+pub enum SubtitleChoice { Undecided, Hidden, Shown(TrackChoice) }
+
+priv fn choice(tracks: Vec<Track>, kind: TrackKind) -> Option<TrackChoice> {
+    let index: u64 = 0
+    for track in tracks {
+        if track.kind != kind { continue }
+        if track.selected { return .Some(TrackChoice { title: track.title.clone(), language: track.language.clone(), index }) }
+        index += 1
+    }
+    .None
+}
+
+priv fn equivalent(tracks: Vec<Track>, kind: TrackKind, wanted: TrackChoice) -> Option<i64> {
+    let named = wanted.title.is_some() || wanted.language.is_some()
+    let same = tracks.filter { track => track.kind == kind }
+    if named {
+        for track in same { if track.title == wanted.title && track.language == wanted.language { return .Some(track.id) } }
+        if wanted.language.is_none() { return .None }
+        for track in same { if track.language == wanted.language { return .Some(track.id) } }
+        return .None
+    }
+    if wanted.index >= same.len() { return .None }
+    if same[wanted.index].title.is_some() || same[wanted.index].language.is_some() { return .None }
+    .Some(same[wanted.index].id)
+}
+
+pub fn Desk.remember_choices(mut d: Desk) {
+    if d.view.shared_subtitle.is_some() { d.shelf.share_subtitle = true }
+    d.remember_tracks()
+}
+
+pub fn Desk.remember_tracks(mut d: Desk) {
+    let tracks = d.view.player.tracks.clone()
+    if !d.view.player.status.loaded || tracks.is_empty() { return }
+    d.shelf.audio = choice(tracks, .Audio)
+    let has_subtitles = tracks.any { track => track.kind is .Subtitle }
+    let outside = tracks.any { track => track.kind is .Subtitle && track.selected && track.external.is_some() }
+    let follows_host = d.view.role is .Guest && d.caption.follows_host()
+    d.shelf.subtitle = .Undecided
+    if follows_host || !has_subtitles || outside { return }
+    d.shelf.subtitle = match choice(tracks, .Subtitle) {
+        .Some(shown) => .Shown(shown),
+        .None => .Hidden,
+    }
+}
+
+pub fn Desk.movie_loaded(mut d: Desk) {
+    let tracks = d.view.player.tracks.clone()
+    if std.mem.take(mut d.shelf.audio) is .Some(wanted) && equivalent(tracks, .Audio, wanted) is .Some(id) { d.player.push(PlayerOrder.AudioTrack(id)) }
+    match std.mem.replace(mut d.shelf.subtitle, SubtitleChoice.Undecided) {
+        .Undecided => {},
+        .Hidden => d.player.push(PlayerOrder.SubtitleTrack(.None)),
+        .Shown(wanted) => if equivalent(tracks, .Subtitle, wanted) is .Some(id) { d.player.push(PlayerOrder.SubtitleTrack(.Some(id))) },
+    }
+    if d.view.role is .Guest { return d.restore_caption() }
+    let shares = std.mem.replace(mut d.shelf.share_subtitle, false)
+    if !shares { return }
+    if d.host.episodes.current is .Some(id) && d.shelf.at(id) is .Some(at) && d.shelf.files[at].subtitle is .Some(path) { d.share_subtitle(.Some(path.clone())) }
+}

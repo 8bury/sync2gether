@@ -16,7 +16,8 @@ priv fn stop_loading(mut d: Desk) {
     d.view.verification = .None
 }
 
-pub fn Desk.cancel_open(mut d: Desk) {
+pub fn Desk.stop_opening(mut d: Desk) {
+    d.shelf.opening = .None
     if d.view.loading {
         d.files.push(FileJob.CancelIdentify)
         restore(mut d)
@@ -24,24 +25,38 @@ pub fn Desk.cancel_open(mut d: Desk) {
     stop_loading(mut d)
 }
 
-pub fn Desk.open(mut d: Desk, path: Option<str>) {
+pub fn Desk.cancel_open(mut d: Desk) {
+    let opening = d.shelf.opening
+    d.stop_opening()
+    if opening.is_none() { return }
+    if !(d.view.role is .Host) { return d.keep_current_copy() }
+    d.feed_host()
+    let _ = d.host.episode_switch_aborted(d.now)
+    d.flush_host()
+}
+
+pub fn Desk.open(mut d: Desk, path: Option<str>) { d.open_as(path, .None, .None) }
+
+pub fn Desk.open_as(mut d: Desk, path: Option<str>, episode: Option<u64>, known: Option<Stamp>) {
     if d.view.loading { return }
+    d.shelf.opening = episode
+    let keeps_watching = episode.is_some() && d.switching_episode()
     d.kept = .Some(Kept { presence: d.presence.clone(), watching: d.view.watching, media: d.watched() })
     d.new_generation()
     d.view.loading = true
-    d.set_watching(false, .None)
+    if !keeps_watching { d.set_watching(false, .None) }
     d.host.reset_buffer_latch()
     d.guest.reset_buffer_latch()
     d.view.error = .None
     d.view.pending_file = .None
     d.view.verification = .None
-    d.files.push(FileJob.Identify { path: path.clone(), generation: d.generation })
+    d.files.push(FileJob.Identify { path: path.clone(), generation: d.generation, known })
     if d.view.role is .Host {
         d.feed_host()
         d.host.begin_loading(d.generation, d.now)
         return d.flush_host()
     }
-    d.control(.Pause)
+    if !keeps_watching { d.control(.Pause) }
     d.reset_operation()
     d.presence.ready = false
     d.presence.media = .None
@@ -50,14 +65,21 @@ pub fn Desk.open(mut d: Desk, path: Option<str>) {
     d.presence.verification = .None
 }
 
-priv fn load(mut d: Desk, file: Identified) {
+pub fn Desk.activate(mut d: Desk, file: Identified, name: str) {
+    let watching = d.view.watching && d.switching_episode()
+    let hosting = d.view.role is .Host
     d.kept = .None
     d.leftover = false
-    d.stop_stream(true)
-    d.clear_shared_subtitle(d.view.role is .Host)
+    let stopped = d.end_stream()
+    if !hosting { d.announce_stream_end(stopped) }
+    d.clear_shared_subtitle(hosting)
+    d.caption.forget_local()
     d.clear_embedded()
-    d.local_media = .Some(LocalMedia { path: file.path.clone(), hashes: file.hashes.clone() })
-    if d.view.role is .Host {
+    d.local_media = .Some(LocalMedia { path: file.path.clone(), name: name.clone(), stamp: file.stamp, subtitle: file.subtitle.clone(), hashes: file.hashes.clone() })
+    d.presence.file_name = .Some(name.clone())
+    d.presence.loading = false
+    d.presence.verification = .None
+    if hosting {
         d.feed_host()
         d.host.set_media_loaded(file.media.clone(), d.now)
         d.flush_host()
@@ -67,9 +89,21 @@ priv fn load(mut d: Desk, file: Identified) {
         d.presence.ready = false
         d.presence.streaming = false
     }
-    d.view.file = std.mem.take(mut d.view.pending_file)
+    if watching { d.set_watching(true, .Some(file.media.clone())) }
+    if hosting && stopped.is_some() {
+        d.host.publish(d.now)
+        d.flush_host()
+        d.announce_stream_end(stopped)
+    }
+    d.view.file = .Some(name.clone())
     d.view.player = Playing {}
     d.player.push(PlayerOrder.Load { path: file.path.clone(), generation: d.generation })
+}
+
+priv fn finish(mut d: Desk, opening: Option<u64>, file: Identified) {
+    if !d.opened_file(opening, file) { return restore(mut d) }
+    let name = std.mem.take(mut d.view.pending_file) ?? ""
+    d.activate(file, name)
 }
 
 priv fn file_generation(news: FileNews) -> Option<u64> {
@@ -77,14 +111,26 @@ priv fn file_generation(news: FileNews) -> Option<u64> {
         .Selected { generation, .. } => .Some(generation),
         .Progress { generation, .. } => .Some(generation),
         .Identified { generation, .. } => .Some(generation),
+        .Unchanged { generation } => .Some(generation),
         .NothingPicked { generation } => .Some(generation),
         .Unidentified { generation, .. } => .Some(generation),
         _ => .None,
     }
 }
 
+priv fn aside(mut d: Desk, news: FileNews) {
+    match news {
+        .Found { scan, wanted, files } => d.found_episodes(scan, wanted, files.clone()),
+        .NotFound { scan, fault } => d.no_episodes(scan, fault),
+        .HashProgress { job, verification } => d.hash_progress(job, verification),
+        .Hashed { job, file } => d.hashed(job, file),
+        .Written { id, path } => d.caption_written(id, path),
+        _ => d.subtitled(news),
+    }
+}
+
 pub fn Desk.filed(mut d: Desk, news: FileNews) {
-    let .Some(generation) = file_generation(news) else { return d.subtitled(news) }
+    let .Some(generation) = file_generation(news) else { return aside(mut d, news) }
     if !d.view.loading || generation != d.generation { return }
     match news {
         .Selected { name, .. } => {
@@ -97,10 +143,17 @@ pub fn Desk.filed(mut d: Desk, news: FileNews) {
             d.presence.verification = .Some(verification)
             return
         },
-        .Identified { file, .. } => load(mut d, file),
+        _ => {},
+    }
+    let opening = d.shelf.opening
+    d.shelf.opening = .None
+    match news {
+        .Identified { file, .. } => finish(mut d, opening, file),
+        .Unchanged { .. } => if d.shelf.identified(opening) is .Some(file) { finish(mut d, opening, file) } else { restore(mut d) },
         .Unidentified { .. } => {
             d.view.error = .Some(d.text().errors.verify_failed)
             restore(mut d)
+            if opening is .Some(key) { d.opening_failed(key) }
         },
         _ => restore(mut d),
     }

@@ -13,6 +13,7 @@ priv fn show_peer(mut v: View, peer: room.Presence) {
     v.peer_streaming = peer.streaming
     v.peer_stream = peer.stream_progress.clone()
     v.peer_web = peer.web_guest || peer.web_host
+    v.peer_subtitles = peer.subtitles
     v.stream_invite = peer.stream_invite
 }
 
@@ -96,5 +97,6 @@ pub fn Desk.refresh(mut d: Desk) {
     let clock = if d.view.role is .Host { d.host.clock.clone() } else { d.guest.clock.clone() }
     d.view.rtt_ms = clock.rtt_ms
     if d.snapshot.clone() is .Some(state) { show_state(mut d, state, clock) }
+    d.view.episodes = d.episodes_view()
     d.view.status = status_of(d)
 }

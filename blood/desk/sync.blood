@@ -42,9 +42,10 @@ pub fn Desk.flush_host(mut d: Desk) {
     d.view.last_start_id = d.host.driver.last_start_id
     let done = d.view.stream.phase is .Complete
     if done && d.host.snapshot is .Some(state) && guest_switched(state) { d.stop_stream(false) }
+    let load: Option<u64> = .None
     for output in move outputs {
         match move output {
-            .Send(message) => d.send(message),
+            .Send(message) => if message is .Episodes(_) { d.pages.push(message) } else { d.send(message) },
             .Player(command) => order(mut d, command),
             .Notice(notice) => {
                 let text = d.text().errors
@@ -60,8 +61,10 @@ pub fn Desk.flush_host(mut d: Desk) {
             .WebStreamOffer(offer) => d.stream_offered(offer),
             .StreamStop { id, ended } => d.stream_stopped(id, ended),
             .SubtitleRequest { track } => d.wants_embedded(track),
+            .LoadEpisode { id } => load = .Some(id),
         }
     }
+    if load is .Some(id) { d.load_episode(id) }
 }
 
 priv fn progress(t: Telemetry) -> room.StreamProgress {
@@ -100,6 +103,7 @@ pub fn Desk.feed_guest(mut d: Desk) {
     d.guest.presence.streaming = stream.active || holding
     d.guest.presence.web_stream = false
     d.guest.presence.web_remux = false
+    d.guest.presence.subtitles = true
     d.guest.presence.stream_progress = if holding || (stream.active && !stream.is_sender) { .Some(progress(stream)) } else { .None }
 }
 
@@ -116,7 +120,7 @@ pub fn Desk.flush_guest(mut d: Desk) {
         && d.guest.snapshot is .Some(state)
         && state.host.media is .Some(media)
         && media != session.media
-    if switched { d.stop_stream(false) }
+    if switched { d.leave_streamed_movie() }
     for output in move outputs {
         match move output {
             .Send(message) => d.send(message),
@@ -132,7 +136,9 @@ pub fn Desk.flush_guest(mut d: Desk) {
             .Disconnect => d.disconnected(),
             .WebStreamAnswer(answer) => d.stream_answered(answer),
             .StreamStop { id, ended } => d.stream_stopped(id, ended),
-            .SubtitleChunk(_) | .SubtitleClear | .SubtitleFailed { .. } => {},
+            .SubtitleChunk(chunk) => d.receive_caption(move chunk),
+            .SubtitleClear => d.clear_caption(),
+            .SubtitleFailed { .. } => {},
         }
     }
 }
@@ -188,6 +194,7 @@ priv fn note_player(mut d: Desk, news: PlayerNews) {
     match news {
         .Status { playing } => if playing.status.generation == d.generation { d.view.player = playing.clone() },
         .Fault(fault) => d.view.error = .Some(fault_text(fault, text)),
+        .TrackRefused(fault) => d.view.error = .Some(fault_text(fault, text)),
         .Gone(fault) => d.fatal_error = .Some(fault_text(fault, text)),
         _ => {},
     }
@@ -203,7 +210,12 @@ priv fn local_player(mut d: Desk, news: PlayerNews) {
     if news is .Fault(_) | .Gone(_) { d.control(.Pause) }
 }
 
+priv fn just_loaded(d: Desk, news: PlayerNews) -> bool {
+    news is .Status { playing } && playing.status.generation == d.generation && playing.status.loaded && !d.view.player.status.loaded
+}
+
 pub fn Desk.played(mut d: Desk, news: PlayerNews) {
+    let loaded = just_loaded(d, news)
     match d.view.role {
         .Host => {
             d.feed_host()
@@ -213,9 +225,11 @@ pub fn Desk.played(mut d: Desk, news: PlayerNews) {
                 .Prepared { id } => d.host.player_prepared(id, d.now),
                 .Started { id, at_ms } => d.host.player_started(id, at_ms, d.now),
                 .Missed { id } => d.host.player_missed(id, d.now),
+                .TrackRefused(_) => {},
                 .Gone(_) => d.host.player_unavailable(d.now),
                 .Fault(_) => d.host.player_error(d.now),
             }
+            if loaded { d.movie_loaded() }
             d.flush_host()
         },
         .Guest => {
@@ -226,9 +240,11 @@ pub fn Desk.played(mut d: Desk, news: PlayerNews) {
                 .Prepared { id } => d.guest.player_prepared(id, d.now),
                 .Started { id, at_ms } => d.guest.player_started(id, at_ms, d.now),
                 .Missed { id } => d.guest.player_missed(id, d.now),
+                .TrackRefused(_) => {},
                 .Gone(_) => d.guest.player_unavailable(d.now),
                 .Fault(_) => d.guest.player_error(d.now),
             }
+            if loaded { d.movie_loaded() }
             d.flush_guest()
         },
         .Local => local_player(mut d, news),

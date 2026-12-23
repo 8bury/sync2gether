@@ -7,10 +7,17 @@ pub struct Work {
 
 priv const PROGRESS_NS: u64 = 100_000_000
 
-priv fn chosen(path: Option<str>, title: str, subtitles: bool, turn: u64) -> Option<str> needs { dialog.Portal } {
+pub struct Places {
+    pub config: Option<str>
+    pub cache: str
+}
+
+priv const NEVER: u64 = 18_446_744_073_709_551_615
+
+priv fn chosen(path: Option<str>, title: str, wanted: dialog.Wanted, turn: u64) -> Option<str> needs { dialog.Portal } {
     if path is .Some(given) { return .Some(given.clone()) }
-    match dialog.choose(title, subtitles, turn) {
-        .Picked(picked) => .Some(picked),
+    match dialog.choose(title, wanted, turn) {
+        .Picked(picked) => .Some(picked[0].clone()),
         _ => .None,
     }
 }
@@ -20,13 +27,15 @@ pub fn dismiss(cancelled: std.sync.Atomic<u64>, turn: u64) needs { dialog.Portal
     dialog.dismiss(turn)
 }
 
-priv fn open_film(path: Option<str>, turn: u64, text: words.Strings, cancelled: std.sync.Atomic<u64>, say: |desk.FileNews| -> ()) needs { dialog.Portal, std.sys.Fs, std.sys.Clock } {
+priv fn open_film(path: Option<str>, turn: u64, known: Option<desk.Stamp>, language: words.Language, cancelled: std.sync.Atomic<u64>, say: |desk.FileNews| -> ()) needs { dialog.Portal, std.sys.Fs, std.sys.Clock } {
+    let text = language.text()
     let gone = cancelled.load(.Acquire) >= turn
     if gone { return }
-    let picked = chosen(path, text.errors.pick_title, false, turn)
+    let picked = chosen(path, text.errors.pick_title, .Film, turn)
     if cancelled.load(.Acquire) >= turn { return }
     let .Some(film) = picked else { return say(.NothingPicked { generation: turn }) }
     say(.Selected { generation: turn, name: display_name(film, text.errors.local_file) })
+    if known.is_some() && stamp_of(film) == known { return say(.Unchanged { generation: turn }) }
     let last: Option<u64> = .None
     let found = try identify(film) { bytes, total =>
         let now = std.sys.Clock.now()
@@ -41,29 +50,80 @@ priv fn open_film(path: Option<str>, turn: u64, text: words.Strings, cancelled: 
         cancelled.load(.Acquire) < turn
     }
     match found {
-        .Ok(.Some(file)) => say(.Identified { generation: turn, file }),
+        .Ok(.Some(file)) => {
+            let subtitle = subtitle_beside(file.path, language)
+            say(.Identified { generation: turn, file: desk.Identified { subtitle, ..file } })
+        },
         .Err(Trouble { fault }) => say(.Unidentified { generation: turn, fault }),
         .Ok(.None) => {},
     }
 }
 
 priv fn open_subtitle(path: Option<str>, id: u64, text: words.Strings, say: |desk.FileNews| -> ()) needs { dialog.Portal, std.sys.Fs } {
-    let .Some(picked) = chosen(path, text.errors.pick_subtitle_title, true, 18_446_744_073_709_551_615) else { return say(.NoSubtitle { id }) }
+    let .Some(picked) = chosen(path, text.errors.pick_subtitle_title, .Subtitle, NEVER) else { return say(.NoSubtitle { id }) }
     match (try subtitle(picked, id, text.errors.local_file)) {
         .Ok(file) => say(.Subtitle { id, file }),
         .Err(Trouble { fault }) => say(.BadSubtitle { id, fault }),
     }
 }
 
-pub fn run(work: Work, config: Option<str>, cancelled: std.sync.Atomic<u64>, say: |desk.FileNews| -> ()) needs { dialog.Portal, std.sys.Fs, std.sys.Clock } {
-    let text = work.language.text()
-    match work.job {
-        .Identify { path, generation } => open_film(path, generation, text, cancelled, say),
-        .CancelIdentify => {},
-        .LoadSubtitle { path, id } => open_subtitle(path, id, text, say),
-        .ExtractSubtitle { track, id } => say(.NotExtracted { id, track }),
-        .SaveLanguage(language) => {
-            if config is .Some(dir) { let _ = try save_language(dir, language) }
+priv fn find_episodes(scan: u64, source: desk.EpisodeSource, language: words.Language, say: |desk.FileNews| -> ()) needs { dialog.Portal, std.sys.Fs } {
+    let text = language.text().errors
+    let wanted: Option<u64> = .None
+    let picked = match source {
+        .Paths(paths) => dialog.Choice.Picked(paths.clone()),
+        .Files => dialog.choose(text.pick_episodes_title, .Videos, NEVER),
+        .Folder => dialog.choose(text.pick_folder_title, .Folder, NEVER),
+        .FileOf { id, name } => {
+            wanted = .Some(id)
+            dialog.choose(name, .Video, NEVER)
         },
+    }
+    let .Picked(paths) = picked else { return say(.Found { scan, wanted, files: [] }) }
+    let files = find(paths, language)
+    if files.is_empty() && !paths.is_empty() {
+        return say(.NotFound { scan, fault: if all_folders(paths) { .NoVideosInFolder } else { .NoReadableVideos } })
+    }
+    say(.Found { scan, wanted, files })
+}
+
+priv fn received_prefix() -> str { "received-${std.os.current_pid()}-" }
+
+pub fn write_received(cache: str, id: u64, text: str) -> Option<str> needs { std.sys.Fs } {
+    let dir = "${cache}/subtitles"
+    let _ = try std.sys.Fs.make_dir_all(cache)
+    let _ = try std.sys.Fs.create_dir_mode(dir, 0o700)
+    let path = "${dir}/${received_prefix()}${id}.vtt"
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .Truncate, 0o600) catch { _ => return .None }
+    let wrote = (try std.sys.Fs.write_all(fd, std.bytes.of_str(text))).is_ok()
+    std.sys.Fs.close_quiet(fd)
+    if wrote { .Some(path) } else { .None }
+}
+
+pub fn forget_received(cache: str) needs { std.sys.Fs } {
+    let dir = "${cache}/subtitles"
+    for entry in std.sys.Fs.list(dir) ?? [] { if entry.name.starts_with(received_prefix()) { let _ = try std.sys.Fs.remove("${dir}/${entry.name}") } }
+}
+
+pub fn asks_someone(job: desk.FileJob) -> bool {
+    match job {
+        .LoadSubtitle { path, .. } => path.is_none(),
+        .FindEpisodes { source, .. } => !(source is .Paths(_)),
+        _ => false,
+    }
+}
+
+pub fn run(work: Work, places: Places, cancelled: std.sync.Atomic<u64>, say: |desk.FileNews| -> ()) needs { dialog.Portal, std.sys.Fs, std.sys.Clock } {
+    match work.job {
+        .Identify { path, generation, known } => open_film(path, generation, known, work.language, cancelled, say),
+        .LoadSubtitle { path, id } => open_subtitle(path, id, work.language.text(), say),
+        .FindEpisodes { scan, source } => find_episodes(scan, source, work.language, say),
+        .ExtractSubtitle { track, id } => say(.NotExtracted { id, track }),
+        .WriteSubtitle { id, text } => say(.Written { id, path: write_received(places.cache, id, text) }),
+        .RemoveFile(path) => { let _ = try std.sys.Fs.remove(path) },
+        .SaveLanguage(language) => {
+            if places.config is .Some(dir) { let _ = try save_language(dir, language) }
+        },
+        .CancelIdentify | .Hash { .. } | .Warm(_) => {},
     }
 }

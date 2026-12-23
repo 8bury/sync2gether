@@ -10,6 +10,7 @@ pub struct Strings {
     pub copies: Copies
     pub stream: Stream
     pub player: Player
+    pub episodes: Episodes
     pub status: Status
     pub states: States
     pub demo: Demo
@@ -67,6 +68,8 @@ pub struct Settings {
     pub seek: str
     pub fullscreen: str
     pub mute: str
+    pub previous_episode: str
+    pub next_episode: str
 }
 
 pub struct Home {
@@ -297,6 +300,38 @@ pub struct Player {
     pub room_details: str
 }
 
+pub struct Episodes {
+    pub title: str
+    pub position: str
+    pub add_files: str
+    pub add_folder: str
+    pub use_my_files: str
+    pub choose_several: str
+    pub previous: str
+    pub next: str
+    pub play_now: str
+    pub countdown: str
+    pub loading_next: str
+    pub waiting_peer: str
+    pub watching_badge: str
+    pub selected_badge: str
+    pub copy_ready: str
+    pub copy_checking: str
+    pub copy_found: str
+    pub copy_missing: str
+    pub copy_different: str
+    pub copy_unreadable: str
+    pub missing_title: str
+    pub pick_file: str
+    pub move_up: str
+    pub move_down: str
+    pub remove: str
+    pub clear: str
+    pub peer_outdated: str
+    pub drop_hint: str
+    pub drop_hint_guest: str
+}
+
 pub struct Status {
     pub room_open: str
     pub awaiting_host: str
@@ -332,6 +367,9 @@ pub struct States {
     pub reconnecting: str
     pub peer_left: str
     pub room_closed: str
+    pub episodes: str
+    pub episode_countdown: str
+    pub episode_missing: str
 }
 
 pub struct Demo {
@@ -342,6 +380,7 @@ pub struct Demo {
     pub peer_file: str
     pub peer_other_file: str
     pub subtitle: str
+    pub episodes: [str; 4]
     pub error: str
 }
 
@@ -357,6 +396,13 @@ pub struct Errors {
     pub subtitle_too_large: str
     pub subtitle_invalid: str
     pub subtitle_read_failed: str
+    pub pick_episodes_title: str
+    pub pick_folder_title: str
+    pub no_videos_in_folder: str
+    pub no_readable_videos: str
+    pub episodes_full: str
+    pub episode_failed: str
+    pub no_matching_copies: str
     pub verification_cancelled: str
     pub app_closed: str
     pub verify_failed: str

@@ -24,6 +24,13 @@ pub fn display_name(path: str, fallback: str) -> str {
     if name.trim().is_empty() { fallback.clone() } else { name }
 }
 
+priv fn stamp_from(seen: std.sys.Stat) -> desk.Stamp { desk.Stamp { bytes: seen.len, modified: seen.modified.ns } }
+
+pub fn stamp_of(path: str) -> Option<desk.Stamp> needs { std.sys.Fs } {
+    let seen = (try regular(path)).ok()?
+    .Some(stamp_from(seen))
+}
+
 priv fn regular(path: str) -> std.sys.Stat needs { std.sys.Fs } fails { Trouble } {
     let seen = std.sys.Fs.stat(path) catch { _ => fail unreadable() }
     if seen.kind != std.sys.FileKind.File { fail Trouble { fault: .NotRegular } }
@@ -31,8 +38,8 @@ priv fn regular(path: str) -> std.sys.Stat needs { std.sys.Fs } fails { Trouble 
 }
 
 pub fn identify(path: str, step: |u64, u64| -> bool) -> Option<desk.Identified> needs { std.sys.Fs } fails { Trouble } {
-    let before = regular(path)?
     let full = std.sys.Fs.resolve(path) catch { _ => fail unreadable() }
+    let before = regular(full)?
     let fd = std.sys.Fs.open(full, .Read) catch { _ => fail unreadable() }
     defer std.sys.Fs.close_quiet(fd)
     let id = room.Identifier.new(room.CHUNK_SIZE)
@@ -51,7 +58,7 @@ pub fn identify(path: str, step: |u64, u64| -> bool) -> Option<desk.Identified> 
     let after = std.sys.Fs.stat_fd(fd) catch { _ => fail unreadable() }
     if done != before.len || after.len != before.len || after.modified != before.modified { fail Trouble { fault: .Changed } }
     let (media, hashes) = id.finish()
-    .Some(desk.Identified { path: full, media, hashes })
+    .Some(desk.Identified { path: full, media, hashes, stamp: stamp_from(before) })
 }
 
 pub fn subtitle(path: str, id: u64, fallback: str) -> desk.SubtitleFile needs { std.sys.Fs } fails { Trouble } {
@@ -68,5 +75,44 @@ priv fn subtitle_fault(why: room.subtitle.Error) -> desk.FileFault {
     match why {
         .TooLarge => .TooLarge,
         _ => .BadSubtitle,
+    }
+}
+
+priv const GENTLE_NS: u64 = 6_553_600
+priv const PAUSED: u64 = 0
+priv const FULL: u64 = 2
+priv const HASH_PROGRESS_NS: u64 = 250_000_000
+
+pub fn pace_code(pace: desk.Pace) -> u64 {
+    match pace {
+        .Paused => PAUSED,
+        .Gentle => 1,
+        .Full => FULL,
+    }
+}
+
+pub fn hash_ahead(path: str, job: u64, wanted: std.sync.Atomic<u64>, pace: std.sync.Atomic<u64>, say: |desk.FileNews| -> ()) needs { std.sys.Fs, std.sys.Clock } {
+    let last = std.sys.Clock.now()
+    let told: Option<u64> = .None
+    let found = try identify(path) { bytes, total =>
+        while wanted.load(.Acquire) == job && pace.load(.Acquire) == PAUSED { std.sys.Clock.sleep(std.time.millis(50)) }
+        if wanted.load(.Acquire) != job { return false }
+        let spent = std.sys.Clock.now() - last
+        if pace.load(.Acquire) != FULL && spent < GENTLE_NS { std.sys.Clock.sleep(std.time.nanos(GENTLE_NS - spent)) }
+        last = std.sys.Clock.now()
+        let due = match told {
+            .Some(at) => last - at >= HASH_PROGRESS_NS,
+            .None => true,
+        }
+        if due {
+            told = .Some(last)
+            say(.HashProgress { job, verification: room.Verification { bytes, total } })
+        }
+        true
+    }
+    match found {
+        .Ok(.Some(file)) => say(.Hashed { job, file: .Some(file) }),
+        .Ok(.None) => {},
+        .Err(_) => say(.Hashed { job, file: .None }),
     }
 }

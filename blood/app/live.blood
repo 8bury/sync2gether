@@ -98,15 +98,17 @@ pub fn live(o: Options, language: words.Language, move commands: Vec<desk.Comman
     let log: Option<std.os.Fd> = if o.diagnostics { start_log() } else { .None }
     defer close_log(move log)
     let w = Wires.new()
-    let config = jobs.config_dir()
     let base = jobs.cache_dir()
+    let places = jobs.Places { config: jobs.config_dir(), cache: base.clone() }
     let tools = std.sys.Env.var_non_empty("SYNC2GETHER_FFMPEG_DIR")
     let code = scope {
         let rooms = fork { engine(w, language, origin) }
         let film = fork { control(w, origin) }
         let pictures = fork { render(w) }
-        let first = fork { file_work(w, w.films, config) }
-        let second = fork { file_work(w, w.papers, config) }
+        let first = fork { file_work(w, w.films, places) }
+        let second = fork { file_work(w, w.papers, places) }
+        let third = fork { file_work(w, w.questions, places) }
+        let ahead = fork { hash_work(w) }
         let flow = fork { streaming(w, base, language, origin) }
         let meals = fork { cooking(w, tools) }
         let texts = fork { captions(w, tools) }
@@ -119,6 +121,8 @@ pub fn live(o: Options, language: words.Language, move commands: Vec<desk.Comman
         pictures.join_ok()
         first.join_ok()
         second.join_ok()
+        third.join_ok()
+        ahead.join_ok()
         flow.join_ok()
         meals.join_ok()
         texts.join_ok()
@@ -127,5 +131,6 @@ pub fn live(o: Options, language: words.Language, move commands: Vec<desk.Comman
         code
     }
     w.release()
+    jobs.forget_received(base)
     code
 }

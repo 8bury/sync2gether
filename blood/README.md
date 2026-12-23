@@ -1,6 +1,6 @@
 # sync2gether em Blood
 
-Workspace Blood 0.0.19 com o app, o relay e a página do navegador. As releases
+Workspace Blood 0.0.20 com o app, o relay e a página do navegador. As releases
 continuam saindo do código Rust na raiz, que também serve de referência nos
 testes de `interop/`. As duas versões conversam entre si pelo mesmo protocolo.
 
@@ -33,12 +33,12 @@ testes de `interop/`. As duas versões conversam entre si pelo mesmo protocolo.
 - `relay/`: servidor intermediário (TCP, TLS 1.3 e WebSocket). `trial/`: o mesmo
   relay com o limite por endereço ajustável, só para testes.
 - `compare/`, `talker/`, `video/` e `interop/`: programas e testes de comparação.
-- `vendor/`: `ui` e `abi` do Blood v0.0.19 (MIT), sem testes e exemplos. A cópia
+- `vendor/`: `ui` e `abi` do Blood v0.0.20 (MIT), sem testes e exemplos. A cópia
   local contorna https://github.com/anomalyco/blood/issues/229.
 
 ## Ferramentas e verificações
 
-`scripts/blood-tools.sh` usa o Blood 0.0.19 de `~/.blood` ou baixa o arquivo
+`scripts/blood-tools.sh` usa o Blood 0.0.20 de `~/.blood` ou baixa o arquivo
 oficial para `.cache/blood-tools/`, junto com o wgpu-native. O conteúdo é
 conferido por SHA-256. Onde não há pacote de libdatachannel, como no Ubuntu
 24.04, ele compila a versão fixada.

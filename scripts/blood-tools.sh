@@ -1,7 +1,7 @@
 # Uso: source scripts/blood-tools.sh [app]
 # Põe no PATH o Blood fixado e, com "app", o wgpu-native e o libdatachannel.
 # Baixa para .cache/blood-tools o que faltar, sempre conferindo o conteúdo.
-blood_version=0.0.19
+blood_version=0.0.20
 wgpu_version=v29.0.1.1
 datachannel_version=v0.24.5
 tools_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
@@ -28,9 +28,9 @@ tools_compiler() {
     return
   fi
   case "$(uname -sm)" in
-    'Linux x86_64') name=linux-x86_64 sum=1ed9c1a22f26a5de04901a0cd2ac4e5dc86fc74dc1151231d30cc01f88a1b9c8 ;;
-    'Linux aarch64') name=linux-arm64 sum=248d179c4d42c238a05ab8508b5de2c9ee32782290532274e8056393e46d1e90 ;;
-    'Darwin arm64') name=macos-arm64 sum=7cbb55dae59d7224e2d1fb1c6a204a4d360105c258f7a8a0e463637ced922128 ;;
+    'Linux x86_64') name=linux-x86_64 sum=84c56ebaf9043debfb346ecb1e1463bfe58f95ad533884f2b26b890d7d7d91c7 ;;
+    'Linux aarch64') name=linux-arm64 sum=0a743a752bc9577bb88f3b4a73ca159025f5397d893754c868adaec1799b280c ;;
+    'Darwin arm64') name=macos-arm64 sum=37dc883a2d77a5331526331da3afc10ed796ebaae739c5d676e05614f3cd4d92 ;;
     *) echo "O Blood $blood_version não tem compilador pronto para $(uname -sm)" >&2; return 1 ;;
   esac
   local home=$tools_dir/blood-$blood_version

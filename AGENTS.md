@@ -73,7 +73,7 @@ Use libmpv para reprodução e Tokio para rede; não implemente codecs próprios
 
 ## Versão em Blood
 
-`blood/` contém o app, o relay e a página em Blood 0.0.19, descritos em
+`blood/` contém o app, o relay e a página em Blood 0.0.20, descritos em
 `blood/README.md`. As releases ainda usam o código Rust, que é a referência dos
 testes de `blood/interop/`: uma mudança de comportamento ou de protocolo precisa
 ser feita nas duas versões.

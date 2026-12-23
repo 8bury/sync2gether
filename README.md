@@ -55,24 +55,24 @@ nos dois idiomas, então pessoas com idiomas diferentes entram na mesma sala.
 
 ## Instalação
 
-As próximas versões têm pacotes para **Arch Linux atualizado** e **Ubuntu 24.04**,
-em x86-64. No Windows e no macOS, [entre pelo navegador](docs/navegador.md).
+Há pacotes para **Arch Linux atualizado** e **Ubuntu 24.04**, em x86-64. No Windows e
+no macOS, [entre pelo navegador](docs/navegador.md) ou use a
+[0.9.0](https://github.com/8bury/sync2gether/releases/tag/v0.9.0), a última com
+instaladores para esses sistemas, que entra nas mesmas salas.
 
-A versão publicada hoje é a 0.9.0, a última escrita em Rust. Ela continua em
-[Releases](https://github.com/8bury/sync2gether/releases), também com instaladores
-para Windows e macOS, e entra nas mesmas salas que o código deste repositório,
-escrito em [Blood](blood/README.md). As salas pela internet no relay padrão exigem
-a 0.4.0 ou mais nova nos dois PCs; o streaming entre dois apps exige a 0.9.0.
+As salas pela internet no relay padrão exigem a 0.4.0 ou mais nova nos dois PCs; o
+streaming entre dois apps exige a 0.9.0 ou mais nova.
 
-Baixe o pacote e o arquivo `SHA256SUMS` em Releases e instale:
+Baixe o pacote e o arquivo `SHA256SUMS` em
+[Releases](https://github.com/8bury/sync2gether/releases) e instale:
 
 ```sh
-sudo pacman -U ./sync2gether-0.9.0-1-x86_64.pkg.tar.zst   # Arch Linux
-sudo apt install ./sync2gether_0.9.0_amd64.deb            # Ubuntu 24.04
+sudo pacman -U ./sync2gether-0.10.0-1-x86_64.pkg.tar.zst   # Arch Linux
+sudo apt install ./sync2gether_0.10.0_amd64.deb           # Ubuntu 24.04
 ```
 
-Os gerenciadores instalam as dependências, incluindo libmpv. Os pacotes em Blood
-precisam de um driver Vulkan e de uma fonte sem serifa. Abra
+Os gerenciadores instalam as dependências, incluindo libmpv. O app
+precisa de um driver Vulkan e de uma fonte sem serifa. Abra
 **sync2gether** pelo menu de aplicativos ou execute `sync2gether` no terminal.
 O seletor de arquivos usa o portal do desktop; em ambientes mínimos, configure
 um backend como `xdg-desktop-portal-gtk` ou `xdg-desktop-portal-kde`.
@@ -168,6 +168,7 @@ Para explorar a interface com dados fictícios, sem carregar filmes ou abrir soc
 | [Diagnóstico](docs/diagnostico.md) | Logs e pilhas das threads com GDB |
 | [Empacotamento e Release](docs/empacotamento.md) | Pacotes para Arch Linux e Ubuntu e imagens do servidor |
 | [Histórico de validação](docs/validacao.md) | Ambientes e cenários testados nas revisões anteriores |
+| [Notas da versão 0.10.0](docs/releases/v0.10.0.md) | Primeira versão em Blood, só para Linux |
 | [Notas da versão 0.9.0](docs/releases/v0.9.0.md) | Streaming por WebRTC entre apps, fluxos unificados de sala e remux pelo ffmpeg |
 | [Notas da versão 0.8.4](docs/releases/v0.8.4.md) | Streaming P2P mais confiável para navegador e celular, cache persistente e reconexão automática |
 | [Notas da versão 0.8.3](docs/releases/v0.8.3.md) | Streaming para o navegador sem travar a cada 4 segundos com áudio convertido |

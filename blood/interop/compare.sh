@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# usage: compare.sh: builds both versions and compares the core and the remuxer
+# usage: compare.sh: builds both versions, compares the core and checks the parts made of each film
 set -eu
 cd "$(dirname "$0")/.."
 work=../.cache/compare; mkdir -p "$work" ../.cache/out ../.cache/laced
@@ -13,9 +13,6 @@ for kind in 1 2 3; do
     python3 interop/lace.py ../.cache/clips/av1-mp3.mkv ../.cache/laced/mp3-$kind.mkv $kind 4
     python3 interop/lace.py ../.cache/clips/h264-main.mkv ../.cache/laced/aac-$kind.mkv $kind 8
 done
-"$bin/remux" --each ../.cache/clips/* ../.cache/laced/* > "$work/remux-rust.txt" 2>/dev/null
-"$mine" --each ../.cache/clips/* ../.cache/laced/* > "$work/remux-blood.txt"
-cmp "$work/remux-rust.txt" "$work/remux-blood.txt"
-echo "remux: $(wc -l < "$work/remux-blood.txt") lines equal"
+python3 interop/films.py web "$work/films" "$mine" "$bin/remux" ../.cache/clips/* ../.cache/laced/*
 python3 interop/compare.py "$bin/compare" "$mine" "$work" "${1:-1}"
-python3 interop/damage.py "$bin/remux" "$mine" ../.cache/clips ../.cache/damage 1000 "${1:-1}"
+python3 interop/damage.py "$mine" ../.cache/clips ../.cache/damage 1000 "${1:-1}"

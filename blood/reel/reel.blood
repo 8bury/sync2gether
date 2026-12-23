@@ -1,0 +1,261 @@
+namespace reel
+
+priv const TARGET_SECONDS: f64 = 4.0
+
+@std.Json(tag: "kind", rename_all: "snake_case")
+@derive(std.Json, Eq, Show)
+pub enum Refused {
+    NotMatroska
+    UnsupportedVideo { codec: str }
+    UnsupportedAudio { codecs: Vec<str> }
+    NoVideo
+    NoKeyframes
+}
+
+pub fn Refused.pt_br(r: Refused) -> str {
+    match r {
+        .NotMatroska => "Arquivo não é Matroska/MKV.",
+        .UnsupportedVideo(codec) => "Codec de vídeo não suportado no navegador ($codec).",
+        .UnsupportedAudio(codecs) => "Áudio incompatível com o navegador (${std.text.join(codecs, ", ")}).",
+        .NoVideo => "Nenhuma faixa de vídeo encontrada no arquivo.",
+        .NoKeyframes => "Não foi possível indexar os quadros-chave do arquivo.",
+    }
+}
+
+@derive(Eq, Show)
+pub enum Failure {
+    NoSuchSegment
+    NoSuchTrack
+    NoFrames
+    BadSegment
+    NoVideo
+    Video { codec: str }
+    Audio { codec: str }
+    TooLarge
+}
+
+pub fn Failure.pt_br(f: Failure) -> str {
+    match f {
+        .NoSuchSegment => "Segmento fora do intervalo.",
+        .NoSuchTrack => "Faixa de áudio inexistente.",
+        .NoFrames => "Nenhum quadro de vídeo encontrado no segmento.",
+        .BadSegment => "Falha ao ler segmento MKV.",
+        .NoVideo => "Nenhuma faixa de vídeo no segmento.",
+        .Video(codec) => "Vídeo $codec",
+        .Audio(codec) => "Áudio $codec",
+        .TooLarge => "Segmento grande demais.",
+    }
+}
+
+priv fn failure(e: remux.Error) -> Failure {
+    match e {
+        .NoSuchSegment { .. } => .NoSuchSegment,
+        .NoSuchTrack { .. } => .NoSuchTrack,
+        .EmptyFragment => .NoFrames,
+        .LimitExceeded { .. } => .TooLarge,
+        _ => .BadSegment,
+    }
+}
+
+priv struct Sound {
+    info: room.AudioTrackInfo
+    track: u64
+}
+
+pub struct Reel {
+    priv remuxer: remux.Remuxer
+    priv video: u64
+    priv sounds: Vec<Sound>
+    priv default_audio: Option<u8>
+    priv skipped: Vec<str>
+}
+
+priv struct Choice {
+    video: u64
+    sounds: Vec<Sound>
+    skipped: Vec<str>
+}
+
+priv fn picture_problem(track: remux.Track) -> Option<str> {
+    if track.codec is .H264 && track.codec_private.len() > 1 {
+        let profile = track.codec_private[1]
+        if profile == 110 || profile == 122 || profile == 244 { return .Some("H.264 profile $profile") }
+    }
+    if track.codec is .H264 | .Hevc | .Vp9 | .Av1 && track.can_mux() { .None } else { .Some(track.codec_id.clone()) }
+}
+
+priv fn sound_name(codec: remux.Codec) -> Option<str> {
+    match codec {
+        .Aac => .Some("aac"),
+        .Opus => .Some("opus"),
+        .Mp3 => .Some("mp3"),
+        _ => .None,
+    }
+}
+
+priv fn sound_label(track: remux.Track) -> str {
+    match track.codec {
+        .Ac3 => "AC-3",
+        .Eac3 => "E-AC-3",
+        .Dts => "DTS",
+        .TrueHd => "TrueHD",
+        .Flac => "FLAC",
+        .Vorbis => "Vorbis",
+        _ => track.codec_id.clone(),
+    }
+}
+
+priv fn cut(text: str, most: u64) -> str {
+    let out: str = ""
+    for c in std.text.chars(text) {
+        let next: str = ""
+        next.push_char(c)
+        if out.len() + next.len() > most { return out }
+        out.push(next)
+    }
+    out
+}
+
+priv fn label(text: str, most: u64) -> Option<str> { if text.is_empty() { .None } else { .Some(cut(text, most)) } }
+
+priv fn sound_of(track: remux.Track, name: str) -> Sound {
+    Sound {
+        info: room.AudioTrackInfo {
+            index: 0,
+            language: if track.language == "und" { .None } else { label(track.language, 32) },
+            title: label(track.title.clone() ?? "", 128),
+            codec: name.clone(),
+            channels: std.num.min(track.channels, 255).to_u8(),
+            default: track.default,
+        },
+        track: track.index,
+    }
+}
+
+priv fn preferred(sounds: Vec<Sound>) -> Option<u64> {
+    if sounds.is_empty() { return .None }
+    .Some(sounds.find_index { s => s.info.default } ?? 0)
+}
+
+priv fn same_codec(move sounds: Vec<Sound>) -> Vec<Sound> {
+    let .Some(best) = preferred(sounds) else { return sounds }
+    let codec = sounds[best].info.codec.clone()
+    let out: Vec<Sound> = []
+    for sound in move sounds {
+        if sound.info.codec == codec {
+            let kept = move sound
+            kept.info.index = out.len().to_u8()
+            out.push(move kept)
+        }
+    }
+    out
+}
+
+priv fn choose(tracks: Vec<remux.Track>) -> Choice fails { Refused } {
+    let video: Option<u64> = .None
+    let refused: Option<str> = .None
+    let sounds: Vec<Sound> = []
+    let skipped: Vec<str> = []
+    for track in tracks {
+        if track.kind is .Video && video.is_none() {
+            let problem = picture_problem(track)
+            if problem.is_none() {
+                video = .Some(track.index)
+            } else if refused.is_none() {
+                refused = move problem
+            }
+        } else if track.kind is .Audio && sounds.len() < room.MAX_AUDIO_TRACKS {
+            if track.can_mux() && sound_name(track.codec) is .Some(name) {
+                sounds.push(sound_of(track, name))
+            } else {
+                let codec = sound_label(track)
+                if !skipped.contains(codec) { skipped.push(move codec) }
+            }
+        }
+    }
+    let .Some(found) = video else {
+        if refused is .Some(codec) { fail .UnsupportedVideo { codec: codec.clone() } }
+        fail .NoVideo
+    }
+    if sounds.is_empty() && !skipped.is_empty() { fail .UnsupportedAudio { codecs: move skipped } }
+    Choice { video: found, sounds: same_codec(move sounds), skipped: move skipped }
+}
+
+pub fn Reel.open() -> Reel needs { remux.Source } fails { Refused } {
+    let media = remux.open() catch { _ => fail .NotMatroska }
+    if !(media.container is .Matroska) { fail .NotMatroska }
+    let choice = choose(media.tracks)?
+    let picture = media.tracks[choice.video].codec_id.clone()
+    let tracks: Vec<u64> = [choice.video]
+    for sound in choice.sounds { tracks.push(sound.track) }
+    let remuxer = remux.Remuxer.new(move media, remux.RemuxOptions { tracks: move tracks, target_duration: TARGET_SECONDS, start_at_video: true }) catch {
+        remux.Error.NoKeyframes { .. } => fail .NoKeyframes,
+        remux.Error.UnsupportedCodec { .. } | remux.Error.BadCodecConfig { .. } => fail .UnsupportedVideo { codec: move picture },
+        _ => fail .NotMatroska,
+    }
+    if remuxer.segments().len() > room.MAX_MSE_SEGMENTS.to_u64() { fail .NoKeyframes }
+    Reel {
+        remuxer: move remuxer,
+        video: choice.video,
+        default_audio: match preferred(choice.sounds) {
+            .Some(i) => .Some(i.to_u8()),
+            .None => .None,
+        },
+        sounds: move choice.sounds,
+        skipped: move choice.skipped,
+    }
+}
+
+pub fn Reel.skipped_audio(r: Reel) -> Vec<str> { r.skipped.clone() }
+
+priv fn Reel.pick(r: Reel, track: u8) -> Vec<u64> fails { Failure } {
+    if track == room.data.NO_AUDIO_TRACK { return [r.video] }
+    if track.to_u64() >= r.sounds.len() { fail .NoSuchTrack }
+    [r.video, r.sounds[track.to_u64()].track]
+}
+
+pub fn Reel.mse(r: Reel) -> room.WebStreamMse {
+    let tracks = (try r.pick(r.default_audio ?? room.data.NO_AUDIO_TRACK)).ok() ?? [r.video]
+    room.WebStreamMse {
+        mime: (try r.remuxer.mime_of(tracks)).ok() ?? "",
+        duration: r.remuxer.duration(),
+        segments: r.remuxer.segments().len().to_u32(),
+        audio_tracks: r.sounds.map { s => s.info.clone() },
+        default_audio: r.default_audio,
+        audio_transcoded: false,
+    }
+}
+
+priv fn millis(seconds: f64) -> u64 { (seconds.max(0.0) * 1000.0).round().to_u64() }
+
+pub fn Reel.index(r: Reel) -> Vec<u8> {
+    let list: Vec<room.data.MseSegmentInfo> = []
+    for s in r.remuxer.segments() {
+        let start = millis(s.start)
+        let length = millis(s.start + s.duration).saturating_sub(start)
+        list.push(room.data.MseSegmentInfo { start_ms: start, duration_ms: std.num.min(std.num.max(length, 1), 0xffffffff).to_u32() })
+    }
+    room.data.encode_mse_index(list)
+}
+
+pub fn Reel.init(r: Reel, track: u8) -> Vec<u8> fails { Failure } {
+    let tracks = r.pick(track)?
+    r.remuxer.init_of(tracks) catch { e => fail failure(e) }
+}
+
+pub fn Reel.segment(r: Reel, track: u8, index: u32) -> Vec<u8> needs { remux.Source } fails { Failure } {
+    let tracks = r.pick(track)?
+    r.remuxer.segment_of(index.to_u64(), tracks) catch { e => fail failure(e) }
+}
+
+pub fn keyframes() -> Option<Vec<f64>> needs { remux.Source } {
+    let media = (try remux.open()).ok()?
+    if media.fragmented { return .None }
+    let at = media.tracks.find_index { t => t.kind is .Video }?
+    if media.tracks[at].edited { return .None }
+    let keys = media.indexed_keyframes(at)?
+    if media.container is .Matroska && keys.len() < 2 { return .None }
+    let out: Vec<f64> = []
+    for key in keys { if key >= 0 { out.push(media.tracks[at].time_base.seconds(key)) } }
+    if out.is_empty() { .None } else { .Some(move out) }
+}

@@ -4,13 +4,11 @@ pub shareable extern service Browser {
     fn film_read(slot: u32, at: f64, mut out: [u8]) -> u32 = "web_film_read"
 }
 
-priv layer FromPage(slot: u32, bytes: u64): remux.Film needs { Browser } {
+priv layer FromPage(slot: u32, bytes: u64): remux.Source needs { Browser } {
     fn size() -> u64 { bytes }
     fn read(at: u64, len: u64) -> Vec<u8> {
-        if at >= bytes { return [] }
-        let want = std.num.min(len, bytes - at)
-        let out: Vec<u8> = Vec.zeroed_u8(want)
-        let got = Browser.film_read(slot, at.to_f64(), mut out.slice_mut(0, want))
+        let out: Vec<u8> = Vec.zeroed_u8(len)
+        let got = Browser.film_read(slot, at.to_f64(), mut out.slice_mut(0, len))
         out.truncate(got.to_u64())
         out
     }
@@ -102,7 +100,7 @@ priv struct Hashing {
 priv struct Remuxing {
     slot: u32
     bytes: u64
-    remuxer: remux.Remuxer
+    reel: reel.Reel
 }
 
 priv fn owned(data: [u8]) -> Vec<u8> {
@@ -319,13 +317,13 @@ pub fn web_hasher_take(handle: u64, stash: u64, digest: bool) -> i32 {
 pub fn web_remuxer_open(slot: u32, size: f64, stash: u64) -> u64 {
     let bytes = size.to_u64()
     provide { Browser, FromPage(slot, bytes) } {
-        let remuxer = remux.Remuxer.open() catch {
+        let found = reel.Reel.open() catch {
             error => {
                 let _ = give(stash, .Refused(std.json.encode(error)))
                 return 0
             }
         }
-        std.hot.box_new<Remuxing>(Remuxing { slot, bytes, remuxer: move remuxer })
+        std.hot.box_new<Remuxing>(Remuxing { slot, bytes, reel: move found })
     }
 }
 
@@ -336,15 +334,15 @@ pub fn web_remuxer_free(handle: u64) -> bool { std.hot.try_box_drop<Remuxing>(ha
 pub fn web_remuxer_about(handle: u64, stash: u64, what: u32) -> i32 {
     let .Some(r) = std.hot.try_box_take<Remuxing>(handle) else { return NOTHING }
     let reply: Reply = match what {
-        0 => .Text(std.json.encode(r.remuxer.mse())),
-        1 => .Text(std.json.encode(r.remuxer.skipped_audio())),
-        _ => .Data(r.remuxer.index()),
+        0 => .Text(std.json.encode(r.reel.mse())),
+        1 => .Text(std.json.encode(r.reel.skipped_audio())),
+        _ => .Data(r.reel.index()),
     }
     std.hot.box_put<Remuxing>(handle, move r)
     give(stash, move reply)
 }
 
-priv fn cooked(made: Result<Vec<u8>, remux.Failure>) -> Reply {
+priv fn cooked(made: Result<Vec<u8>, reel.Failure>) -> Reply {
     match made {
         .Ok(bytes) => .Data(bytes.clone()),
         .Err(error) => .Refused(error.pt_br()),
@@ -354,7 +352,7 @@ priv fn cooked(made: Result<Vec<u8>, remux.Failure>) -> Reply {
 @export("web_remuxer_init")
 pub fn web_remuxer_init(handle: u64, stash: u64, track: u32) -> i32 {
     let .Some(r) = std.hot.try_box_take<Remuxing>(handle) else { return NOTHING }
-    let reply = cooked(try r.remuxer.init(track.to_u8()))
+    let reply = cooked(try r.reel.init(track.to_u8()))
     std.hot.box_put<Remuxing>(handle, move r)
     give(stash, move reply)
 }
@@ -363,7 +361,7 @@ pub fn web_remuxer_init(handle: u64, stash: u64, track: u32) -> i32 {
 pub fn web_remuxer_segment(handle: u64, stash: u64, track: u32, segment: u32) -> i32 {
     let .Some(r) = std.hot.try_box_take<Remuxing>(handle) else { return NOTHING }
     provide { Browser, FromPage(r.slot, r.bytes) } {
-        let reply = cooked(try r.remuxer.segment(track.to_u8(), segment))
+        let reply = cooked(try r.reel.segment(track.to_u8(), segment))
         std.hot.box_put<Remuxing>(handle, move r)
         give(stash, move reply)
     }

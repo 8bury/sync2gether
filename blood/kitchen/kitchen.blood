@@ -64,7 +64,7 @@ priv fn init(k: Kitchen, path: str, p: Probe, track: u8, stopped: || -> bool) ->
     if audio is .Some(a) { if a.copy { add(mut args, ["-c:a", "copy"]) } else { for each in AAC { args.push(each.clone()) } } }
     add(mut args, ["-t", "0.1", "-sn", "-dn", "-f", "matroska", "pipe:1"])
     let film = capture(k.tools.ffmpeg, args, stopped)?
-    provide { remux.Film.Memory(move film) } { (try remux.whole_init(audio.is_some())).ok() }
+    provide { remux.Source.Memory(move film) } { (try reel.piece_init(audio.is_some())).ok() }
 }
 
 priv fn segment(k: Kitchen, path: str, p: Probe, track: u8, index: u32, stopped: || -> bool) -> Option<Vec<u8>> needs { std.sys.Process } {
@@ -72,8 +72,8 @@ priv fn segment(k: Kitchen, path: str, p: Probe, track: u8, index: u32, stopped:
     let spec = p.segments[index.to_u64()].clone()
     let audio = sound(p, track)?
     let transcoded = audio is .Some(a) && !a.copy
-    let args: Vec<str> = ["-hide_banner", "-loglevel", "error", "-copyts", "-ss", seconds(std.num.max(spec.start - 0.15, 0.0)), "-i", path.clone()]
-    if transcoded { add(mut args, ["-copyts", "-ss", seconds(std.num.max(spec.start - 0.5, 0.0)), "-i", path.clone()]) }
+    let args: Vec<str> = ["-hide_banner", "-loglevel", "error", "-copyts", "-ss", seconds(std.num.max(spec.start - p.begin - 0.15, 0.0)), "-i", path.clone()]
+    if transcoded { add(mut args, ["-copyts", "-ss", seconds(std.num.max(spec.start - p.begin - 0.5, 0.0)), "-i", path.clone()]) }
     add(mut args, ["-map", "0:${p.video}"])
     if audio is .Some(a) { add(mut args, ["-map", if transcoded { "1:${a.stream}" } else { "0:${a.stream}" }]) }
     add(mut args, ["-c:v", "copy"])
@@ -85,11 +85,11 @@ priv fn segment(k: Kitchen, path: str, p: Probe, track: u8, index: u32, stopped:
     } else if audio.is_some() {
         add(mut args, ["-c:a", "copy"])
     }
-    if spec.end is .Some(end) { add(mut args, ["-to", seconds(end + 0.5)]) }
+    if spec.end is .Some(end) { add(mut args, ["-to", seconds(p.begin + end + 0.5)]) }
     add(mut args, ["-sn", "-dn", "-f", "matroska", "pipe:1"])
     let film = capture(k.tools.ffmpeg, args, stopped)?
-    let span = remux.Span { sequence: index + 1, origin: p.origin, start: spec.start, end: spec.end, with_audio: audio.is_some(), transcoded }
-    provide { remux.Film.Memory(move film) } { (try remux.whole_segment(span)).ok() }
+    let span = reel.Span { sequence: index + 1, origin: p.origin, start: spec.start, end: spec.end, with_audio: audio.is_some(), transcoded }
+    provide { remux.Source.Memory(move film) } { (try reel.piece_segment(span)).ok() }
 }
 
 priv fn kept(mut k: Kitchen, item: room.data.Item) -> Option<Vec<u8>> {

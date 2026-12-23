@@ -1,0 +1,74 @@
+namespace reel
+
+priv fn picture(at: i64, key: bool) -> remux.Packet { remux.Packet { track: 0, pts: at, key, data: [1] } }
+
+priv fn sound(index: u64, codec: remux.Codec, chosen: bool) -> remux.Track {
+    let id = if codec is .Aac { "A_AAC" } else if codec is .Opus { "A_OPUS" } else { "A_AC3" }
+    let private: Vec<u8> = if codec is .Aac { [0x11, 0x90] } else { b"OpusHead\x01\x02\x38\x01\x80\xbb\x00\x00\x00\x00\x00".to_vec() }
+    remux.Track { index, id: index + 1, kind: .Audio, codec, codec_id: id, codec_private: move private, time_base: remux.TimeBase.per_second(1000), sample_rate: 48_000, channels: 2, default: chosen }
+}
+
+priv fn film_track(profile: u8) -> remux.Track {
+    let setup: Vec<u8> = [1, profile, 0, 30, 0xff, 0xe1, 0, 3, 0x67, profile, 0, 1, 0, 2, 0x68, 1]
+    remux.Track { index: 0, id: 1, kind: .Video, codec: .H264, codec_id: "V_MPEG4/ISO/AVC", codec_private: move setup, time_base: remux.TimeBase.per_second(1000), width: 320, height: 180 }
+}
+
+test "damaged files are refused" {
+    let files: Vec<Vec<u8>> = [
+        [],
+        [97, 98, 99],
+        [0, 0, 0, 100, 109, 111, 111, 118],
+        [0, 0, 0, 8, 109, 111, 111, 118],
+        [0x1a, 0x45, 0xdf, 0xa3, 0x80, 0x18, 0x53, 0x80, 0x67, 0xff],
+    ]
+    for file in move files {
+        provide { remux.Source.Memory(move file) } {
+            assert keyframes().is_none()
+            assert (try Reel.open()).is_err()
+            assert (try piece_init(true)).is_err()
+        }
+    }
+}
+
+test "the page gets the sounds that share the codec of the default one" {
+    let choice = choose([film_track(66), sound(1, .Ac3, false), sound(2, .Aac, false), sound(3, .Opus, true), sound(4, .Opus, false)])?
+    assert choice.video == 0 && choice.skipped == ["AC-3"]
+    assert choice.sounds.len() == 2
+    assert choice.sounds[0].track == 3 && choice.sounds[0].info.index == 0 && choice.sounds[0].info.default
+    assert choice.sounds[1].track == 4 && choice.sounds[1].info.index == 1
+    assert choice.sounds[0].info.language.is_none()
+}
+
+test "a film the browser cannot play is refused with its reason" {
+    assert (try choose([film_track(110)])) is .Err(.UnsupportedVideo { codec }) && codec == "H.264 profile 110"
+    assert (try choose([film_track(66), sound(1, .Ac3, true)])) is .Err(.UnsupportedAudio { codecs }) && codecs == ["AC-3"]
+    assert (try choose([sound(1, .Aac, true)])) is .Err(.NoVideo)
+}
+
+test "a segment ends at the next keyframe and before the pictures shown ahead of it" {
+    let pictures: Vec<remux.Packet> = [picture(0, true), picture(40, false), picture(4010, true), picture(4120, false), picture(4040, false), picture(8000, true), picture(7920, false), picture(7960, false), picture(8040, false)]
+    let .Some(own) = bounds(pictures, 4000, .Some(8005), 15) else {
+        assert false
+        return
+    }
+    assert own.first == 2 && own.after == 5 && own.start == 4010
+    assert own.end == .Some(8000) && own.stop == .Some(7920)
+    let .Some(last) = bounds(pictures, 7990, .None, 15) else {
+        assert false
+        return
+    }
+    assert last.first == 5 && last.after == 9 && last.end.is_none()
+    assert bounds([picture(0, false)], 0, .None, 15).is_none()
+}
+
+test "sound follows the exact grid of its packets unless there is a real gap" {
+    let track = sound(1, .Aac, true)
+    let times: [i64; 5] = [0, 21, 43, 64, 500]
+    let packets: Vec<remux.Packet> = [remux.Packet { track: 1, pts: at, data: [1] } for at in times]
+    let out: Vec<remux.Packet> = []
+    put_sound(mut packets, track, 0, .None, mut out)
+    assert [p.pts for p in out] == [0i64, 1024, 2048, 3072, 24_000]
+    out.clear()
+    put_sound(mut packets, track, 0, .Some(-1024), mut out)
+    assert [p.pts for p in out] == [-1024i64, 0, 1024, 2048, 3072]
+}

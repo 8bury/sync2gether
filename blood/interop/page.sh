@@ -10,7 +10,7 @@ port=${PAGE_PORT:-47411}
 relay=$!
 trap 'kill $relay' EXIT
 sleep 0.5
-node "$here/page.mjs" "$out/page" "$out/page-rust" "$root/.cache/kitchen-tests" &
+node "$here/page.mjs" "$out/page" "$out/page-rust" "$root/.cache/kitchen-tests" "$out/compare" &
 calls=$!
 status=0
 node "$here/pages.mjs" "$out/page" "$out/page-rust" "ws://127.0.0.1:$port/relay" || status=1

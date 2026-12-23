@@ -1,4 +1,0 @@
-Package {
-    name: "remux"
-    deps: [Dep { name: "room" }]
-}

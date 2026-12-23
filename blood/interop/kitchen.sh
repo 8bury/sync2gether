@@ -35,6 +35,7 @@ if [ ! -d "$KITCHEN_FILMS" ]; then
   wait
 fi
 bash "$here/clips.sh" "$KITCHEN_FILMS"
+python3 "$here/films.py" kitchen "$root/.cache/films-kitchen" "$BLOOD_KITCHEN" - "$KITCHEN_FILMS"/*
 mkdir -p "$tree"
 git -C "$root" archive HEAD | tar -x -C "$tree" --exclude=./blood
 cp "$here/kitchen_shim.rs" "$tree/tests/blood_kitchen.rs"

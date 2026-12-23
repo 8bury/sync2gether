@@ -11,8 +11,10 @@ testes de `interop/`. As duas versões conversam entre si pelo mesmo protocolo.
 - `secure/`: SPAKE2 e Noise sobre libsodium, compatíveis com `core/src/secure.rs`.
   BLAKE2s e HKDF vêm da biblioteca padrão do Blood. Código sem auditoria.
 - `link/`: conexão cifrada do convidado e do anfitrião pelo relay, sem I/O.
-- `remux/`: MKV para fMP4 e índice de quadros-chave de MKV e MP4, com leitura do
-  arquivo pelo serviço `Film`.
+- `reel/`: partes fMP4 do filme para o navegador e quadros-chave de MKV e MP4. A
+  leitura e a escrita dos arquivos são da biblioteca
+  [remux.blood](https://github.com/8bury/remux.blood), fixada por commit nos
+  `package.blood`; aqui ficam só as faixas aceitas, os limites e os textos.
 - `words/`: idiomas e todos os textos visíveis (português do Brasil e inglês).
 - `peer/`: endereços de rede. `net/`: salas pelo relay e na rede local, com
   aprovação, entrada direta por chave e descoberta.
@@ -84,8 +86,8 @@ Os testes de `interop/` usam mídia sintética e, quando há janela, uma sessão
 
 | Script | O que verifica |
 | --- | --- |
-| `compare.sh [SEMENTE]` | respostas iguais para mensagens, códigos, legendas e remux |
-| `kitchen.sh` | conversão com ffmpeg igual à do app Rust |
+| `compare.sh [SEMENTE]` | respostas iguais para mensagens, códigos e legendas, e partes de cada filme conferidas com o próprio filme |
+| `kitchen.sh` | conversão com ffmpeg conferida com o próprio filme, e a mesma descrição do app Rust |
 | `rooms.sh` | testes de rede do Rust com conexões em Blood (`SIDES=both`, `host` ou `guest`) |
 | `relay.sh` | testes `relay`, `web` e `web_host` do Rust pelo relay em Blood |
 | `stream.sh` | streaming entre app Rust e Blood nos dois sentidos |
@@ -99,6 +101,11 @@ Diferenças conhecidas e intencionais:
 
 - números decimais do JSON são lidos sem perder o último bit;
 - `avcC` de perfil High sem a extensão de croma é aceito;
+- o som não perde pacotes na troca de segmento, os tempos descontam o atraso do
+  codificador e um filme danificado continua depois do trecho ruim, por causa da
+  biblioteca remux.blood;
+- MP3 é anunciado ao navegador como `mp3`, o nome que o Firefox aceita em MP4;
+- filmes `.ts` são cortados no lugar certo e têm o áudio convertido;
 - cabeçalhos MKV com índices, tags ou capítulos defeituosos ainda são abertos;
 - uma linha ASS com `{` sem `}` termina, enquanto a versão Rust não termina;
 - um filme cujo vídeo começa tarde, sem faixa de áudio escolhida, é convertido,

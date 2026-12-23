@@ -3,7 +3,11 @@ Package {
     deps: [
         Dep { name: "link", allow_ffi: true }
         Dep { name: "page", allow_ffi: true }
-        Dep { name: "remux" }
+        Dep { name: "reel" }
+        Dep {
+            name: "remux"
+            source: .Git { url: "https://github.com/8bury/remux.blood", rev: "d1832c9bef9322c6c681fd4a52ed1fa4c87ca800", path: "remux" }
+        }
         Dep { name: "room" }
         Dep { name: "secure", allow_ffi: true }
     ]

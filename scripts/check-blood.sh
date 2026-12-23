@@ -7,7 +7,7 @@ source scripts/blood-tools.sh app
 mkdir -p .cache/out
 root=$PWD
 cd blood
-for package in room link remux secure rtc video relay words peer net desk player dialog jobs screens stream kitchen page app web talker trial compare; do
+for package in room link reel secure rtc video relay words peer net desk player dialog jobs screens stream kitchen page app web talker trial compare; do
   blood check "$package" </dev/null
   if compgen -G "$package/*_tests.blood" >/dev/null; then
     echo "== $package"

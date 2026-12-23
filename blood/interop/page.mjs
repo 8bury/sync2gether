@@ -1,9 +1,11 @@
-import { readFileSync, readdirSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
-const [bloodDir, rustDir, filmDir] = process.argv.slice(2).map((path) => resolve(path));
+const [bloodDir, rustDir, filmDir] = process.argv.slice(2, 5).map((path) => resolve(path));
 const pkg = (dir) => import(pathToFileURL(join(dir, "pkg/sync2gether_web.js")).href);
 const blood = await pkg(bloodDir);
 const rust = await pkg(rustDir);
@@ -278,21 +280,35 @@ for (const delay of [0, 500, -1500, 90_000_000, -90_000_000]) {
   same(`shift ${delay}`, (from) => from.shift_subtitle(rust.parse_subtitle(encode(srt)), delay));
 }
 
+const native = resolve(process.argv[5]);
+const scratch = mkdtempSync(join(tmpdir(), "sync2gether-films-"));
 for (const name of readdirSync(filmDir)) {
-  const bytes = readFileSync(join(filmDir, name));
+  const path = join(filmDir, name);
+  const bytes = readFileSync(path);
   const readAt = (at, size) => new Uint8Array(bytes.subarray(at, at + size));
-  same(`film ${name}`, (from) => {
-    const remuxer = from.WasmMkvRemuxer.open(bytes.length, readAt);
-    const info = JSON.parse(remuxer.mse_info());
-    const out = [info, remuxer.skipped_audio_codecs(), plain(remuxer.encoded_index())];
-    for (const track of [0, 1, 255]) {
-      out.push(outcome(() => remuxer.init_segment(track)));
-      for (let i = 0; i <= info.segments; i += 1) out.push(outcome(() => remuxer.media_segment(track, i)));
-    }
-    remuxer.free();
-    return JSON.stringify(out);
-  });
+  const folder = join(scratch, name);
+  mkdirSync(folder);
+  const said = execFileSync(native, ["--film", path, folder], { encoding: "utf8" }).split("\n");
+  const fact = (kind) => said.find((line) => line.startsWith(`${kind} `))?.slice(kind.length + 1);
+  let remuxer;
+  try { remuxer = blood.WasmMkvRemuxer.open(bytes.length, readAt); } catch (error) {
+    if (String(error.message ?? error) !== fact("refused")) failures.push(`film ${name}: ${error.message ?? error}, not ${fact("refused")}`);
+    continue;
+  }
+  const equal = (file, made) => {
+    if (!existsSync(join(folder, file)) || !readFileSync(join(folder, file)).equals(Buffer.from(made))) failures.push(`film ${name}: ${file}`);
+  };
+  if (remuxer.mse_info() !== fact("mse") || remuxer.skipped_audio_codecs() !== fact("skipped")) failures.push(`film ${name}: mse`);
+  const info = JSON.parse(remuxer.mse_info());
+  equal("index", remuxer.encoded_index());
+  for (const track of [...info.audio_tracks.keys(), 255]) {
+    equal(`init-${track}`, remuxer.init_segment(track));
+    for (let i = 0; i < Math.min(info.segments, 20); i += 1) equal(`segment-${track}-${i}`, remuxer.media_segment(track, i));
+    if (outcome(() => remuxer.media_segment(track, info.segments)) !== outcome(() => { throw new Error("Segmento fora do intervalo."); })) failures.push(`film ${name}: past the end`);
+  }
+  remuxer.free();
 }
+rmSync(scratch, { recursive: true });
 console.log(`${readdirSync(filmDir).length} films`);
 
 same("bad link", (from) => new from.WebGuest("nada", "x"));

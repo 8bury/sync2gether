@@ -75,6 +75,8 @@ Validada em dezembro de 2026 em CachyOS (Wayland, sessão oculta), com mídia
 sintética e tudo em localhost:
 
 - testes dos pacotes com `scripts/check-blood.sh`;
+- imagens e pacotes de som de cada segmento comparados com o filme de origem, em
+  24 filmes sintéticos pela página e 25 com ffmpeg;
 - dois apps com janela: criação de sala, play, pausa e saltos com cópia própria e
   por streaming;
 - app como anfitrião de Firefox e Chrome: conversão de MKV, legendas SRT e ASS,

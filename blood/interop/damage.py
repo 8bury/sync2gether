@@ -1,7 +1,7 @@
 import os, random, subprocess, sys
 from concurrent.futures import ThreadPoolExecutor
 
-rust, blood, clips, work, count, seed = *sys.argv[1:5], int(sys.argv[5]), int(sys.argv[6])
+blood, clips, work, count, seed = *sys.argv[1:4], int(sys.argv[4]), int(sys.argv[5])
 rng = random.Random(seed)
 os.makedirs(work, exist_ok=True)
 sources = {name: open(os.path.join(clips, name), "rb").read() for name in sorted(os.listdir(clips))}
@@ -19,33 +19,21 @@ def damaged(raw):
         else: del raw[rng.randrange(1, len(raw)):]
     return bytes(raw)
 
-def answer(program, path):
-    try: run = subprocess.run([program, "--each", path], capture_output=True, timeout=10)
-    except subprocess.TimeoutExpired: return "hang", []
-    return run.returncode, run.stdout.decode(errors="replace").splitlines()[1:]
-
 def judge(job):
     n, name, raw = job
     path = os.path.join(work, f"{n}-{name}")
     with open(path, "wb") as f: f.write(raw)
-    (ra, a), (rb, b) = answer(rust, path), answer(blood, path)
-    if rb != 0: verdict = f"blood ended with {rb}"
-    elif ra != 0 or "panicked" in a: verdict = "only rust broke"
-    elif a == b: verdict = "same"
-    else:
-        pairs = [(x, y) for x, y in zip(a, b) if x != y and not (x.endswith(" none") or " failed: Falha" in x)]
-        gave_up = bool(a) and a[-1].startswith("refused")
-        if not pairs and (gave_up or len(a) == len(b)) or gave_up and pairs == [(a[-1], b[len(a) - 1])]: verdict = "blood reads more"
-        else: verdict = "different\n   rust  %s\n   blood %s" % tuple(v[:300] for v in (pairs or [("(end)", "(more)")])[0])
-    if verdict in ("same", "only rust broke", "blood reads more"): os.unlink(path)
-    return f"{n}-{name}", verdict
+    try: run = subprocess.run([blood, "--film", path], capture_output=True, timeout=10)
+    except subprocess.TimeoutExpired: return f"{n}-{name}", "hang"
+    if run.returncode: return f"{n}-{name}", f"ended with {run.returncode}"
+    os.unlink(path)
+    return f"{n}-{name}", "refused" if b"\nrefused" in run.stdout else "read"
 
 jobs = ((n, name, damaged(sources[name])) for n, name in ((n, rng.choice(list(sources))) for n in range(count)))
 totals = {}
 with ThreadPoolExecutor(4) as pool:
     for name, verdict in pool.map(judge, jobs):
-        head = verdict.split("\n")[0]
-        totals[head] = totals.get(head, 0) + 1
-        if head not in ("same", "only rust broke", "blood reads more") and totals[head] <= 6: print(name, verdict)
-print(totals)
-sys.exit(any(k.startswith("blood ended") for k in totals) or totals.get("different", 0) > count // 200)
+        totals[verdict] = totals.get(verdict, 0) + 1
+        if verdict not in ("read", "refused"): print(name, verdict)
+print("damage:", totals)
+sys.exit(any(k not in ("read", "refused") for k in totals))

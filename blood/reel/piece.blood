@@ -1,0 +1,165 @@
+namespace reel
+
+priv const VIDEO_RATE: u32 = 90_000
+priv const AAC_PRIMING: i64 = 1024
+priv const SLACK_SECONDS: f64 = 0.015
+priv const LEAD_IN_SECONDS: f64 = 0.1
+priv const WAIT_SECONDS: u32 = 1
+
+@derive(Copy)
+pub struct Span {
+    pub sequence: u32
+    pub origin: f64
+    pub start: f64
+    pub end: Option<f64>
+    pub with_audio: bool
+    pub transcoded: bool
+}
+
+priv struct Piece {
+    media: remux.Media
+    video: u64
+    audio: Option<u64>
+    muxer: remux.Muxer
+}
+
+priv fn codec_name(track: remux.Track) -> str { track.codec_id.clone() }
+
+priv fn first_of(tracks: Vec<remux.Track>, video: bool) -> Option<u64> {
+    tracks.find_index { t => if video { t.kind is .Video } else { t.kind is .Audio } }
+}
+
+priv fn open_piece(with_audio: bool) -> Piece needs { remux.Source } fails { Failure } {
+    let media = remux.open() catch { e => fail failure(e) }
+    let .Some(video) = first_of(media.tracks, true) else { fail .NoVideo }
+    if picture_problem(media.tracks[video]) is .Some(codec) { fail .Video { codec: codec.clone() } }
+    let picture = remux.MuxTrack.of(media.tracks[video])
+    if picture.codec_private.is_empty() {
+        let packets = media.packets_of([video]) catch { e => fail failure(e) }
+        let head = packets.next(media) catch { e => fail failure(e) }
+        if head is .Some(packet) { picture.learn(packet.data) }
+    }
+    picture.timescale = VIDEO_RATE
+    picture.lead = (VIDEO_RATE * WAIT_SECONDS).to_u64()
+    picture.reorder = picture.lead
+    let tracks: Vec<remux.MuxTrack> = [move picture]
+    let audio = if with_audio { first_of(media.tracks, false) } else { Option<u64>.None }
+    if audio is .Some(at) {
+        let track = media.tracks[at].clone()
+        if !(track.codec is .Aac) || !track.can_mux() || track.sample_rate == 0 { fail .Audio { codec: codec_name(track) } }
+        let sound = remux.MuxTrack.of(track)
+        sound.timescale = track.sample_rate
+        sound.lead = (track.sample_rate * WAIT_SECONDS).to_u64()
+        tracks.push(move sound)
+    }
+    let muxer = remux.Muxer.new(move tracks, 0.0) catch { _ => fail .Video { codec: codec_name(media.tracks[video]) } }
+    Piece { media: move media, video, audio, muxer: move muxer }
+}
+
+pub fn piece_init(with_audio: bool) -> Vec<u8> needs { remux.Source } fails { Failure } { open_piece(with_audio)?.muxer.init() }
+
+@derive(Copy)
+priv struct Bounds {
+    first: u64
+    after: u64
+    start: i64
+    end: Option<i64>
+    stop: Option<i64>
+}
+
+priv fn bounds(pictures: Vec<remux.Packet>, start: i64, end: Option<i64>, slack: i64) -> Option<Bounds> {
+    let first = pictures.find_index { p => p.key && p.pts + slack >= start } ?? pictures.find_index { p => p.key }?
+    let after = pictures.len()
+    if end is .Some(limit) {
+        for i in first + 1..pictures.len() {
+            if pictures[i].key && pictures[i].pts + slack >= limit {
+                after = i
+                break
+            }
+        }
+    }
+    let found = Bounds { first, after, start: pictures[first].pts, end, stop: end }
+    if after < pictures.len() {
+        let close = pictures[after].pts
+        found.end = .Some(close)
+        found.stop = .Some(close)
+        for i in after + 1..pictures.len() {
+            if pictures[i].pts >= close { break }
+            found.stop = .Some(std.num.min(found.stop ?? close, pictures[i].pts))
+        }
+    }
+    .Some(found)
+}
+
+priv fn put_pictures(mut pictures: Vec<remux.Packet>, own: Bounds, track: remux.Track, origin: i64, mut out: Vec<remux.Packet>) {
+    let rate = remux.TimeBase.per_second(VIDEO_RATE)
+    let usual = std.num.max((track.default_duration ?? 33_000_000) * VIDEO_RATE.to_u64() / 1_000_000_000, 1)
+    let newest = own.first
+    for i in own.first..own.after { if pictures[i].pts > pictures[newest].pts { newest = i } }
+    let left = usual
+    if own.stop is .Some(stop) {
+        let room = track.time_base.convert(stop - pictures[newest].pts, rate)
+        if room > 0 { left = std.num.min(room.to_u64(), usual * 4) }
+    }
+    for i in own.first..own.after {
+        out.push(remux.Packet {
+            track: 0,
+            pts: track.time_base.convert(pictures[i].pts - origin, rate),
+            duration: if i == newest || i + 1 == own.after { .Some(left) } else { .None },
+            key: pictures[i].key,
+            data: std.mem.take(mut pictures[i].data),
+        })
+    }
+}
+
+priv fn put_sound(mut sound: Vec<remux.Packet>, track: remux.Track, origin: i64, base: Option<i64>, mut out: Vec<remux.Packet>) {
+    let rate = remux.TimeBase.per_second(track.sample_rate)
+    let blur = track.time_base.convert(1, rate) + 1
+    let expected = base
+    for i in 0..sound.len() {
+        let at = track.time_base.convert(sound[i].pts - origin, rate)
+        if expected is .Some(next) && (base.is_some() || (next - at).abs() <= blur) { at = next }
+        expected = .Some(at + AAC_PRIMING)
+        out.push(remux.Packet { track: 1, pts: at, duration: .Some(AAC_PRIMING.to_u64()), key: true, data: std.mem.take(mut sound[i].data) })
+    }
+}
+
+pub fn piece_segment(span: Span) -> Vec<u8> needs { remux.Source } fails { Failure } {
+    let p = open_piece(span.with_audio)?
+    let wanted: Vec<u64> = [p.video]
+    if p.audio is .Some(at) { wanted.push(at) }
+    let pictures: Vec<remux.Packet> = []
+    let sound: Vec<remux.Packet> = []
+    let packets = p.media.packets_of(wanted) catch { e => fail failure(e) }
+    loop {
+        let next = packets.next(p.media) catch { e => fail failure(e) }
+        if move next is .Some(packet) {
+            if packet.track == p.video { pictures.push(move packet) } else { sound.push(move packet) }
+        } else {
+            break
+        }
+    }
+    let clock = p.media.tracks[p.video].time_base
+    let end: Option<i64> = match span.end {
+        .Some(seconds) => .Some(clock.ticks(seconds)),
+        .None => .None,
+    }
+    let .Some(own) = bounds(pictures, clock.ticks(span.start), end, clock.ticks(SLACK_SECONDS)) else { fail .NoFrames }
+    let out: Vec<remux.Packet> = []
+    put_pictures(mut pictures, own, p.media.tracks[p.video], clock.ticks(span.origin), mut out)
+    if p.audio is .Some(at) {
+        let track = p.media.tracks[at].clone()
+        let own_clock = track.time_base
+        let base: Option<i64> = .None
+        if span.transcoded {
+            base = .Some((((span.start - span.origin).max(0.0) * track.sample_rate.to_f64()).round()).to_i64() - AAC_PRIMING)
+        } else {
+            let from = clock.convert(own.start, own_clock)
+            if span.start <= span.origin { from -= own_clock.ticks(LEAD_IN_SECONDS) }
+            let until: i64 = if own.end is .Some(close) { clock.convert(close, own_clock) } else { std.i64.MAX }
+            sound.retain { s => s.pts >= from && s.pts < until }
+        }
+        put_sound(mut sound, track, own_clock.ticks(span.origin), base, mut out)
+    }
+    p.muxer.fragment(span.sequence, out) catch { e => fail failure(e) }
+}

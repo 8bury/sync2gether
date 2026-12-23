@@ -35,6 +35,7 @@ pub struct Segment {
 pub struct Probe {
     pub video: u64
     pub video_codec: str
+    pub begin: f64
     pub origin: f64
     pub duration: f64
     pub audio: Vec<Audio>
@@ -64,6 +65,7 @@ priv struct Stream {
 priv struct Format {
     format_name: str = ""
     duration: Option<str> = .None
+    start_time: Option<str> = .None
 }
 
 @derive(std.Json)
@@ -145,13 +147,13 @@ priv fn listed_keyframes(tools: Tools, path: str, stopped: || -> bool) -> Vec<f6
     keys
 }
 
+priv fn indexed(path: str, format: str) -> Option<Vec<f64>> needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !format.contains("matroska") && !format.contains("mp4") { return .None }
+    provide { remux.file.OnDisk(path) } { reel.keyframes() }
+}
+
 priv fn keyframes(tools: Tools, path: str, format: str, stopped: || -> bool) -> Vec<f64> needs { std.sys.Process, std.sys.Fs } {
-    if (try std.sys.Fs.stat(path)) is .Ok(seen) {
-        let indexed: Option<Vec<f64>> = provide { OnDisk(path, seen.len) } {
-            if format.contains("matroska") { remux.keyframes() } else if format.contains("mp4") { remux.mp4_keyframes() } else { .None }
-        }
-        if indexed is .Some(keys) { return keys }
-    }
+    if (try indexed(path, format)) is .Ok(.Some(keys)) { return keys.clone() }
     listed_keyframes(tools, path, stopped)
 }
 
@@ -177,7 +179,7 @@ pub fn plan(keys: Vec<f64>, origin: f64, duration: f64) -> Vec<Segment> {
     out
 }
 
-priv fn audio_of(stream: Stream, index: u64) -> Audio {
+priv fn audio_of(stream: Stream, index: u64, format: str) -> Audio {
     let channels = std.num.min(stream.channels ?? 0, 255).to_u8()
     Audio {
         info: room.AudioTrackInfo {
@@ -189,7 +191,7 @@ priv fn audio_of(stream: Stream, index: u64) -> Audio {
             default: stream.disposition.default != 0,
         },
         stream: stream.index,
-        copy: may_copy_aac(stream.codec_name, channels, stream.profile),
+        copy: format != "mpegts" && may_copy_aac(stream.codec_name, channels, stream.profile),
     }
 }
 
@@ -217,7 +219,7 @@ pub fn Probe.take(tools: Tools, path: str, stopped: || -> bool) -> Option<Probe>
     for stream in seen.streams {
         match stream.codec_type {
             "video" => if video.is_none() && video_codec(stream) is .Some(codec) { video = .Some((stream.index, stream.codec_name.clone(), codec)) },
-            "audio" => if audio.len() < room.MAX_AUDIO_TRACKS { audio.push(audio_of(stream, audio.len())) },
+            "audio" => if audio.len() < room.MAX_AUDIO_TRACKS { audio.push(audio_of(stream, audio.len(), seen.format.format_name)) },
             "subtitle" => if texts.len() < room.MAX_SUBTITLE_TRACKS && text_codec(stream.codec_name) is .Some(codec) { texts.push(text_of(stream, texts.len(), codec)) },
             _ => {},
         }
@@ -233,7 +235,9 @@ pub fn Probe.take(tools: Tools, path: str, stopped: || -> bool) -> Option<Probe>
     let duration = std.num.parse_f64(seen.format.duration ?? "") ?? 0.0
     if !duration.is_finite() || duration < 0.0 { duration = 0.0 }
     if duration == 0.0 && !keys.is_empty() { duration = std.num.max(keys[keys.len() - 1] - origin, 0.0) + TARGET_MS.to_f64() / 1000.0 }
+    let begin = std.num.parse_f64(seen.format.start_time ?? "") ?? 0.0
     .Some(Probe {
+        begin: if begin.is_finite() { begin.max(0.0) } else { 0.0 },
         video: video_stream,
         video_codec: codec,
         origin,

@@ -1,0 +1,45 @@
+namespace secure
+
+priv fn agree(host_code: str, guest_code: str) -> ([u8; 32], [u8; 32]) needs { Sodium } fails { Error } {
+    let (host, from_host) = Pake.start("4821", host_code)?
+    let (guest, from_guest) = Pake.start("4821", guest_code)?
+    (Pake.finish(move host, from_guest)?, Pake.finish(move guest, from_host)?)
+}
+
+test "matching codes open a channel both ways" {
+    provide { Sodium } {
+        let (host_key, guest_key) = agree("4821-gato-lua", "4821-gato-lua")?
+        assert host_key == guest_key
+        let (initiator, first) = Initiator.start(guest_key, "navegador")?
+        let answered = respond(host_key, "desktop", first)?
+        assert answered.peer == "navegador"
+        let (guest, peer) = Initiator.finish(move initiator, answered.answer)?
+        assert peer == "desktop"
+        let sealed = guest.seal(0, b"oi")?
+        assert answered.cipher.open(0, sealed)? == b"oi"
+        assert (try answered.cipher.open(1, sealed)).is_err()
+        let back = answered.cipher.seal(7, b"tudo bem")?
+        assert guest.open(7, back)? == b"tudo bem"
+        back[0] = back[0] ^ 1
+        assert (try guest.open(7, back)).is_err()
+    }
+}
+
+test "a wrong code is rejected" {
+    provide { Sodium } {
+        let (host_key, guest_key) = agree("4821-gato-lua", "4821-gato-sol")?
+        assert host_key != guest_key
+        let (_, first) = Initiator.start(guest_key, "a")?
+        assert (try respond(host_key, "b", first)).is_err()
+    }
+}
+
+test "a malformed pake message is refused" {
+    provide { Sodium } {
+        let (state, message) = Pake.start("4821", "x")?
+        message[0] = 0x41
+        assert (try Pake.finish(move state, message)).is_err()
+        let (other, _) = Pake.start("4821", "x")?
+        assert (try Pake.finish(move other, b"S")).is_err()
+    }
+}

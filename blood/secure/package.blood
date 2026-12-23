@@ -1,0 +1,10 @@
+Package {
+    name: "secure"
+    entry: "secure.interop.main"
+    ffi: Ffi {
+        symbols: ["sodium_init", "sodium_memzero", "randombytes_buf", "crypto_*"]
+        linux: Link { libs: ["sodium"] }
+        macos: Link { libs: ["sodium"] }
+        windows: Link { libs: ["libsodium"] }
+    }
+}

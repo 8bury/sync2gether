@@ -1,0 +1,36 @@
+namespace secure
+
+pub shareable extern service Sodium {
+    fn init() -> i32 = "sodium_init"
+    fn wipe(mut bytes: [u8]) = "sodium_memzero"
+    fn random(mut bytes: [u8]) = "randombytes_buf"
+    fn scalar_random(@ptr mut out: [u8]) = "crypto_core_ed25519_scalar_random"
+    fn scalar_negate(@ptr mut out: [u8], @ptr scalar: [u8]) = "crypto_core_ed25519_scalar_negate"
+    fn scalar_reduce(@ptr mut out: [u8], @ptr wide: [u8]) = "crypto_core_ed25519_scalar_reduce"
+    fn point_add(@ptr mut out: [u8], @ptr p: [u8], @ptr q: [u8]) -> i32 = "crypto_core_ed25519_add"
+    fn point_mult(@ptr mut out: [u8], @ptr scalar: [u8], @ptr point: [u8]) -> i32 = "crypto_scalarmult_ed25519_noclamp"
+    fn base_mult(@ptr mut out: [u8], @ptr scalar: [u8]) -> i32 = "crypto_scalarmult_ed25519_base_noclamp"
+    fn sha256(@ptr mut out: [u8], data: [u8]) -> i32 = "crypto_hash_sha256"
+    fn hkdf_extract(@ptr mut prk: [u8], salt: [u8], ikm: [u8]) -> i32 = "crypto_kdf_hkdf_sha256_extract"
+    fn hkdf_expand(mut out: [u8], info: [u8], @ptr prk: [u8]) -> i32 = "crypto_kdf_hkdf_sha256_expand"
+    fn x25519_base(@ptr mut out: [u8], @ptr scalar: [u8]) -> i32 = "crypto_scalarmult_curve25519_base"
+    fn x25519(@ptr mut out: [u8], @ptr scalar: [u8], @ptr point: [u8]) -> i32 = "crypto_scalarmult_curve25519"
+    fn seal(
+        @ptr mut out: [u8],
+        mut out_len: u64,
+        plain: [u8],
+        ad: [u8],
+        nsec: Option<std.ffi.Ptr<u8>>,
+        @ptr nonce: [u8],
+        @ptr key: [u8],
+    ) -> i32 = "crypto_aead_chacha20poly1305_ietf_encrypt"
+    fn open(
+        @ptr mut out: [u8],
+        mut out_len: u64,
+        nsec: Option<std.ffi.Ptr<u8>>,
+        cipher: [u8],
+        ad: [u8],
+        @ptr nonce: [u8],
+        @ptr key: [u8],
+    ) -> i32 = "crypto_aead_chacha20poly1305_ietf_decrypt"
+}

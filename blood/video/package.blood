@@ -1,0 +1,15 @@
+Package {
+    name: "video"
+    entry: "video.probe.main"
+    deps: [
+        Dep { name: "ui", allow_ffi: true },
+        Dep { name: "ui.tokens" },
+    ]
+    ffi: Ffi {
+        symbols: ["s2g_mpv_*"]
+        common: Link { c_sources: ["shim.c"], c_flags: ["-std=c23", "-Wall", "-Wextra", "-O3"] }
+        linux: Link { libs: ["mpv"] }
+        macos: Link { libs: ["mpv"] }
+        windows: Link { libs: ["mpv"] }
+    }
+}

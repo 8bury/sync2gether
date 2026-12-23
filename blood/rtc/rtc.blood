@@ -1,0 +1,80 @@
+namespace rtc
+
+pub const STATE_CONNECTED: i32 = 2
+pub const STATE_DISCONNECTED: i32 = 3
+pub const STATE_FAILED: i32 = 4
+pub const STATE_CLOSED: i32 = 5
+priv const NOT_AVAILABLE: i32 = -3
+
+@derive(Copy, Eq, Show)
+pub enum Error { Refused, BadDescription, TimedOut, Closed }
+
+pub shareable extern service Native {
+    priv fn open_raw(stun: std.ffi.CStr) -> i32 = "s2g_rtc_open"
+    priv fn channel_raw(pc: i32) -> i32 = "s2g_rtc_channel"
+    priv fn state_raw(pc: i32) -> i32 = "s2g_rtc_state"
+    priv fn gathered_raw(pc: i32) -> i32 = "s2g_rtc_gathered"
+    priv fn close_raw(pc: i32) = "s2g_rtc_close"
+    priv fn send_raw(channel: i32, data: [u8]) -> i32 = "s2g_rtc_send"
+    priv fn receive_raw(channel: i32, mut data: [u8]) -> i32 = "s2g_rtc_receive"
+    priv fn describe_raw(pc: i32, mut data: [u8]) -> i32 = "s2g_rtc_local_description"
+    priv fn set_remote_raw(pc: i32, sdp: std.ffi.CStr, kind: std.ffi.CStr) -> i32 = "rtcSetRemoteDescription"
+    priv fn is_open_raw(channel: i32) -> bool = "rtcIsOpen"
+    priv fn buffered_raw(channel: i32) -> i32 = "rtcGetBufferedAmount"
+}
+
+pub linear struct Peer { priv id: i32 }
+
+pub fn Peer.open(stun: str) -> Peer needs { Native } fails { Error } {
+    let id: i32 = provide { std.mem.Arena } {
+        let address = std.ffi.CStr.from_str(stun) catch { _ => fail Error.Refused }
+        Native.open_raw(address)
+    }
+    if id < 0 { fail .Refused }
+    Peer { id }
+}
+
+pub fn Peer.close(move p: Peer) needs { Native } {
+    let Peer { id } = move p
+    Native.close_raw(id)
+}
+
+pub fn Peer.accept(p: Peer, offer: str) needs { Native } fails { Error } {
+    let status: i32 = provide { std.mem.Arena } {
+        let sdp = std.ffi.CStr.from_str(offer) catch { _ => fail Error.BadDescription }
+        Native.set_remote_raw(p.id, sdp, c"offer")
+    }
+    if status < 0 { fail .BadDescription }
+}
+
+pub fn Peer.is_gathered(p: Peer) -> bool needs { Native } { Native.gathered_raw(p.id) == 1 }
+
+pub fn Peer.description(p: Peer) -> str needs { Native } fails { Error } {
+    let buffer: Vec<u8> = Vec.filled(65536, 0u8)
+    let size = Native.describe_raw(p.id, mut buffer)
+    if size < 1 { fail .BadDescription }
+    std.bytes.to_str(buffer.view_of()[..size.to_u64() - 1]) catch { _ => fail Error.BadDescription }
+}
+
+pub fn Peer.state(p: Peer) -> i32 needs { Native } { Native.state_raw(p.id) }
+
+pub fn Peer.channel(p: Peer) -> Option<i32> needs { Native } {
+    let id = Native.channel_raw(p.id)
+    if id >= 0 && Native.is_open_raw(id) { .Some(id) } else { .None }
+}
+
+pub fn Peer.send(_p: Peer, channel: i32, data: [u8]) needs { Native } fails { Error } {
+    if Native.send_raw(channel, data) < 0 { fail .Closed }
+}
+
+pub fn Peer.receive(_p: Peer, channel: i32, mut into: [u8]) -> Option<u64> needs { Native } fails { Error } {
+    let size = Native.receive_raw(channel, mut into)
+    if size == NOT_AVAILABLE { return .None }
+    if size < 0 { fail .Closed }
+    .Some(size.to_u64())
+}
+
+pub fn Peer.buffered(_p: Peer, channel: i32) -> u64 needs { Native } {
+    let amount = Native.buffered_raw(channel)
+    if amount < 0 { 0 } else { amount.to_u64() }
+}

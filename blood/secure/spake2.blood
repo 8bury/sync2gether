@@ -1,0 +1,113 @@
+namespace secure
+
+@derive(Copy, Eq, Show)
+pub enum Error {
+    Unavailable
+    BadPake
+    Rejected
+    BadFrame
+    TooLarge
+}
+
+priv const SYMMETRIC_SIDE: u8 = 0x53
+priv const SYMMETRIC_POINT: [u8; 32] = [
+    0x6f, 0x00, 0xda, 0xe8, 0x7c, 0x1b, 0xe1, 0xa7, 0x3b, 0x59, 0x22, 0xef, 0x43, 0x1c, 0xd8, 0xf5,
+    0x78, 0x79, 0x56, 0x9c, 0x22, 0x2d, 0x22, 0xb1, 0xcd, 0x71, 0xe8, 0x54, 0x6a, 0xb8, 0xe6, 0xf1,
+]
+
+pub struct Pake {
+    priv secret: [u8; 32]
+    priv password_scalar: [u8; 32]
+    priv password_hash: [u8; 32]
+    priv identity_hash: [u8; 32]
+    priv sent: [u8; 32]
+}
+
+pub fn ready() needs { Sodium } fails { Error } {
+    if Sodium.init() < 0 { fail .Unavailable }
+}
+
+priv fn sha256(data: [u8]) -> [u8; 32] needs { Sodium } {
+    let out: [u8; 32] = [0; 32]
+    let _ = Sodium.sha256(mut out, data)
+    out
+}
+
+priv fn password_to_scalar(password: [u8]) -> [u8; 32] needs { Sodium } fails { Error } {
+    let prk: [u8; 32] = [0; 32]
+    let okm: [u8; 48] = [0; 48]
+    let wide: [u8; 64] = [0; 64]
+    let scalar: [u8; 32] = [0; 32]
+    if Sodium.hkdf_extract(mut prk, b"", password) != 0 { fail .Unavailable }
+    if Sodium.hkdf_expand(mut okm, b"SPAKE2 pw", prk) != 0 { fail .Unavailable }
+    for i in 0..48u64 { wide[47 - i] = okm[i] }
+    Sodium.scalar_reduce(mut scalar, wide)
+    Sodium.wipe(mut prk)
+    Sodium.wipe(mut okm)
+    Sodium.wipe(mut wide)
+    scalar
+}
+
+pub fn Pake.start(room: str, password: str) -> (Pake, Vec<u8>) needs { Sodium } fails { Error } {
+    ready()?
+    let secret: [u8; 32] = [0; 32]
+    Sodium.scalar_random(mut secret)
+    let scalar = password_to_scalar(password)?
+    let blinded: [u8; 32] = [0; 32]
+    let public: [u8; 32] = [0; 32]
+    let sent: [u8; 32] = [0; 32]
+    if Sodium.point_mult(mut blinded, scalar, SYMMETRIC_POINT) != 0 { fail .Unavailable }
+    if Sodium.base_mult(mut public, secret) != 0 { fail .Unavailable }
+    if Sodium.point_add(mut sent, public, blinded) != 0 { fail .Unavailable }
+    let message = std.bytes.Bytes.new()
+    message.push_byte(SYMMETRIC_SIDE)
+    message.push_bytes(sent)
+    let identity = "sync2gether/$room"
+    let state = Pake {
+        secret,
+        password_scalar: scalar,
+        password_hash: sha256(password),
+        identity_hash: sha256(identity),
+        sent,
+    }
+    (move state, std.bytes.Bytes.into_vec(move message))
+}
+
+priv fn comes_first(a: [u8; 32], b: [u8; 32]) -> bool {
+    for i in 0..32u64 {
+        if a[i] != b[i] { return a[i] < b[i] }
+    }
+    false
+}
+
+pub fn Pake.finish(move state: Pake, inbound: [u8]) -> [u8; 32] needs { Sodium } fails { Error } {
+    defer Sodium.wipe(mut state.secret)
+    defer Sodium.wipe(mut state.password_scalar)
+    if inbound.len() != 33 || inbound[0] != SYMMETRIC_SIDE { fail .BadPake }
+    let received: [u8; 32] = [0; 32]
+    for i in 0..32u64 { received[i] = inbound[i + 1] }
+    let negated: [u8; 32] = [0; 32]
+    let unblinding: [u8; 32] = [0; 32]
+    let public: [u8; 32] = [0; 32]
+    let shared: [u8; 32] = [0; 32]
+    Sodium.scalar_negate(mut negated, state.password_scalar)
+    if Sodium.point_mult(mut unblinding, negated, SYMMETRIC_POINT) != 0 { fail .Unavailable }
+    if Sodium.point_add(mut public, received, unblinding) != 0 { fail .BadPake }
+    if Sodium.point_mult(mut shared, state.secret, public) != 0 { fail .BadPake }
+    let transcript = std.bytes.Bytes.with_capacity(160)
+    transcript.push_bytes(state.password_hash)
+    transcript.push_bytes(state.identity_hash)
+    if comes_first(state.sent, received) {
+        transcript.push_bytes(state.sent)
+        transcript.push_bytes(received)
+    } else {
+        transcript.push_bytes(received)
+        transcript.push_bytes(state.sent)
+    }
+    transcript.push_bytes(shared)
+    let key = sha256(transcript.view_of())
+    Sodium.wipe(mut negated)
+    Sodium.wipe(mut shared)
+    Sodium.wipe(mut transcript.slice_mut(0, 160))
+    key
+}

@@ -1,0 +1,8 @@
+Package {
+    name: "web"
+    deps: [Dep { name: "secure", allow_ffi: true }]
+    ffi: Ffi {
+        symbols: ["web_*"]
+        common: Link { ld_flags: ["--allow-undefined"] }
+    }
+}

@@ -1,0 +1,105 @@
+namespace video.probe
+
+pub linear struct Player { priv raw: u64 }
+
+pub shareable extern service Mpv {
+    priv fn open(hwdec: std.ffi.CStr) -> u64 = "s2g_mpv_open"
+    priv fn close(p: u64) = "s2g_mpv_close"
+    priv fn load(p: u64, path: std.ffi.CStr) -> i32 = "s2g_mpv_load"
+    priv fn set(p: u64, name: std.ffi.CStr, value: std.ffi.CStr) -> i32 = "s2g_mpv_set"
+    priv fn number(p: u64, name: std.ffi.CStr) -> f64 = "s2g_mpv_number"
+    priv fn has_frame(p: u64) -> i32 = "s2g_mpv_has_frame"
+    priv fn draw(p: u64, mut pixels: [u8], width: i32, height: i32) -> i32 = "s2g_mpv_draw"
+}
+
+@derive(Copy, Eq)
+pub enum Msg { Quit }
+
+@derive(Copy)
+pub struct Screen { image: ui.ImageId, frames: u64 = 0 }
+
+impl ui.App<Msg> for Screen {
+    fn draw(s: Screen, mut v: ui.View<Msg>) {
+        v.stack("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.image("video", ui.Size { w: 1280.0, h: 720.0 }, s.image)
+            v.text("overlay", "Blood + mpv: frame ${s.frames}", ui.StyleId.none())
+            v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.Quit)
+        }
+    }
+    fn on(mut _s: Screen, _msg: Msg, mut cmds: ui.Cmds<Msg>) { cmds.quit() }
+}
+
+priv fn ms(ns: u64) -> u64 { ns / 1000 }
+
+pub fn run(path: str, hwdec: str, width: u64, height: u64, seconds: u64, png: str) -> u8 needs { ui.WindowHost, Mpv, std.sys.Clock, std.sys.Stdio } {
+    let sh = ui.Window.open(1280.0, 720.0, "video probe", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
+    if !sh.is_open() { return 2 }
+    let p: u64 = provide { std.mem.Arena } {
+        let mode = std.ffi.CStr.from_str(hwdec) catch { _ => return 3 }
+        let file = std.ffi.CStr.from_str(path) catch { _ => return 3 }
+        let raw = Mpv.open(mode)
+        if raw != 0 {
+            let _ = Mpv.load(raw, file)
+            let _ = Mpv.set(raw, c"mute", c"yes")
+            let _ = Mpv.set(raw, c"pause", c"no")
+        }
+        raw
+    }
+    if p == 0 { return 3 }
+    let pixels: Vec<u8> = Vec.filled(width * height * 4, 0u8)
+    let app = Screen { image: sh.upload_image(pixels, width, height) }
+    let w = ui.Scene.open<Msg>(64, 1280.0, 720.0)
+    let ev: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(16, ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 })
+    let text = ui.OutlineText { advance: 8.5 }
+    let draw_ns: u64 = 0
+    let upload_ns: u64 = 0
+    let present_ns: u64 = 0
+    let worst_ns: u64 = 0
+    let first: u64 = 0
+    let last: u64 = 0
+    let deadline = std.sys.Clock.now() + seconds * 1_000_000_000
+    let open = true
+    while open && std.sys.Clock.now() < deadline {
+        if Mpv.has_frame(p) == 1 {
+            let a = std.sys.Clock.now()
+            let _ = Mpv.draw(p, mut pixels, width.to_i32(), height.to_i32())
+            let b = std.sys.Clock.now()
+            app.image = sh.replace_image(app.image, pixels, width, height)
+            let c = std.sys.Clock.now()
+            app.frames += 1
+            w.invalidate()
+            let kind = w.step(app, mut sh, text)
+            if !(kind is ui.engine.FrameKind.Idle) { let _ = sh.present(mut w, kind, w.wants_frame()) }
+            let d = std.sys.Clock.now()
+            draw_ns += b - a
+            upload_ns += c - b
+            present_ns += d - c
+            if d - a > worst_ns { worst_ns = d - a }
+            if first == 0 { first = d }
+            last = d
+        }
+        open = {
+            let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0u64, 16u64)
+            sh.poll_inputs(1u64, mut into, mut w, mut app, text)
+        }
+    }
+    if png.len() > 0 { let _ = sh.screenshot(png) }
+    let n = if app.frames == 0 { 1 } else { app.frames }
+    let elapsed = if last > first { last - first } else { 1 }
+    let fps_x100 = (n - 1) * 100_000_000_000 / elapsed
+    std.sys.Stdio.eprintln("frames=${app.frames} fps=${fps_x100 / 100}.${fps_x100 % 100} avg_us draw=${ms(draw_ns / n)} upload=${ms(upload_ns / n)} present=${ms(present_ns / n)} worst_us=${ms(worst_ns)}")
+    std.sys.Stdio.eprintln("mpv dropped: vo=${Mpv.number(p, c"frame-drop-count")} decoder=${Mpv.number(p, c"decoder-frame-drop-count")} position=${Mpv.number(p, c"time-pos")}")
+    Mpv.close(p)
+    sh.close()
+    0
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost, Mpv } {
+        let args = std.os.args()
+        let width = std.num.parse_u64(args[2]) ?? 1920
+        let height = std.num.parse_u64(args[3]) ?? 1080
+        let seconds = std.num.parse_u64(args[4]) ?? 10
+        run(args[0], args[1], width, height, seconds, if args.len() > 5 { args[5] } else { "" })
+    }
+}

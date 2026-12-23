@@ -1,0 +1,214 @@
+namespace secure
+
+pub const MAX_MESSAGE: u64 = 16 * 1024
+pub const MAX_FRAME: u64 = MAX_MESSAGE + 256
+pub const WRONG_KEY: u8 = 0xff
+
+priv const PROTOCOL: [u8; 37] = b"Noise_NNpsk0_25519_ChaChaPoly_BLAKE2s"
+priv const PROLOGUE: [u8; 19] = b"sync2gether relay 1"
+priv const TAG: u64 = 16
+
+@derive(std.Json)
+pub struct Hello { pub name: str }
+
+priv struct Symmetric {
+    chaining: [u8; 32]
+    hash: [u8; 32]
+    key: [u8; 32]
+    nonce: u64
+}
+
+pub struct Cipher {
+    priv send_key: [u8; 32]
+    priv receive_key: [u8; 32]
+}
+
+pub struct Initiator {
+    priv symmetric: Symmetric
+    priv ephemeral: [u8; 32]
+}
+
+pub struct Responded {
+    pub cipher: Cipher
+    pub peer: str
+    pub answer: Vec<u8>
+}
+
+priv fn hmac(key: [u8; 32], data: [u8]) -> [u8; 32] {
+    let inner_pad: [u8; 64] = [0x36; 64]
+    let outer_pad: [u8; 64] = [0x5c; 64]
+    for i in 0..32u64 {
+        inner_pad[i] = inner_pad[i] ^ key[i]
+        outer_pad[i] = outer_pad[i] ^ key[i]
+    }
+    let inner = std.crypto.Blake2s.new()
+    inner.update(inner_pad)
+    inner.update(data)
+    let digest = inner.finish()
+    let outer = std.crypto.Blake2s.new()
+    outer.update(outer_pad)
+    outer.update(digest)
+    outer.finish()
+}
+
+priv fn hkdf(chaining: [u8; 32], input: [u8]) -> ([u8; 32], [u8; 32], [u8; 32]) {
+    let temp = hmac(chaining, input)
+    let first = hmac(temp, b"\x01")
+    let next = std.bytes.Bytes.with_capacity(33)
+    next.push_bytes(first)
+    next.push_byte(2)
+    let second = hmac(temp, next.view_of())
+    next.clear()
+    next.push_bytes(second)
+    next.push_byte(3)
+    let third = hmac(temp, next.view_of())
+    (first, second, third)
+}
+
+priv fn nonce_bytes(counter: u64) -> [u8; 12] {
+    let out: [u8; 12] = [0; 12]
+    for i in 0..8u64 { out[4 + i] = (counter >> (i * 8)).to_u8() }
+    out
+}
+
+priv fn encrypt(key: [u8; 32], counter: u64, ad: [u8], plain: [u8]) -> Vec<u8> needs { Sodium } fails { Error } {
+    let out: Vec<u8> = Vec.filled(plain.len() + TAG, 0u8)
+    let written: u64 = 0
+    if Sodium.seal(mut out, mut written, plain, ad, .None, nonce_bytes(counter), key) != 0 { fail .BadFrame }
+    out
+}
+
+priv fn decrypt(key: [u8; 32], counter: u64, ad: [u8], frame: [u8]) -> Vec<u8> needs { Sodium } fails { Error } {
+    if frame.len() < TAG { fail .BadFrame }
+    let out: Vec<u8> = Vec.filled(frame.len() - TAG, 0u8)
+    let written: u64 = 0
+    if Sodium.open(mut out, mut written, .None, frame, ad, nonce_bytes(counter), key) != 0 { fail .BadFrame }
+    out
+}
+
+priv fn mix_hash(mut s: Symmetric, data: [u8]) {
+    let h = std.crypto.Blake2s.new()
+    h.update(s.hash)
+    h.update(data)
+    s.hash = h.finish()
+}
+
+priv fn mix_key(mut s: Symmetric, input: [u8]) {
+    let (chaining, key, _) = hkdf(s.chaining, input)
+    s.chaining = chaining
+    s.key = key
+    s.nonce = 0
+}
+
+priv fn symmetric_start(psk: [u8; 32]) -> Symmetric {
+    let name = std.crypto.blake2s_256(PROTOCOL)
+    let s = Symmetric { chaining: name, hash: name, key: [0; 32], nonce: 0 }
+    mix_hash(mut s, PROLOGUE)
+    let (chaining, hashed, key) = hkdf(s.chaining, psk)
+    s.chaining = chaining
+    mix_hash(mut s, hashed)
+    s.key = key
+    s
+}
+
+priv fn encrypt_and_hash(mut s: Symmetric, plain: [u8]) -> Vec<u8> needs { Sodium } fails { Error } {
+    let out = encrypt(s.key, s.nonce, s.hash, plain)?
+    s.nonce += 1
+    mix_hash(mut s, out)
+    out
+}
+
+priv fn decrypt_and_hash(mut s: Symmetric, frame: [u8]) -> Vec<u8> needs { Sodium } fails { Error } {
+    let out = decrypt(s.key, s.nonce, s.hash, frame)?
+    s.nonce += 1
+    mix_hash(mut s, frame)
+    out
+}
+
+priv fn keypair() -> ([u8; 32], [u8; 32]) needs { Sodium } {
+    let secret: [u8; 32] = [0; 32]
+    let public: [u8; 32] = [0; 32]
+    Sodium.random(mut secret)
+    let _ = Sodium.x25519_base(mut public, secret)
+    (secret, public)
+}
+
+priv fn diffie_hellman(secret: [u8; 32], public: [u8]) -> [u8; 32] needs { Sodium } fails { Error } {
+    let shared: [u8; 32] = [0; 32]
+    if Sodium.x25519(mut shared, secret, public) != 0 { fail .Rejected }
+    shared
+}
+
+priv fn token_e(mut s: Symmetric, public: [u8]) {
+    mix_hash(mut s, public)
+    mix_key(mut s, public)
+}
+
+priv fn hello(name: str) -> str { std.json.encode(Hello { name: name.clone() }) }
+
+priv fn peer_name(payload: [u8]) -> str fails { Error } {
+    let text = std.bytes.to_str(payload) catch { _ => fail Error.BadFrame }
+    let peer = std.json.decode<Hello>(text) catch { _ => fail Error.BadFrame }
+    peer.name.clone()
+}
+
+pub fn Initiator.start(psk: [u8; 32], name: str) -> (Initiator, Vec<u8>) needs { Sodium } fails { Error } {
+    ready()?
+    let s = symmetric_start(psk)
+    let (secret, public) = keypair()
+    token_e(mut s, public)
+    let message = std.bytes.Bytes.new()
+    message.push_bytes(public)
+    let greeting = hello(name)
+    let sealed = encrypt_and_hash(mut s, greeting)?
+    message.push_bytes(sealed)
+    (Initiator { symmetric: move s, ephemeral: secret }, std.bytes.Bytes.into_vec(move message))
+}
+
+pub fn Initiator.finish(move state: Initiator, answer: [u8]) -> (Cipher, str) needs { Sodium } fails { Error } {
+    defer Sodium.wipe(mut state.ephemeral)
+    if answer.len() < 32 + TAG { fail .Rejected }
+    let public = answer[..32]
+    token_e(mut state.symmetric, public)
+    let shared = diffie_hellman(state.ephemeral, public)?
+    mix_key(mut state.symmetric, shared)
+    let payload = decrypt_and_hash(mut state.symmetric, answer[32..]) catch { _ => fail Error.Rejected }
+    let peer = peer_name(payload)?
+    let (first, second, _) = hkdf(state.symmetric.chaining, b"")
+    (Cipher { send_key: first, receive_key: second }, move peer)
+}
+
+pub fn respond(psk: [u8; 32], name: str, first: [u8]) -> Responded needs { Sodium } fails { Error } {
+    ready()?
+    if first.len() < 32 + TAG { fail .Rejected }
+    let s = symmetric_start(psk)
+    let remote = first[..32]
+    token_e(mut s, remote)
+    let payload = decrypt_and_hash(mut s, first[32..]) catch { _ => fail Error.Rejected }
+    let peer = peer_name(payload)?
+    let (secret, public) = keypair()
+    token_e(mut s, public)
+    let shared = diffie_hellman(secret, remote)?
+    mix_key(mut s, shared)
+    let answer = std.bytes.Bytes.new()
+    answer.push_bytes(public)
+    let greeting = hello(name)
+    let sealed = encrypt_and_hash(mut s, greeting)?
+    answer.push_bytes(sealed)
+    Sodium.wipe(mut secret)
+    let (to_responder, to_initiator, _) = hkdf(s.chaining, b"")
+    Responded {
+        cipher: Cipher { send_key: to_initiator, receive_key: to_responder },
+        peer: move peer,
+        answer: std.bytes.Bytes.into_vec(move answer),
+    }
+}
+
+pub fn Cipher.seal(c: Cipher, nonce: u64, plain: [u8]) -> Vec<u8> needs { Sodium } fails { Error } {
+    if plain.len() > MAX_MESSAGE { fail .TooLarge }
+    encrypt(c.send_key, nonce, b"", plain)?
+}
+
+pub fn Cipher.open(c: Cipher, nonce: u64, frame: [u8]) -> Vec<u8> needs { Sodium } fails { Error } {
+    decrypt(c.receive_key, nonce, b"", frame)?
+}

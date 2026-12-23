@@ -70,8 +70,8 @@ Baixe o pacote e o arquivo `SHA256SUMS` em
 [Releases](https://github.com/8bury/sync2gether/releases) e instale:
 
 ```sh
-sudo pacman -U ./sync2gether-0.10.0-1-x86_64.pkg.tar.zst   # Arch Linux
-sudo apt install ./sync2gether_0.10.0_amd64.deb           # Ubuntu 24.04
+sudo pacman -U ./sync2gether-0.11.0-1-x86_64.pkg.tar.zst   # Arch Linux
+sudo apt install ./sync2gether_0.11.0_amd64.deb           # Ubuntu 24.04
 ```
 
 Os gerenciadores instalam as dependências, incluindo libmpv. O app
@@ -171,6 +171,7 @@ Para explorar a interface com dados fictícios, sem carregar filmes ou abrir soc
 | [Diagnóstico](docs/diagnostico.md) | Logs e pilhas das threads com GDB |
 | [Empacotamento e Release](docs/empacotamento.md) | Pacotes para Arch Linux e Ubuntu e imagens do servidor |
 | [Histórico de validação](docs/validacao.md) | Ambientes e cenários testados nas revisões anteriores |
+| [Notas da versão 0.11.0](docs/releases/v0.11.0.md) | Fila de episódios e som convertido sem falhas |
 | [Notas da versão 0.10.0](docs/releases/v0.10.0.md) | Primeira versão em Blood, só para Linux |
 | [Notas da versão 0.9.0](docs/releases/v0.9.0.md) | Streaming por WebRTC entre apps, fluxos unificados de sala e remux pelo ffmpeg |
 | [Notas da versão 0.8.4](docs/releases/v0.8.4.md) | Streaming P2P mais confiável para navegador e celular, cache persistente e reconexão automática |

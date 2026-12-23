@@ -35,6 +35,7 @@ pub struct Cache {
     priv in_flight: Vec<u32>
     priv failures: Vec<Failure>
     priv cursor: u32
+    priv read_until: u64
     priv closed: Option<str>
     priv check: Option<std.hash.Blake3>
     priv checked: u64
@@ -151,6 +152,7 @@ pub fn Cache.open(base: str, media: room.Media, digest: str, chunk_size: u32, mo
         in_flight: [],
         failures: [],
         cursor: 0,
+        read_until: 0,
         closed: .None,
         check: .None,
         checked: 0,
@@ -283,6 +285,7 @@ pub fn Cache.read(mut c: Cache, at: u64, most: u64, mut into: std.bytes.Bytes) -
     if at >= c.media.bytes || most == 0 { return .Bytes(0) }
     let index = (at / c.chunk_size.to_u64()).to_u32()
     c.cursor = index
+    c.read_until = at
     if !marked(c.bitmap, index) {
         if c.closed.is_some() { return .Broken }
         hurry(mut c, index)
@@ -296,7 +299,10 @@ pub fn Cache.read(mut c: Cache, at: u64, most: u64, mut into: std.bytes.Bytes) -
     let end = start + chunk_len(c.media.bytes, c.chunk_size, index)
     match (try std.sys.Fs.read_at(c.data, at, std.num.min(most, end - at), mut into)) {
         .Ok(0) => .Broken,
-        .Ok(n) => .Bytes(n),
+        .Ok(n) => {
+            c.read_until = at + n
+            .Bytes(n)
+        },
         .Err(_) => .Broken,
     }
 }
@@ -317,15 +323,15 @@ pub fn Cache.verify(mut c: Cache) -> Verdict needs { std.sys.Fs } {
 }
 
 pub fn Cache.stats(c: Cache) -> desk.CacheStats {
-    let ahead: u64 = 0
-    for index in c.cursor..c.total {
+    let ready = c.read_until
+    for index in (c.read_until / c.chunk_size.to_u64()).to_u32()..c.total {
         if !marked(c.bitmap, index) { break }
-        ahead += chunk_len(c.media.bytes, c.chunk_size, index)
+        ready = index.to_u64() * c.chunk_size.to_u64() + chunk_len(c.media.bytes, c.chunk_size, index)
     }
     desk.CacheStats {
         cached_bytes: c.cached_bytes,
         total_bytes: c.media.bytes,
-        ahead_bytes: ahead,
+        ahead_bytes: ready.saturating_sub(c.read_until),
         chunks_cached: c.cached,
         chunks_total: c.total.to_u64(),
         ranges: summarize(c.bitmap, c.total),

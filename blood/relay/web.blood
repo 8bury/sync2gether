@@ -67,7 +67,7 @@ priv fn parse_header(line: str) -> Option<(str, str)> from {} {
     let name: str = ""
     for i in 0..at {
         if line.byte(i) >= 128 { return .None }
-        name.push_byte(std.text.ascii_lower(line.byte(i)))
+        name.push_byte(std.text.ascii_lower(line.byte(i)) & 127)
     }
     let value: str = ""
     value.push(line[at + 1..].trim())

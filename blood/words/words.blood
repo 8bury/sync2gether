@@ -1,0 +1,47 @@
+namespace words
+
+@derive(Copy, Eq, Show)
+pub enum Language { En, PtBr }
+
+pub const LANGUAGES: [Language; 2] = [Language.En, Language.PtBr]
+
+pub fn Language.text(l: Language) -> Strings {
+    match l {
+        .En => EN,
+        .PtBr => PT_BR,
+    }
+}
+
+pub fn Language.tag(l: Language) -> str {
+    match l {
+        .En => "en",
+        .PtBr => "pt-BR",
+    }
+}
+
+pub fn Language.native_name(l: Language) -> str {
+    match l {
+        .En => "English",
+        .PtBr => "Português",
+    }
+}
+
+pub fn Language.from_locale(locale: str) -> Option<Language> {
+    let primary: str = ""
+    for i in 0..locale.len() {
+        let b = locale.byte(i)
+        if !std.text.is_ascii_alnum(b) { break }
+        primary.push_byte(std.text.ascii_lower(b) & 127)
+    }
+    if primary == "en" { .Some(Language.En) } else if primary == "pt" { .Some(Language.PtBr) } else { .None }
+}
+
+pub fn Language.from_system() -> Language needs { std.sys.Env } {
+    for name in ["LC_ALL", "LC_MESSAGES", "LANG", "LANGUAGE"] {
+        let value = std.sys.Env.var(name) ?? ""
+        if Language.from_locale(value) is .Some(found) { return found }
+    }
+    Language.En
+}
+
+pub fn fill(template: str, value: str) -> str from {} { template.replace("{}", value) }

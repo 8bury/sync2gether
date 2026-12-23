@@ -1,0 +1,18 @@
+namespace words
+
+test "locales map to supported languages and fall back to none" {
+    assert Language.from_locale("pt-BR") == .Some(Language.PtBr)
+    assert Language.from_locale("pt_PT.UTF-8") == .Some(Language.PtBr)
+    assert Language.from_locale("en_US.UTF-8") == .Some(Language.En)
+    assert Language.from_locale("EN") == .Some(Language.En)
+    assert Language.from_locale("de-DE") is .None
+    assert Language.from_locale("") is .None
+    for language in LANGUAGES { assert Language.from_locale(language.tag()) == .Some(language) }
+}
+
+test "templates receive the value and plain texts have no gap" {
+    assert fill(Language.PtBr.text().room.closed_by, "Ana") == "Ana encerrou a sala."
+    assert fill(Language.En.text().common.room_of, "Ana") == "Ana's room"
+    assert fill(Language.En.text().common.cached, "40") == "40% cached"
+    assert !Language.En.text().room.closed_by_host.contains("{}")
+}

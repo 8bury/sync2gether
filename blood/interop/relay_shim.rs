@@ -1,5 +1,4 @@
 use std::{
-    collections::HashMap,
     net::SocketAddr,
     process::Stdio,
     sync::{Mutex as StdMutex, OnceLock},
@@ -42,6 +41,10 @@ async fn launch(server: &Server) -> Blood {
         tokio::process::Command::new(std::env::var("BLOOD_RELAY").expect("defina BLOOD_RELAY"));
     command
         .args(["--listen", &tcp.to_string(), "--ws-listen", &web.to_string()])
+        .env(
+            "ROOMS_PER_ADDRESS",
+            server.limits.rooms_per_address.to_string(),
+        )
         .stderr(Stdio::null())
         .kill_on_drop(true);
     if let Some(config) = server.outside.config.lock().unwrap().clone() {

@@ -3,10 +3,10 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
 tree=$root/.cache/relay-tests/tree
-export BLOOD_RELAY=${BLOOD_RELAY:-$root/.cache/out/relay}
+export BLOOD_RELAY=${BLOOD_RELAY:-$root/.cache/out/relay-trial}
 export CARGO_TARGET_DIR=$root/.cache/relay-tests/target
 export PATH=$HOME/.blood/bin:$PATH
-(cd "$root/blood" && blood build relay.main -o "$BLOOD_RELAY" </dev/null)
+(cd "$root/blood" && blood build trial.main -o "$BLOOD_RELAY" </dev/null)
 mkdir -p "$tree"
 git -C "$root" archive HEAD | tar -x -C "$tree" --exclude=./blood
 python3 "$here/relay_shim.py" "$tree"

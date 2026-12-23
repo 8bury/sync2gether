@@ -241,6 +241,26 @@ async function evictOtherNamespaces(namespace, needed) {
   return released;
 }
 
+export async function purgeNamespace(namespace) {
+  if (!namespace) return;
+  const name = namespaceName(namespace);
+  try {
+    const opfs = await opfsNamespaces();
+    if (opfs && opfs.list.some((item) => item.name === name)) {
+      await dropOpfsNamespace(opfs.base, name);
+    }
+  } catch {}
+  if (idbSupported()) {
+    let db = null;
+    try {
+      db = await openDatabase();
+      await dropIdbNamespace(db, name);
+    } catch {} finally {
+      try { db?.close(); } catch {}
+    }
+  }
+}
+
 export async function sweepStaleCaches() {
   try {
     const opfs = await opfsNamespaces();
@@ -576,9 +596,10 @@ export class SegmentStore {
     this.recovering = true;
     try {
       let released = 0;
-      try { released = await evictOtherNamespaces(this.namespace, Math.max(1, needed)); } catch {}
+      try { released = await evictOtherNamespaces(this.namespace, Math.max(1, Math.ceil(needed * 1.25))); } catch {}
+      const reserve = Math.ceil(needed * 0.25);
       this.diskLimit = released > 0
-        ? Math.max(MIN_BUDGET, this.diskBytes + released)
+        ? Math.max(MIN_BUDGET, this.diskBytes + Math.max(0, released - reserve))
         : Math.max(MIN_BUDGET, Math.floor(this.diskBytes * 0.85));
       this.quotaCooldownUntil = now + QUOTA_COOLDOWN_MS;
       return released > 0;

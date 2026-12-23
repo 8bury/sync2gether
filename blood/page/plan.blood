@@ -148,6 +148,8 @@ pub fn Plan.switch_track(mut p: Plan) {
     p.count = 0
     p.bytes = 0
     p.in_flight.clear()
+    p.sampled_bytes = 0
+    p.sampled_ms = 0
 }
 
 pub fn Plan.set_budget(mut p: Plan, budget: u64) -> Vec<u32> {

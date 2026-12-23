@@ -427,7 +427,7 @@ priv fn Host.flush(mut h: Host) needs { secure.Sodium } {
                 }
             },
             .SubtitleRequest { track } => { let _ = h.reply(.SubtitleFailed { track }) },
-            .WebGuestJoined => {},
+            .WebGuestJoined | .LoadEpisode { .. } => {},
         }
     }
 }

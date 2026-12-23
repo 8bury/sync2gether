@@ -1,5 +1,5 @@
 const MAX_SUBTITLE_BYTES = 1024 * 1024;
-const EMBEDDED_TIMEOUT_MS = 15000;
+const EMBEDDED_TIMEOUT_MS = 180000;
 const MIN_DELAY_MS = -60000;
 const MAX_DELAY_MS = 60000;
 
@@ -25,6 +25,9 @@ export class Subtitles {
     this.error = null;
     this.trackEl = null;
     this.trackUrl = null;
+    video.addEventListener("loadedmetadata", () => {
+      if (this.trackEl?.track) this.trackEl.track.mode = "showing";
+    });
   }
 
   hasAny() {
@@ -77,14 +80,15 @@ export class Subtitles {
 
   setHost(name, vtt) {
     this.error = null;
-    const same = Boolean(this.host && this.host.name === name);
+    const same = Boolean(this.host && this.host.name === name && this.host.vtt === vtt);
+    if (same) return;
     this.host = { name, vtt };
     if (this.active !== "local") {
       this.active = "host";
       this.activeEmbedded = null;
       this.clearEmbeddedTimer();
       this.loadingEmbedded = null;
-      if (!same) this.delayMs = 0;
+      this.delayMs = 0;
     }
     this.applyTrack();
     this.hooks.onChange?.();
@@ -100,22 +104,43 @@ export class Subtitles {
     this.hooks.onChange?.();
   }
 
-  setEmbeddedTracks(tracks) {
-    this.embeddedTracks = Array.isArray(tracks) ? tracks : [];
-    this.embeddedVtt.clear();
-    this.clearEmbeddedTimer();
-    this.loadingEmbedded = null;
-    if (this.active === "embedded") {
-      this.active = "off";
-      this.activeEmbedded = null;
+  clearLocal() {
+    if (!this.local) return;
+    this.local = null;
+    if (this.active === "local") {
+      this.active = this.host ? "host" : "off";
       this.delayMs = 0;
       this.applyTrack();
     }
     this.hooks.onChange?.();
   }
 
+  setEmbeddedTracks(tracks) {
+    const next = Array.isArray(tracks) ? tracks : [];
+    const same = JSON.stringify(this.embeddedTracks) === JSON.stringify(next);
+    if (same) return;
+    const wanted = this.active === "embedded"
+      ? this.embeddedTracks.find((track) => track.index === this.activeEmbedded)
+      : null;
+    this.clearEmbedded();
+    this.embeddedTracks = next;
+    const match = wanted && next.find((track) => track.title === wanted.title && track.language === wanted.language);
+    if (match) this.selectEmbedded(match.index);
+    this.hooks.onChange?.();
+  }
+
   clearEmbedded() {
-    this.setEmbeddedTracks([]);
+    this.embeddedTracks = [];
+    this.embeddedVtt.clear();
+    this.clearEmbeddedTimer();
+    this.loadingEmbedded = null;
+    if (this.active === "embedded") {
+      this.active = this.host ? "host" : this.local ? "local" : "off";
+      this.activeEmbedded = null;
+      this.delayMs = 0;
+      this.applyTrack();
+    }
+    this.hooks.onChange?.();
   }
 
   clearEmbeddedTimer() {
@@ -140,6 +165,9 @@ export class Subtitles {
     }
     this.clearEmbeddedTimer();
     this.loadingEmbedded = index;
+    this.active = "embedded";
+    this.activeEmbedded = index;
+    this.applyTrack();
     this.embeddedTimer = setTimeout(() => {
       this.embeddedTimer = null;
       this.failEmbedded(index);
@@ -167,6 +195,11 @@ export class Subtitles {
     if (this.loadingEmbedded === index) {
       this.loadingEmbedded = null;
       this.error = "Não foi possível carregar esta legenda embutida.";
+      if (this.active === "embedded" && this.activeEmbedded === index) {
+        this.active = this.host ? "host" : this.local ? "local" : "off";
+        this.activeEmbedded = null;
+        this.applyTrack();
+      }
       this.hooks.onChange?.();
     }
   }
@@ -243,6 +276,7 @@ export class Subtitles {
     const track = document.createElement("track");
     track.kind = "subtitles";
     track.label = source.name;
+    track.srclang = source.lang || "pt-BR";
     track.src = this.trackUrl;
     track.default = true;
     this.video.appendChild(track);
@@ -253,6 +287,9 @@ export class Subtitles {
     track.addEventListener("load", () => {
       if (this.trackEl === track && track.track) {
         track.track.mode = "showing";
+        for (const cue of track.track.cues || []) {
+          if (cue instanceof VTTCue && (cue.line === "auto" || cue.line === -1)) cue.line = -4;
+        }
       }
     });
   }

@@ -1,5 +1,8 @@
 const WAIT_MS = 60000;
 const PROBE_MS = 8000;
+const RETRY_DELAY_MS = 5000;
+const MAX_SERVE_MS = 180000;
+const MAX_ATTEMPTS = 24;
 const STREAM = /\/stream\/(\d+)\/[^/]+$/;
 const SIZE_PROBE = { start: Number.MAX_SAFE_INTEGER, end: Number.MAX_SAFE_INTEGER };
 const NO_STORE = { "Cache-Control": "no-store" };
@@ -55,11 +58,14 @@ function ask(client, id, range, signal, timeoutMs) {
       }
       resolve(value);
     };
-    timer = setTimeout(() => finish(null), timeoutMs);
+    timer = setTimeout(() => {
+      try { client.postMessage({ type: "range_abort", id, reqId }); } catch {}
+      finish(null);
+    }, timeoutMs);
     channel.port1.onmessage = (event) => {
       const data = event.data;
       if (!data || data.missing) {
-        finish(null);
+        finish(data || null);
         return;
       }
       finish(data);
@@ -126,22 +132,57 @@ async function serve(event, id) {
   const request = parseRange(event.request.headers.get("range"));
   if (!request) return new Response(null, { status: 416, statusText: "Range Not Satisfiable", headers: NO_STORE });
   const signal = event.request.signal;
-  const own = event.clientId ? await self.clients.get(event.clientId) : null;
-  const clients = own ? [own] : await self.clients.matchAll({ type: "window" });
-  for (const client of clients) {
-    let range = request;
-    if (request.suffix !== undefined) {
-      const probe = await ask(client, id, SIZE_PROBE, signal, PROBE_MS);
-      if (!probe) continue;
-      const total = Number(probe.total) || 0;
-      if (total === 0) {
-        return new Response(null, { status: 416, headers: { "Content-Range": "bytes */0", ...NO_STORE } });
+  const deadline = Date.now() + MAX_SERVE_MS;
+  let attempts = 0;
+  while (!signal.aborted && attempts < MAX_ATTEMPTS && Date.now() < deadline) {
+    attempts += 1;
+    const own = event.clientId ? await self.clients.get(event.clientId) : null;
+    const clients = own ? [own] : await self.clients.matchAll({ type: "window" });
+    for (const client of clients) {
+      let range = request;
+      if (request.suffix !== undefined) {
+        const probeTimeout = Math.min(PROBE_MS, Math.max(1000, deadline - Date.now()));
+        const probe = await ask(client, id, SIZE_PROBE, signal, probeTimeout);
+        if (!probe) continue;
+        if (probe.missing) {
+          if (probe.ended) return new Response(null, { status: 410, statusText: "Stream Ended", headers: NO_STORE });
+          continue;
+        }
+        const total = Number(probe.total) || 0;
+        if (total === 0) {
+          return new Response(null, { status: 416, headers: { "Content-Range": "bytes */0", ...NO_STORE } });
+        }
+        range = { start: Math.max(0, total - request.suffix), end: total - 1, full: false };
       }
-      range = { start: Math.max(0, total - request.suffix), end: total - 1, full: false };
+      const askTimeout = Math.min(WAIT_MS, Math.max(1000, deadline - Date.now()));
+      const answer = await ask(client, id, range, signal, askTimeout);
+      if (answer?.missing) {
+        if (answer.ended) return new Response(null, { status: 410, statusText: "Stream Ended", headers: NO_STORE });
+        continue;
+      }
+      if (answer) return buildResponse(answer, range);
+      if (signal.aborted) return new Response(null, { status: 499, headers: NO_STORE });
+      if (Date.now() >= deadline) break;
     }
-    const answer = await ask(client, id, range, signal, WAIT_MS);
-    if (!answer) continue;
-    return buildResponse(answer, range);
+    const remaining = deadline - Date.now();
+    if (remaining <= 0 || attempts >= MAX_ATTEMPTS) break;
+    await wait(Math.min(RETRY_DELAY_MS, remaining), signal);
   }
+  if (signal.aborted) return new Response(null, { status: 499, headers: NO_STORE });
   return new Response(null, { status: 504, statusText: "Gateway Timeout", headers: NO_STORE });
+}
+
+function wait(ms, signal) {
+  return new Promise((resolve) => {
+    const timer = setTimeout(done, ms);
+    function done() {
+      clearTimeout(timer);
+      if (signal) signal.removeEventListener("abort", done);
+      resolve();
+    }
+    if (signal) {
+      if (signal.aborted) done();
+      else signal.addEventListener("abort", done, { once: true });
+    }
+  });
 }

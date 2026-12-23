@@ -1,0 +1,202 @@
+namespace page
+
+priv fn film(letter: str, bytes: u64) -> room.Media { room.Media { hash: std.text.repeat(letter, 64), bytes } }
+
+priv fn paired() -> Guest needs { secure.Sodium } fails { secure.Error, std.NotFound } {
+    let p = party()?
+    let _ = p.guest.set_media(.None, .None)
+    p.guest.core.snapshot = .None
+    p.guest.core.watching.reset()
+    let _ = p.guest.take_orders()
+    move p.guest
+}
+
+priv fn cursor(current: u64, total: u16, switching: bool) -> room.EpisodeCursor {
+    room.EpisodeCursor {
+        revision: 1,
+        total,
+        current: .Some(current),
+        previous: if current > 1 { .Some(current - 1) } else { .None },
+        next: if current < total.to_u64() { .Some(current + 1) } else { .None },
+        countdown_until_ms: .None,
+        switching,
+    }
+}
+
+priv fn hosting(media: Option<room.Media>, ready: bool, loading: bool) -> room.Presence {
+    room.Presence { media: media.clone(), file_name: .Some("Serie.S01E01.mp4"), ready, loading, web_stream: true, episodes: true, duration: 60.0, ..room.Presence.empty() }
+}
+
+priv fn tell(mut g: Guest, revision: u64, host: room.Presence, episodes: Option<room.EpisodeCursor>) -> Vec<Order> needs { secure.Sodium } {
+    let state = room.Snapshot {
+        revision,
+        position: 0.0,
+        paused: true,
+        paused_by: .None,
+        waiting_buffer: false,
+        host_ms: revision.to_f64() * 100.0,
+        transition: .None,
+        host: host.clone(),
+        guest: room.Presence.empty(),
+        episodes,
+    }
+    g.on_event(.Message(.State(state)))
+    g.take_orders()
+}
+
+priv fn list(mut g: Guest, revision: u64, total: u16, count: u64) needs { secure.Sodium } {
+    let letters: [str; 5] = ["a", "b", "c", "d", "e"]
+    let episodes: Vec<room.Episode> = []
+    for i in 0..count { episodes.push(room.Episode { id: i + 1, name: "Ep${i + 1}.mp4", bytes: (i + 1) * 100, hash: .Some(std.text.repeat(letters[i], 64)) }) }
+    g.on_event(.Message(.Episodes(room.EpisodePage { revision, total, start: 0, episodes })))
+}
+
+priv fn restarts(orders: Vec<Order>) -> u64 {
+    let count: u64 = 0
+    for order in orders { if order is .StreamRestart { count += 1 } }
+    count
+}
+
+priv fn stopped(orders: Vec<Order>) -> Option<(bool, bool)> {
+    for order in orders { if order is .StreamStopped { ended, episode, .. } { return .Some((ended, episode)) } }
+    .None
+}
+
+priv fn loads(orders: Vec<Order>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for order in orders { if order is .EpisodeLoad { local } { out.push(local) } }
+    out
+}
+
+priv fn stop(mut g: Guest, id: u64) -> Vec<Order> needs { secure.Sodium } {
+    g.on_event(.Message(.StreamStop { id, ended: true }))
+    g.take_orders()
+}
+
+test "the stream follows the host to the next episode, once" {
+    provide { secure.Sodium } {
+        let g = paired()?
+        list(mut g, 1, 2, 2)
+        let _ = tell(mut g, 1, hosting(.Some(film("a", 100)), true, false), .Some(cursor(1, 2, false)))
+        assert g.stream_offer(10, SDP, 10.0)
+        let _ = g.stream_started(film("a", 100), "Ep1.mp4")
+        g.core.watching = room.WatchingTracker { watching: true, media: .Some(film("a", 100)) }
+        let _ = g.take_orders()
+        let _ = tell(mut g, 2, hosting(.Some(film("a", 100)), true, false), .Some(cursor(2, 2, true)))
+        let orders = stop(mut g, 10)
+        assert stopped(orders) == .Some((false, true)) && restarts(orders) == 0
+        assert g.view().watching
+        assert g.view().episodes is .Some(shown) && shown.missing.is_none()
+        assert restarts(tell(mut g, 3, hosting(.Some(film("b", 200)), false, false), .Some(cursor(2, 2, true)))) == 0
+        assert restarts(tell(mut g, 4, hosting(.Some(film("b", 200)), true, false), .Some(cursor(2, 2, true)))) == 1
+        assert restarts(tell(mut g, 5, hosting(.Some(film("b", 200)), true, false), .Some(cursor(2, 2, true)))) == 0
+    }
+}
+
+test "the stream follows a file change without a list, but not after the host ends it" {
+    provide { secure.Sodium } {
+        let g = paired()?
+        let _ = tell(mut g, 1, hosting(.Some(film("a", 100)), true, false), .None)
+        assert g.stream_offer(5, SDP, 10.0)
+        let _ = g.stream_started(film("a", 100), "Filme1.mp4")
+        let _ = tell(mut g, 2, hosting(.None, false, true), .None)
+        let orders = stop(mut g, 5)
+        assert stopped(orders) == .Some((false, true)) && restarts(orders) == 0
+        assert restarts(tell(mut g, 3, hosting(.Some(film("b", 200)), true, false), .None)) == 1
+
+        assert g.stream_offer(6, SDP, 20.0)
+        let _ = g.stream_started(film("b", 200), "Filme2.mp4")
+        let _ = g.take_orders()
+        assert stopped(stop(mut g, 6)) == .Some((true, false))
+        assert restarts(tell(mut g, 4, hosting(.Some(film("b", 200)), true, false), .None)) == 0
+        assert restarts(tell(mut g, 5, hosting(.Some(film("c", 300)), true, false), .None)) == 0
+    }
+}
+
+priv fn files(count: u64) -> Vec<FileEntry> {
+    let out: Vec<FileEntry> = []
+    for i in 1..count + 1 { out.push(FileEntry { local: 10 + i, name: "Ep${i}.mp4", bytes: i * 100 }) }
+    out
+}
+
+test "local files are checked near the current episode, opened alone and reported when missing" {
+    provide { secure.Sodium } {
+        let g = paired()?
+        list(mut g, 1, 5, 5)
+        let _ = tell(mut g, 1, hosting(.Some(film("b", 200)), true, false), .Some(cursor(2, 5, false)))
+        g.set_local_files(files(5))
+        assert g.next_to_hash() == .Some(12) && g.current_awaits_hash()
+        g.local_file_hashed(12, .Some(std.text.repeat("b", 64)))
+        assert !g.current_awaits_hash()
+        assert loads(g.take_orders()) == [12]
+        assert g.next_to_hash() == .Some(13)
+        g.follow_stream = true
+        assert g.next_to_hash().is_none()
+        g.follow_stream = false
+        g.local_file_hashed(13, .None)
+        assert g.next_to_hash() == .Some(14)
+        g.local_file_hashed(14, .Some(std.text.repeat("d", 64)))
+        assert g.next_to_hash().is_none()
+
+        let _ = g.set_media(.Some(film("b", 200)), .Some("Ep2.mp4"))
+        g.core.watching = room.WatchingTracker { watching: true, media: .Some(film("b", 200)) }
+        let _ = tell(mut g, 2, hosting(.Some(film("c", 300)), true, false), .Some(cursor(3, 5, true)))
+        let view = g.view()
+        assert !view.watching
+        let .Some(shown) = view.episodes else { fail std.NotFound {} }
+        assert shown.missing == .Some(3)
+        assert shown.rows[1].copy == EpisodeCopy.Ready && shown.rows[2].copy == EpisodeCopy.Missing
+        assert std.json.encode(shown).contains("\"copy\":\"missing\"")
+    }
+}
+
+test "a host without the list still finds its film among several files" {
+    provide { secure.Sodium } {
+        let g = paired()?
+        let host = hosting(.Some(film("f", 777)), true, false)
+        host.episodes = false
+        let _ = tell(mut g, 1, host, .None)
+        assert g.view().episodes.is_none()
+        assert !g.go_episode(1, 10.0) && !g.cancel_countdown(10.0)
+        g.set_local_files([FileEntry { local: 1, name: "Outro.mp4", bytes: 111 }, FileEntry { local: 2, name: "Certo.mp4", bytes: 777 }])
+        assert g.next_to_hash() == .Some(2)
+        g.local_file_hashed(2, .Some(std.text.repeat("f", 64)))
+        assert loads(g.take_orders()) == [2]
+        assert g.next_to_hash().is_none()
+    }
+}
+
+test "an incomplete list keeps the last complete one" {
+    provide { secure.Sodium } {
+        let g = paired()?
+        list(mut g, 1, 2, 2)
+        let _ = tell(mut g, 1, hosting(.Some(film("a", 100)), true, false), .Some(cursor(1, 2, false)))
+        list(mut g, 2, 3, 1)
+        let _ = tell(mut g, 2, hosting(.Some(film("b", 200)), true, false), .Some(room.EpisodeCursor { revision: 2, ..cursor(2, 3, false) }))
+        let .Some(shown) = g.view().episodes else { fail std.NotFound {} }
+        assert shown.rows.len() == 2 && shown.current == .Some(2) && shown.next == .Some(3)
+        assert g.go_episode(1, 2210.0) && g.cancel_countdown(2220.0)
+    }
+}
+
+test "a player error goes away with a new film or once it plays, a refused code does not" {
+    provide { secure.Sodium } {
+        let g = paired()?
+        let generation = g.set_media(.Some(film("a", 100)), .Some("Filme.mp4"))
+        let healthy = room.PlayerStatus { generation, measured_ms: 15.0, duration: 60.0, loaded: true }
+        g.player_error("Formato inválido", 10.0)
+        g.player_status(room.PlayerStatus { generation: generation + 99, ..healthy }, 15.0)
+        g.player_status(room.PlayerStatus { blocked: true, ..healthy }, 16.0)
+        assert g.view().error == .Some("Formato inválido")
+        g.player_status(healthy, 20.0)
+        assert g.view().error.is_none()
+        g.player_error("Erro", 25.0)
+        g.set_loading(.Some("Outro.mp4"), .None)
+        assert g.view().error.is_none()
+        g.on_event(.Fatal(.WrongCode))
+        let refused = g.view().error
+        assert refused.is_some()
+        let _ = g.set_media(.None, .None)
+        assert g.view().error == refused
+    }
+}

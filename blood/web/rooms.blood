@@ -28,6 +28,12 @@ priv enum GuestCall {
     StreamProgress
     StopStream { now: f64 }
     RequestSubtitle { track: u8, now: f64 }
+    GoEpisode { id: u64, now: f64 }
+    CancelCountdown { now: f64 }
+    SetLocalFiles
+    LocalFileHashed { local: u64, hash: Option<str> }
+    CurrentAwaitsHash
+    NextToHash
     ResumeKey
     ResumeWith
 }
@@ -146,6 +152,14 @@ priv fn on_guest(mut g: page.Guest, move call: GuestCall, data: [u8]) -> Reply n
         },
         .StopStream { now } => g.stop_stream(now),
         .RequestSubtitle { track, now } => g.request_subtitle(track, now),
+        .GoEpisode { id, now } => return .Flag(g.go_episode(id, now)),
+        .CancelCountdown { now } => return .Flag(g.cancel_countdown(now)),
+        .SetLocalFiles => {
+            if (try std.json.decode_bytes<Vec<page.FileEntry>>(data)) is .Ok(files) { g.set_local_files(files) }
+        },
+        .LocalFileHashed { local, hash } => g.local_file_hashed(local, hash),
+        .CurrentAwaitsHash => return .Flag(g.current_awaits_hash()),
+        .NextToHash => return if g.next_to_hash() is .Some(local) { .Number(local) } else { .Nothing },
         .ResumeKey => return key_reply(g.resume_key()),
         .ResumeWith => if key_from(data) is .Some(key) { g.resume_with(key) },
     }

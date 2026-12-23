@@ -23,7 +23,9 @@ pub enum Order {
     Seek { position: f64 }
     Speed { speed: f64 }
     StreamAnswer { answer: room.WebStreamAnswer }
-    StreamStopped { id: u64, ended: bool }
+    StreamStopped { id: u64, ended: bool, episode: bool }
+    StreamRestart
+    EpisodeLoad { local: u64 }
     SubtitleReceived { name: str, vtt: str, @std.Json(omit_empty: true) track: Option<u8> }
     SubtitleCleared
     SubtitleFailed { track: u8 }

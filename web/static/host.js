@@ -1,6 +1,6 @@
 import { WebHost } from "./pkg/sync2gether_web.js";
 import { now } from "./player.js";
-import { hex, setEmblem, unhex } from "./ui.js";
+import { SYNC_DRIFT_MS, hex, setEmblem, unhex } from "./ui.js";
 
 const $ = (id) => document.getElementById(id);
 const HOST_STORE = "sync2gether.host";
@@ -121,6 +121,7 @@ export class HostController {
 
   tick() {
     if (!this.host) return;
+    this.player.pollSchedule?.();
     if (this.controlConnectAt !== null && !this.controlSocket && now() >= this.controlConnectAt) {
       this.controlConnectAt = null;
       this.connectControl();
@@ -492,7 +493,7 @@ export function renderHostPrepare(view, appNotice, streamInfo, remuxNotice) {
   $("prepare-notice").textContent = prepNotice || "";
 }
 
-export function hostStatusText(view) {
+export function hostStatusText(view, localPaused = false) {
   if (!view.connected) {
     return view.relay_offline
       ? "Sem conexão com o servidor. Tentando reconectar…"
@@ -516,9 +517,14 @@ export function hostStatusText(view) {
     return "Começando…";
   }
   if (view.playing) {
-    return view.drift_ms !== null
-      ? `Sincronizado (diferença de ${Math.abs(view.drift_ms).toFixed(0)} ms).`
-      : "Reproduzindo em sincronia.";
+    if (localPaused) return "Vídeo pausado localmente.";
+    if (view.drift_ms !== null && view.drift_ms !== undefined && Number.isFinite(view.drift_ms)) {
+      const diff = Math.abs(view.drift_ms);
+      return diff <= SYNC_DRIFT_MS
+        ? `Sincronizado (diferença de ${diff.toFixed(0)} ms).`
+        : `Ajustando sincronia (diferença de ${diff.toFixed(0)} ms).`;
+    }
+    return "Reproduzindo.";
   }
   if (!view.clock_ready) {
     return "Acertando os relógios…";

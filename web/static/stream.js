@@ -91,7 +91,7 @@ function postRange(entry, bytes, total, mime) {
 
 function postMissing(port) {
   try {
-    port.postMessage({ missing: true });
+    port.postMessage({ missing: true, ended: true });
   } catch {}
 }
 
@@ -182,13 +182,24 @@ async function serviceWorker() {
 const gathered = (pc, onAbort) => waitIceGathered(pc, GATHER_MS, onAbort);
 
 class Stream {
-  constructor({ guest, player, pump, now, onTracksChange, onSubtitleTracks }) {
+  constructor({
+    guest,
+    player,
+    pump,
+    now,
+    onTracksChange,
+    onSubtitleTracks,
+    preferredAudioTrack,
+    onStreamConfirmed,
+  }) {
     this.guest = guest;
     this.player = player;
     this.ask = pump;
     this.now = now;
     this.onTracksChange = onTracksChange;
     this.onSubtitleTracks = onSubtitleTracks;
+    this.preferredAudioTrack = preferredAudioTrack;
+    this.onStreamConfirmed = onStreamConfirmed;
     this.id = streamId();
     this.offer = null;
     this.phase = "preparing";
@@ -221,10 +232,17 @@ class Stream {
     this.lastProgress = 0;
     this.lastBytes = 0;
     this.bps = 0;
+    this.initialPosition = 0;
+    this.retryingAttempt = false;
+    this.lastRelayConnected = false;
   }
 
   async start() {
     current = this;
+    try {
+      const view = JSON.parse(this.guest.view());
+      this.initialPosition = view.episodes?.switching ? 0 : Math.max(0, Number(view.position) || 0);
+    } catch {}
     try {
       const sent = await this.negotiate(streamId());
       if (!sent) throw new Error("O anfitrião não está oferecendo streaming agora.");
@@ -378,8 +396,16 @@ class Stream {
     this.clearAnswerTimer();
     this.clearConnectTimer();
     this.clearDisconnectTimer();
+    if (!this.relayConnected()) {
+      this.phase = "reconnecting";
+      this.ask();
+      return;
+    }
     if (this.reconnectAttempts >= MAX_RECONNECTS) {
-      this.fail("Não foi possível reconectar ao computador do anfitrião. Use sua cópia do filme ou tente o streaming de novo.", true);
+      this.closeTransport();
+      this.phase = "reconnect-failed";
+      this.error = "Não foi possível reconectar ao anfitrião. O vídeo continua com o que já foi baixado. Quando a sala reconectar, o streaming tentará novamente.";
+      this.ask();
       return;
     }
     const attempt = this.reconnectAttempts;
@@ -400,8 +426,14 @@ class Stream {
   }
 
   async attempt() {
-    if (this.closed || this.phase === "failed") return;
+    if (this.closed || this.phase === "failed" || this.retryingAttempt) return;
+    if (!this.relayConnected()) {
+      this.phase = "reconnecting";
+      this.ask();
+      return;
+    }
     const id = streamId();
+    this.retryingAttempt = true;
     try {
       const sent = await this.negotiate(id);
       if (!sent && !this.closed && this.phase !== "failed" && this.offer === id) {
@@ -411,16 +443,29 @@ class Stream {
       if (!this.closed && this.phase !== "failed" && this.offer === id) {
         this.scheduleReconnect(String(error && error.message || error));
       }
+    } finally {
+      this.retryingAttempt = false;
     }
   }
 
   onNetworkResume() {
-    if (this.closed || this.phase === "failed") return;
+    if (this.closed || this.phase === "failed" || !this.relayConnected() || this.retryingAttempt) return;
+    if (this.phase === "reconnect-failed") {
+      this.reconnectAttempts = 0;
+      this.phase = "reconnecting";
+      this.error = null;
+    }
     if (this.phase !== "reconnecting") return;
-    if (this.reconnectTimer === null) return;
-    clearTimeout(this.reconnectTimer);
-    this.reconnectTimer = null;
+    this.reconnectAttempts = 0;
+    if (this.reconnectTimer !== null) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
     this.attempt();
+  }
+
+  relayConnected() {
+    try { return Boolean(JSON.parse(this.guest.view()).connected); } catch { return false; }
   }
 
   command(command) {
@@ -450,8 +495,7 @@ class Stream {
       || this.phase === "negotiating"
       || this.phase === "connecting"
       || this.awaitingOpen;
-    if ((this.started || this.phase === "negotiating") && recovering
-      && this.reconnectAttempts < MAX_RECONNECTS && this.hostStreaming()) {
+    if ((this.started || this.phase === "negotiating") && recovering && this.hostStreaming()) {
       this.scheduleReconnect("host refused the offer");
       return;
     }
@@ -528,9 +572,15 @@ class Stream {
         send: (bytes) => this.send(bytes),
         fail: (message, notify) => this.fail(message, notify),
         onTracksChange: (tracks, active) => this.onTracksChange?.(tracks, active),
+        preferredAudioTrack: this.preferredAudioTrack,
         onStall: () => this.scheduleReconnect("mse stalled"),
+        initialPosition: this.initialPosition,
         ask: () => {
+          const wasStarted = this.started;
           this.started = Boolean(this.mse?.started);
+          if (!wasStarted && this.started) {
+            this.onStreamConfirmed?.(this.storeNamespace);
+          }
           this.ask();
         },
       });
@@ -700,6 +750,7 @@ class Stream {
     const answer = this.answer;
     const generation = this.guest.stream_started(answer.media.hash, answer.media.bytes, answer.file_name);
     this.player.load(`stream/${this.id}/${encodeURIComponent(answer.file_name)}`, generation);
+    this.onStreamConfirmed?.(this.storeNamespace);
     this.ask();
   }
 
@@ -809,6 +860,9 @@ class Stream {
 
   pump() {
     if (this.closed || this.phase === "failed") return;
+    const relayConnected = this.relayConnected();
+    if (relayConnected && !this.lastRelayConnected) this.onNetworkResume();
+    this.lastRelayConnected = relayConnected;
     if (!this.client && !this.mse) return;
     if (this.mse) {
       this.mse.pump();
@@ -875,6 +929,8 @@ class Stream {
         return this.started
           ? "Reconectando ao computador do anfitrião… o vídeo continua a partir do cache."
           : "Reconectando ao computador do anfitrião…";
+      case "reconnect-failed":
+        return this.error || "Não foi possível reconectar ao anfitrião. O vídeo continua com o que já foi baixado.";
       case "streaming": {
         const mbps = (this.bps / 1e6).toFixed(1);
         if (this.mse) {
@@ -997,6 +1053,18 @@ class Stream {
       if (this.started) this.player.unload(this.guest.generation());
     }
     this.close();
+  }
+
+  stopForSwitch() {
+    const namespace = this.storeNamespace;
+    this.purgeStore = false;
+    if (this.phase !== "failed") {
+      this.phase = "failed";
+      this.error = null;
+      if (this.started) this.player.unload(this.guest.generation());
+    }
+    this.close();
+    return namespace;
   }
 }
 

@@ -1,0 +1,218 @@
+namespace page
+
+priv const LOOKAHEAD: u64 = 2
+
+@derive(std.Json)
+pub struct FileEntry {
+    pub local: u64
+    pub name: str
+    pub bytes: u64
+    pub hash: Option<str> = .None
+}
+
+@std.Json(rename_all: "snake_case")
+@derive(Copy, Eq, std.Json)
+pub enum EpisodeCopy { Ready, Candidate, Different, Missing }
+
+@derive(std.Json)
+pub struct EpisodeRow {
+    pub id: u64
+    pub name: str
+    pub current: bool
+    pub copy: EpisodeCopy
+}
+
+@derive(std.Json)
+pub struct EpisodesView {
+    pub rows: Vec<EpisodeRow>
+    pub current: Option<u64>
+    pub previous: Option<u64>
+    pub next: Option<u64>
+    pub countdown_ms: Option<f64>
+    pub switching: bool
+    pub missing: Option<u64>
+}
+
+@derive(Eq)
+priv struct StreamKey {
+    episode: Option<u64>
+    media: room.Media
+}
+
+@derive(Eq)
+priv struct Loading {
+    local: u64
+    media: room.Media
+}
+
+priv struct Wanted {
+    list: Vec<room.Episode>
+    current: Option<u64>
+}
+
+priv fn copy_name(status: room.CopyStatus) -> EpisodeCopy {
+    match status {
+        .Ready(_) => .Ready,
+        .Candidate(_) => .Candidate,
+        .Different => .Different,
+        .Missing => .Missing,
+    }
+}
+
+priv fn known_hash(hash: Option<str>) -> Option<str> {
+    let .Some(text) = hash else { return .None }
+    let media = room.Media { hash: text.clone(), bytes: 1 }
+    if media.valid() { .Some(text.clone()) } else { .None }
+}
+
+fn Guest.current_episode(g: Guest) -> Option<u64> { g.core.episode_cursor()?.current }
+
+pub fn Guest.go_episode(mut g: Guest, id: u64, now: f64) -> bool needs { secure.Sodium } {
+    g.now = now
+    let sent = g.core.request_episode(.Go { id }, now)
+    g.flush()
+    sent
+}
+
+pub fn Guest.cancel_countdown(mut g: Guest, now: f64) -> bool needs { secure.Sodium } {
+    g.now = now
+    let .Some(from) = g.current_episode() else { return false }
+    let sent = g.core.request_episode(.CancelCountdown { from }, now)
+    g.flush()
+    sent
+}
+
+pub fn Guest.set_local_files(mut g: Guest, entries: Vec<FileEntry>) {
+    let before = std.mem.take(mut g.files)
+    for entry in entries {
+        if entry.local == 0 { continue }
+        let file = room.LocalFile { local: entry.local, bytes: entry.bytes, hash: known_hash(entry.hash) }
+        if file.hash.is_none() && before.find_index({ old => old.local == entry.local && old.bytes == entry.bytes }) is .Some(at) {
+            file.hash = before[at].hash.clone()
+            file.failed = before[at].failed
+        }
+        g.files.push(file)
+    }
+    g.last_load = .None
+    g.reconcile_episodes()
+}
+
+pub fn Guest.local_file_hashed(mut g: Guest, local: u64, hash: Option<str>) {
+    if g.files.find_index({ file => file.local == local }) is .Some(at) {
+        let found = known_hash(hash)
+        g.files[at].failed = found.is_none()
+        g.files[at].hash = move found
+        if g.files[at].failed && g.last_load is .Some(load) && load.local == local { g.last_load = .None }
+    }
+    g.reconcile_episodes()
+}
+
+priv fn Guest.streams(g: Guest) -> bool { g.follow_stream || g.stream.is_some() || g.core.presence.streaming }
+
+priv fn Guest.has_loaded(g: Guest, episode: room.Episode) -> bool {
+    g.core.presence.media is .Some(media) && media.bytes == episode.bytes && episode.hash is .Some(hash) && hash == media.hash
+}
+
+priv fn Guest.wanted(g: Guest) -> Wanted {
+    if g.core.episode_cursor() is .Some(cursor) { return Wanted { list: g.core.episodes.episodes().to_owned(), current: cursor.current } }
+    if g.core.snapshot is .Some(state) && state.host.media is .Some(media) && room.virtual_episode(media, state.host.file_name) is .Some(only) {
+        return Wanted { current: .Some(only.id), list: [only] }
+    }
+    Wanted { list: [], current: .None }
+}
+
+priv fn Wanted.index(w: Wanted) -> Option<u64> {
+    let id = w.current?
+    w.list.find_index { episode => episode.id == id }
+}
+
+pub fn Guest.current_awaits_hash(g: Guest) -> bool {
+    if g.streams() { return false }
+    let w = g.wanted()
+    let .Some(at) = w.index() else { return false }
+    !g.has_loaded(w.list[at]) && room.match_episodes(w.list, g.files)[at] is .Candidate(_)
+}
+
+pub fn Guest.next_to_hash(g: Guest) -> Option<u64> {
+    if g.files.is_empty() || g.streams() { return .None }
+    let w = g.wanted()
+    let start = w.index() ?? 0
+    let end = std.num.min(start + 1 + LOOKAHEAD, w.list.len())
+    if start >= end { return .None }
+    room.next_to_hash(w.list.slice(start, end), g.files, w.current)
+}
+
+fn Guest.episodes_view(g: Guest) -> Option<EpisodesView> {
+    let cursor = g.core.episode_cursor()?
+    let list = g.core.episodes.episodes().to_owned()
+    let statuses = room.match_episodes(list, g.files)
+    let rows: Vec<EpisodeRow> = []
+    let missing: Option<u64> = .None
+    for i in 0..list.len() {
+        let id = list[i].id
+        let current = cursor.current == .Some(id)
+        let copy = if g.has_loaded(list[i]) { EpisodeCopy.Ready } else { copy_name(statuses[i]) }
+        if current && (copy is .Missing || copy is .Different) && !g.streams() { missing = .Some(id) }
+        rows.push(EpisodeRow { id, name: list[i].name.clone(), current, copy })
+    }
+    let countdown: Option<f64> = if g.core.clock.host_now(g.now) is .Some(now) { cursor.countdown_left_ms(now) } else { .None }
+    .Some(EpisodesView {
+        rows,
+        current: cursor.current,
+        previous: cursor.previous,
+        next: cursor.next,
+        countdown_ms: countdown,
+        switching: cursor.switching,
+        missing,
+    })
+}
+
+fn Guest.reconcile_episodes(mut g: Guest) {
+    g.restart_stream()
+    g.load_local()
+}
+
+priv fn Guest.is_new_film(g: Guest, media: room.Media, episode: Option<u64>) -> bool {
+    let again = g.last_streamed == .Some(media.clone())
+    let .Some(id) = episode else { return !again }
+    let list = g.core.episodes.episodes().to_owned()
+    let .Some(at) = list.find_index({ each => each.id == id }) else { return !again }
+    if list[at].bytes != media.bytes { return false }
+    if list[at].hash is .Some(hash) { hash == media.hash } else { !again }
+}
+
+priv fn Guest.restart_stream(mut g: Guest) {
+    if !g.follow_stream || g.stream.is_some() || !g.core.is_connected() { return }
+    let film: Option<room.Media> = match g.core.snapshot {
+        .Some(state) if state.host.web_stream && state.host.ready => state.host.media.clone(),
+        _ => .None,
+    }
+    let .Some(media) = film else { return }
+    let episode = g.current_episode()
+    if !g.is_new_film(media, episode) { return }
+    let key = StreamKey { episode, media: media.clone() }
+    if g.streamed_for is .Some(old) && old == key { return }
+    g.streamed_for = .Some(key)
+    g.orders.push(.StreamRestart)
+}
+
+priv fn Guest.load_local(mut g: Guest) {
+    if g.streams() { return }
+    let w = g.wanted()
+    let .Some(at) = w.index() else { return }
+    let episode = w.list[at]
+    if g.has_loaded(episode) { return }
+    match room.match_episodes(w.list, g.files)[at] {
+        .Ready(local) => {
+            let .Some(hash) = episode.hash else { return }
+            let load = Loading { local, media: room.Media { hash: hash.clone(), bytes: episode.bytes } }
+            if g.last_load is .Some(old) && old == load { return }
+            g.last_load = .Some(load)
+            g.orders.push(.EpisodeLoad { local })
+        },
+        .Candidate(_) => {},
+        .Missing | .Different => {
+            if g.core.episode_cursor() is .Some(cursor) && cursor.switching { g.core.watching.reset() }
+        },
+    }
+}

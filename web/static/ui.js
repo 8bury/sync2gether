@@ -51,7 +51,28 @@ export function setEmblem(el, state, diameter) {
   }
 }
 
-export function peerPresence(view, stream) {
+export const SYNC_DRIFT_MS = 150;
+
+export function isInSync(view, localPaused = false) {
+  if (!view || !view.connected || !view.matched || !view.clock_ready) return false;
+  if (!view.playing) return false;
+  if (
+    localPaused
+    || view.buffering
+    || view.host_buffering
+    || view.guest_buffering
+    || view.waiting_buffer
+    || view.blocked
+  ) {
+    return false;
+  }
+  if (view.drift_ms === null || view.drift_ms === undefined || !Number.isFinite(view.drift_ms)) {
+    return false;
+  }
+  return Math.abs(view.drift_ms) <= SYNC_DRIFT_MS;
+}
+
+export function peerPresence(view, stream, localPaused = false) {
   const isHost = view.role === "host";
   const name = view.peer || (isHost ? "Convidado" : "Outra pessoa");
   if (isHost && !view.connected && !view.peer_left && !view.peer) {
@@ -62,6 +83,9 @@ export function peerPresence(view, stream) {
   }
   if (!view.connected) {
     return { name, detail: "reconectando", state: "lost", warning: true };
+  }
+  if (!isHost && view.episodes?.switching) {
+    return { name, detail: "trocando de episódio…", state: "waiting", warning: false };
   }
   const peerBuffering = isHost ? view.guest_buffering : view.host_buffering;
   if (peerBuffering) {
@@ -79,7 +103,20 @@ export function peerPresence(view, stream) {
   if (!view.clock_ready) {
     return { name, detail: "acertando relógios…", state: "waiting", warning: false };
   }
-  return { name, detail: "em sincronia", state: "together", warning: false };
+  if (view.playing) {
+    if (localPaused) {
+      return { name, detail: "vídeo pausado", state: "apart", warning: true };
+    }
+    if (isInSync(view, localPaused)) {
+      return { name, detail: "em sincronia", state: "together", warning: false };
+    }
+    const bigDrift = view.drift_ms !== null && view.drift_ms !== undefined && Math.abs(view.drift_ms) > 500;
+    return { name, detail: "ajustando sincronia…", state: "waiting", warning: bigDrift };
+  }
+  if (view.loaded && !localPaused) {
+    return { name, detail: "fora de sincronia", state: "apart", warning: true };
+  }
+  return { name, detail: "pausado", state: "together", warning: false };
 }
 
 export function centerLoadingState(view, stream) {
@@ -87,6 +124,13 @@ export function centerLoadingState(view, stream) {
   const peer = view.peer || "a outra pessoa";
   if (stream && stream.phase === "failed" && stream.error) {
     return { title: "Conexão P2P interrompida", detail: stream.error, spinner: false };
+  }
+  if (!isHost && view.episodes?.switching) {
+    return {
+      title: "Carregando o próximo episódio…",
+      detail: stream && stream.phase !== "failed" ? stream.describe() : "",
+      spinner: true,
+    };
   }
   if (stream && (stream.phase === "preparing" || stream.phase === "negotiating" || stream.phase === "connecting")) {
     return { title: "Conectando streaming P2P…", detail: stream.describe(), spinner: true };
@@ -106,6 +150,9 @@ export function centerLoadingState(view, stream) {
 
 export function centerNoticeState(view, loading) {
   if (!view.loaded || loading || view.error || view.preparing || view.scheduled || view.blocked) {
+    return null;
+  }
+  if (view.episodes?.countdown_ms !== null && view.episodes?.countdown_ms !== undefined) {
     return null;
   }
   const isHost = view.role === "host";

@@ -216,6 +216,15 @@ export class WebGuest extends Room {
   stop_stream(now) { this.ask("stop_stream", { now }); }
   request_subtitle(track, now) { this.ask("request_subtitle", { track, now }); }
   resume_with(key) { this.ask("resume_with", {}, key); }
+  go_episode(id, now) { return this.flag("go_episode", { id: whole(id), now }); }
+  cancel_countdown(now) { return this.flag("cancel_countdown", { now }); }
+  set_local_files(files) { this.ask("set_local_files", {}, encoder.encode(files)); }
+  local_file_hashed(local, hash) { this.ask("local_file_hashed", { local: whole(local), hash: text(hash) }); }
+  current_awaits_hash() { return this.flag("current_awaits_hash"); }
+  next_to_hash() {
+    const local = this.ask("next_to_hash");
+    return local === NOTHING ? undefined : local;
+  }
 }
 
 export class WebHost extends Room {

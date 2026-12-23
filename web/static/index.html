@@ -112,8 +112,12 @@
               </div>
               <div class="choices" id="choices">
                 <label class="primary medium file" id="pick-label">
-                  <input id="pick" type="file" accept="video/*,.mkv,.mp4,.webm,.mov,.m4v">
+                  <input id="pick" type="file" accept="video/*,.mkv,.mp4,.webm,.mov,.m4v" multiple>
                   <span id="pick-text">Usar minha cópia</span>
+                </label>
+                <label class="secondary medium file" id="pick-folder-label" hidden>
+                  <input id="pick-folder" type="file" webkitdirectory directory multiple>
+                  <span>Escolher pasta</span>
                 </label>
                 <button class="secondary medium" id="stream" type="button" hidden>Assistir por streaming</button>
               </div>
@@ -149,6 +153,22 @@
             </div>
           </div>
         </div>
+
+        <div class="episode-missing" id="episode-missing" hidden>
+          <p class="episode-missing-text" id="episode-missing-text"></p>
+          <div class="episode-missing-actions">
+            <button class="primary small" id="missing-pick" type="button">Escolher meu arquivo</button>
+            <button class="secondary small" id="missing-stream" type="button" hidden>Assistir por streaming</button>
+          </div>
+        </div>
+
+        <section class="episodes-panel" id="prepare-episodes" hidden>
+          <div class="episodes-head">
+            <h2 class="episodes-title">Episódios</h2>
+            <span class="episodes-counter muted small-text" id="prepare-episodes-counter"></span>
+          </div>
+          <div class="episodes-list" id="prepare-episodes-list" role="group" aria-label="Episódios"></div>
+        </section>
 
         <div class="host-stream-strip" id="host-stream-strip" hidden>
           <div class="host-stream-head">
@@ -199,6 +219,15 @@
           <p class="center-loading-detail" id="center-loading-detail" hidden></p>
         </div>
 
+        <div class="episode-countdown" id="episode-countdown" role="region" aria-label="Próximo episódio" hidden>
+          <p class="episode-countdown-label" id="episode-countdown-label"></p>
+          <p class="episode-countdown-title" id="episode-countdown-title"></p>
+          <div class="episode-countdown-actions">
+            <button class="primary small" id="episode-play-now" type="button">Assistir agora</button>
+            <button class="secondary small" id="episode-cancel-countdown" type="button">Cancelar</button>
+          </div>
+        </div>
+
         <button class="overlay-btn primary" id="unlock" type="button" hidden>Toque para iniciar</button>
         <button class="overlay-btn primary small" id="unmute" type="button" hidden>Toque para ativar o som</button>
 
@@ -221,6 +250,13 @@
               <p class="popover-meta" id="popover-stream-metrics"></p>
             </div>
             <p class="popover-meta" id="popover-tab-note" hidden>Mantenha esta aba aberta enquanto a sala estiver ativa.</p>
+          </div>
+          <div class="popover-episodes" id="popover-episodes" hidden>
+            <div class="episodes-head">
+              <span class="popover-stream-label">Episódios</span>
+              <span class="episodes-counter muted small-text" id="popover-episodes-counter"></span>
+            </div>
+            <div class="episodes-list is-compact" id="popover-episodes-list" role="group" aria-label="Episódios"></div>
           </div>
           <div class="popover-actions">
             <button class="secondary small" id="change-file" type="button">Trocar arquivo</button>
@@ -283,7 +319,7 @@
             <div class="seek-peer" id="seek-peer" hidden></div>
             <div class="seek-thumb" id="seek-thumb"></div>
             <div class="seek-tip mono" id="seek-tip" hidden>0:00</div>
-            <input id="seekbar" type="range" min="0" max="1000" value="0" step="1" aria-label="Posição">
+            <input id="seekbar" type="range" min="0" max="10000" value="0" step="1" aria-label="Posição">
           </div>
 
           <div class="controls-row">
@@ -301,6 +337,18 @@
                 <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
                   <path d="M17.5 8.5A7.5 7.5 0 1 0 18.5 14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
                   <polyline points="17.5,4 17.5,8.5 13,8.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+                </svg>
+              </button>
+              <button class="ctrl-btn" id="prev-episode" type="button" aria-label="Episódio anterior" title="Episódio anterior · Shift+P" hidden>
+                <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+                  <rect x="5" y="5" width="2.2" height="14" rx="0.8" fill="currentColor"/>
+                  <polygon points="19,5 9,12 19,19" fill="currentColor"/>
+                </svg>
+              </button>
+              <button class="ctrl-btn" id="next-episode" type="button" aria-label="Próximo episódio" title="Próximo episódio · Shift+N" hidden>
+                <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+                  <polygon points="5,5 15,12 5,19" fill="currentColor"/>
+                  <rect x="16.8" y="5" width="2.2" height="14" rx="0.8" fill="currentColor"/>
                 </svg>
               </button>
               <span class="time-group mono">

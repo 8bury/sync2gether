@@ -7,6 +7,7 @@ pub const RESUME_RETRIES: u32 = 3
 pub const RETRY_LEAD_STEP_MS: f64 = 500.0
 pub const MIN_LEAD_MS: f64 = 350.0
 pub const MAX_LEAD_MS: f64 = 5000.0
+pub const END_SLACK: f64 = 1.0
 pub const RECONNECT_RESUME_MS: f64 = 60_000.0
 
 pub struct Session {
@@ -107,9 +108,14 @@ pub fn Session.apply(mut s: Session, command: Control, now: f64) -> bool {
     true
 }
 
+priv fn Session.at_end(s: Session) -> bool {
+    let last = if s.state.transition is .Some(t) { t.position } else { s.state.position }
+    s.state.host.ended && s.state.guest.ended && last + END_SLACK >= s.state.host.duration.min(s.state.guest.duration)
+}
+
 priv fn pause_for_buffer(mut s: Session, now: f64) {
     let _ = s.apply(.Pause, now)
-    s.state.waiting_buffer = true
+    s.state.waiting_buffer = !s.at_end()
 }
 
 priv fn retry_resume(mut s: Session, now: f64) -> bool {
@@ -179,6 +185,10 @@ priv fn advance_transition(mut s: Session, t: Transition, now: f64) -> bool {
         return false
     }
     let .Some(start) = t.start_at_ms else {
+        if t.resume && s.host_prepared && s.guest_prepared && s.at_end() {
+            let _ = s.apply(.Pause, now)
+            return false
+        }
         if now - s.prepare_since >= PREPARE_TIMEOUT_MS { return cancel_start(mut s, t.resume && s.any_buffering(), now) }
         let _ = schedule_if_ready(mut s, now)
         return false
@@ -199,7 +209,7 @@ priv fn advance_transition(mut s: Session, t: Transition, now: f64) -> bool {
 }
 
 priv fn advance_waiting(mut s: Session, now: f64) {
-    if !s.matched() {
+    if !s.matched() || s.at_end() {
         s.buffer_ready_since = .None
         if !s.resume_pending() {
             s.state.waiting_buffer = false

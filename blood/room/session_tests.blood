@@ -181,6 +181,49 @@ test "session buffering waits and resumes by itself after stability" {
     assert s.state.transition.is_none()
 }
 
+priv fn finish(mut s: Session, ended: bool) {
+    s.state.host.ended = ended
+    s.state.host.blocked = ended
+    s.state.guest.ended = ended
+    s.state.guest.blocked = ended
+}
+
+test "a jump to the very end stops there at once" {
+    let s = ready_session()
+    assert start(mut s)
+    assert s.apply(.Seek(500.0), 400.0)
+    prepare_both(mut s, operation(s), 410.0, 420.0)
+    assert s.state.transition.is_some()
+    finish(mut s, true)
+    let _ = s.advance(500.0)
+    assert s.state.transition.is_none() && s.state.paused && !s.state.waiting_buffer && s.state.position == 120.0
+}
+
+test "a jump away from the end ignores an old report of the end" {
+    let s = ready_session()
+    finish(mut s, true)
+    s.state.position = 120.0
+    s.state.paused = false
+    assert s.apply(.Seek(30.0), 0.0)
+    prepare_both(mut s, operation(s), 10.0, 20.0)
+    let _ = s.advance(30.0)
+    assert s.state.transition is .Some(_)
+    finish(mut s, false)
+    let _ = s.advance(40.0)
+    assert start_at(s).is_some()
+}
+
+test "nobody waits for more film at the end of it" {
+    let s = ready_session()
+    s.state.position = 119.9
+    s.state.host.ended = true
+    pause_for_buffer(mut s, 10.0)
+    assert s.state.waiting_buffer
+    s.state.guest.ended = true
+    let _ = s.advance(20.0)
+    assert s.state.paused && !s.state.waiting_buffer
+}
+
 test "waiting for buffer clears when unmatched and scheduled buffering is not an error" {
     let s = ready_session()
     assert s.apply(.Play, 0.0)

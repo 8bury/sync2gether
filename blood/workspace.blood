@@ -1,4 +1,4 @@
-Workspace { members: ["room", "link", "compare", "desk", "net", "peer", "remux", "relay", "secure", "talker", "trial", "rtc", "video", "web", "words", "vendor/abi", "vendor/ui", "vendor/ui/authority", "vendor/ui/doc", "vendor/ui/handoff", "vendor/ui/render_plan", "vendor/ui/tokens"], grants: [
+Workspace { members: ["room", "link", "compare", "desk", "dialog", "net", "peer", "player", "remux", "relay", "secure", "talker", "trial", "rtc", "video", "web", "words", "vendor/abi", "vendor/ui", "vendor/ui/authority", "vendor/ui/doc", "vendor/ui/handoff", "vendor/ui/render_plan", "vendor/ui/tokens"], grants: [
     Grant { via: ["http", "schedule"], caps: [.Clock] }
     Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
 ] }

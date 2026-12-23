@@ -1,0 +1,232 @@
+#define _GNU_SOURCE
+#include <limits.h>
+#include <mpv/client.h>
+#include <mpv/render.h>
+#include <stdatomic.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#ifdef _WIN32
+#include <windows.h>
+#define OPEN(path) ((void *)LoadLibraryA(path))
+#define FIND(library, name) ((void *)GetProcAddress((HMODULE)(library), name))
+#else
+#include <dlfcn.h>
+#include <unistd.h>
+#define OPEN(path) dlopen(path, RTLD_NOW | RTLD_LOCAL)
+#define FIND(library, name) dlsym(library, name)
+#endif
+
+enum fault { MISSING = 1, INCOMPATIBLE, START, CONFIG, INIT, RENDERER };
+
+static struct {
+    typeof(&mpv_create) create;
+    typeof(&mpv_initialize) initialize;
+    typeof(&mpv_terminate_destroy) destroy;
+    typeof(&mpv_set_option_string) option;
+    typeof(&mpv_command) command;
+    typeof(&mpv_get_property) get;
+    typeof(&mpv_free) release;
+    typeof(&mpv_wait_event) wait;
+    typeof(&mpv_render_context_create) render_create;
+    typeof(&mpv_render_context_render) render;
+    typeof(&mpv_render_context_update) update;
+    typeof(&mpv_render_context_set_update_callback) callback;
+    typeof(&mpv_render_context_free) render_free;
+} api;
+
+static void *beside_program(const char *name) {
+    char path[PATH_MAX + 64] = {0};
+#ifdef __linux__
+    ssize_t size = readlink("/proc/self/exe", path, PATH_MAX);
+    if (size <= 0) return NULL;
+    char *slash = strrchr(path, '/');
+    if (!slash) return NULL;
+    snprintf(slash + 1, sizeof path - (size_t)(slash + 1 - path), "%s", name);
+#else
+    snprintf(path, sizeof path, "@executable_path/%s", name);
+#endif
+    return OPEN(path);
+}
+
+static void *open_library(void) {
+    const char *custom = getenv("SYNC2GETHER_LIBMPV");
+    void *library = custom && *custom ? OPEN(custom) : NULL;
+#if defined(__APPLE__)
+    const char *beside[] = {"../Frameworks/libmpv.2.dylib", "../Frameworks/libmpv.dylib", "libmpv.2.dylib"};
+    const char *names[] = {"libmpv.2.dylib", "libmpv.dylib", "/opt/homebrew/lib/libmpv.2.dylib", "/usr/local/lib/libmpv.2.dylib"};
+#elif defined(_WIN32)
+    const char *beside[] = {"libmpv-2.dll"};
+    const char *names[] = {"libmpv-2.dll", "mpv-2.dll", "libmpv.dll"};
+#else
+    const char *beside[] = {"libmpv.so.2", "../lib/libmpv.so.2"};
+    const char *names[] = {"libmpv.so.2", "libmpv.so"};
+#endif
+    for (size_t i = 0; !library && i < sizeof beside / sizeof *beside; i++) library = beside_program(beside[i]);
+    for (size_t i = 0; !library && i < sizeof names / sizeof *names; i++) library = OPEN(names[i]);
+    return library;
+}
+
+static int load_api(void) {
+    void *library = open_library();
+    if (!library) return MISSING;
+    struct { const char *name; void *slot; } symbols[] = {
+        {"mpv_create", &api.create},
+        {"mpv_initialize", &api.initialize},
+        {"mpv_terminate_destroy", &api.destroy},
+        {"mpv_set_option_string", &api.option},
+        {"mpv_command", &api.command},
+        {"mpv_get_property", &api.get},
+        {"mpv_free", &api.release},
+        {"mpv_wait_event", &api.wait},
+        {"mpv_render_context_create", &api.render_create},
+        {"mpv_render_context_render", &api.render},
+        {"mpv_render_context_update", &api.update},
+        {"mpv_render_context_set_update_callback", &api.callback},
+        {"mpv_render_context_free", &api.render_free},
+    };
+    for (size_t i = 0; i < sizeof symbols / sizeof *symbols; i++) {
+        void *found = FIND(library, symbols[i].name);
+        if (!found) return INCOMPATIBLE;
+        memcpy(symbols[i].slot, &found, sizeof found);
+    }
+    return 0;
+}
+
+struct player {
+    mpv_handle *mpv;
+    mpv_render_context *render;
+    atomic_bool changed;
+};
+
+static void wake(void *data) {
+    atomic_store(&((struct player *)data)->changed, true);
+}
+
+static int configure(struct player *p, const char *hwdec) {
+    const char *options[][2] = {
+        {"vo", "libmpv"},
+        {"config", "no"},
+        {"terminal", "no"},
+        {"input-default-bindings", "no"},
+        {"input-vo-keyboard", "no"},
+        {"keep-open", "yes"},
+        {"pause", "yes"},
+        {"hwdec", hwdec},
+        {"video-timing-offset", "0"},
+    };
+    const char *scripts[] = {
+        "load-scripts", "osc", "ytdl", "load-stats-overlay", "load-osd-console", "load-console",
+        "load-auto-profiles", "load-select", "load-commands", "load-context-menu", "load-positioning",
+    };
+    for (size_t i = 0; i < sizeof options / sizeof *options; i++)
+        if (api.option(p->mpv, options[i][0], options[i][1]) < 0) return CONFIG;
+    for (size_t i = 0; i < sizeof scripts / sizeof *scripts; i++) api.option(p->mpv, scripts[i], "no");
+    const char *output = getenv("SYNC2GETHER_AUDIO_OUTPUT");
+    if (output && *output) api.option(p->mpv, "ao", output);
+    if (api.initialize(p->mpv) < 0) return INIT;
+    int advanced = 1;
+    mpv_render_param params[] = {
+        {MPV_RENDER_PARAM_API_TYPE, MPV_RENDER_API_TYPE_SW},
+        {MPV_RENDER_PARAM_ADVANCED_CONTROL, &advanced},
+        {0},
+    };
+    if (api.render_create(&p->render, p->mpv, params) < 0) return RENDERER;
+    api.callback(p->render, wake, p);
+    return 0;
+}
+
+uint64_t s2g_mpv_open(const char *hwdec, int *fault, size_t size) {
+    if (size < 1) return 0;
+    *fault = load_api();
+    if (*fault) return 0;
+    struct player *p = calloc(1, sizeof *p);
+    if (p) p->mpv = api.create();
+    if (!p || !p->mpv) {
+        free(p);
+        *fault = START;
+        return 0;
+    }
+    atomic_init(&p->changed, true);
+    *fault = configure(p, hwdec);
+    if (*fault) {
+        api.destroy(p->mpv);
+        free(p);
+        return 0;
+    }
+    return (uint64_t)(uintptr_t)p;
+}
+
+static struct player *player(uint64_t raw) { return (struct player *)(uintptr_t)raw; }
+
+void s2g_mpv_close_render(uint64_t raw) {
+    struct player *p = player(raw);
+    api.callback(p->render, NULL, NULL);
+    api.render_free(p->render);
+}
+
+void s2g_mpv_close(uint64_t raw) {
+    api.destroy(player(raw)->mpv);
+    free(player(raw));
+}
+
+int s2g_mpv_command(uint64_t raw, const char *a, const char *b, const char *c, const char *d) {
+    const char *arguments[] = {a, *b ? b : NULL, *c ? c : NULL, *d ? d : NULL, NULL};
+    return api.command(player(raw)->mpv, arguments);
+}
+
+double s2g_mpv_number(uint64_t raw, const char *name) {
+    double value = 0;
+    if (api.get(player(raw)->mpv, name, MPV_FORMAT_DOUBLE, &value) < 0) return 0;
+    return value > 0 && value < 1e300 ? value : 0;
+}
+
+int s2g_mpv_flag(uint64_t raw, const char *name) {
+    int value = 0;
+    if (api.get(player(raw)->mpv, name, MPV_FORMAT_FLAG, &value) < 0) return 0;
+    return value;
+}
+
+size_t s2g_mpv_text(uint64_t raw, const char *name, uint8_t *out, size_t size) {
+    char *value = NULL;
+    if (api.get(player(raw)->mpv, name, MPV_FORMAT_STRING, &value) < 0 || !value) return 0;
+    size_t length = strlen(value);
+    if (length > size) length = 0;
+    memcpy(out, value, length);
+    api.release(value);
+    return length;
+}
+
+int s2g_mpv_event(uint64_t raw) {
+    const mpv_event *event = api.wait(player(raw)->mpv, 0);
+    if (event->event_id == MPV_EVENT_END_FILE && event->data) {
+        const mpv_event_end_file *end = event->data;
+        if (end->error >= 0) return 1000;
+    }
+    return event->event_id;
+}
+
+int s2g_mpv_has_frame(uint64_t raw) {
+    struct player *p = player(raw);
+    if (!atomic_exchange(&p->changed, false)) return 0;
+    return (api.update(p->render) & MPV_RENDER_UPDATE_FRAME) != 0;
+}
+
+int s2g_mpv_draw(uint64_t raw, uint8_t *pixels, size_t size, int width, int height) {
+    if (width < 1 || height < 1 || (size_t)width * (size_t)height * 4 > size) return -1;
+    size_t stride = (size_t)width * 4;
+    int no_wait = 0;
+    mpv_render_param params[] = {
+        {MPV_RENDER_PARAM_SW_SIZE, (int[]){width, height}},
+        {MPV_RENDER_PARAM_SW_FORMAT, "rgb0"},
+        {MPV_RENDER_PARAM_SW_STRIDE, &stride},
+        {MPV_RENDER_PARAM_SW_POINTER, pixels},
+        {MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME, &no_wait},
+        {0},
+    };
+    int result = api.render(player(raw)->render, params);
+    for (size_t i = 3; i < (size_t)width * (size_t)height * 4; i += 4) pixels[i] = 255;
+    return result;
+}

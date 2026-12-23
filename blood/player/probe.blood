@@ -1,0 +1,75 @@
+namespace player.probe
+
+priv struct Bench {
+    raw: u64
+    player: player.Player
+    origin: u64
+    seen: Vec<str>
+    last: desk.Playing
+}
+
+priv fn now(b: Bench) -> f64 needs { std.sys.Clock } { (std.sys.Clock.now() - b.origin).to_f64() / 1_000_000.0 }
+
+priv fn step(mut b: Bench) needs { player.Mpv, std.sys.Clock } {
+    b.player.turn(now(b))
+    for news in b.player.take_news() {
+        match news {
+            .Status { playing } => b.last = playing.clone(),
+            .Prepared { id } => b.seen.push("prepared ${id}"),
+            .Started { id, .. } => b.seen.push("started ${id}"),
+            .Missed { id } => b.seen.push("missed ${id}"),
+            .Fault(_) => b.seen.push("fault"),
+            .Gone(_) => b.seen.push("gone"),
+        }
+    }
+    std.sys.Clock.sleep(std.time.millis(2))
+}
+
+priv fn wait(mut b: Bench, what: str) -> bool needs { player.Mpv, std.sys.Clock, std.sys.Stdio } {
+    for _ in 0..1500 {
+        step(mut b)
+        if b.seen.contains(what) || (what == "loaded" && b.last.status.loaded && b.last.status.duration > 1.0) {
+            std.sys.Stdio.eprintln("ok ${what}")
+            return true
+        }
+    }
+    std.sys.Stdio.eprintln("FAILED ${what}: ${std.text.join(b.seen, ",")}")
+    false
+}
+
+priv fn rehearse(mut b: Bench, film: str, subtitle: str) -> bool needs { player.Mpv, std.sys.Clock, std.sys.Stdio } {
+    b.player.obey(.Load { path: film.clone(), generation: 3 }, now(b))
+    if !wait(mut b, "loaded") { return false }
+    if b.last.status.generation != 3 || !b.last.status.paused || b.last.tracks.len() < 2 { return false }
+    b.player.obey(.Prepare { id: 1, position: 2.5 }, now(b))
+    if !wait(mut b, "prepared 1") || (b.last.status.position - 2.5).abs() > 0.2 { return false }
+    b.player.obey(.Schedule { id: 9, at_ms: now(b) + 100.0 }, now(b))
+    if !wait(mut b, "missed 9") { return false }
+    b.player.obey(.Schedule { id: 1, at_ms: now(b) + 200.0 }, now(b))
+    if !wait(mut b, "started 1") { return false }
+    let from = now(b)
+    while now(b) - from < 1000.0 { step(mut b) }
+    let moved = b.last.status.position - 2.5
+    std.sys.Stdio.eprintln("moved ${moved} s in one second")
+    if moved < 0.7 || moved > 1.3 || b.last.status.paused { return false }
+    b.player.obey(.AddSubtitle(subtitle.clone()), now(b))
+    b.player.obey(.Seek(1000.0), now(b))
+    for _ in 0..400 { step(mut b) }
+    if !b.last.status.ended { return false }
+    let subtitled = b.last.tracks.any { t => t.kind is .Subtitle && t.selected }
+    b.player.obey(.Load { path: "/nonexistent.mkv", generation: 4 }, now(b))
+    wait(mut b, "fault") && subtitled
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, player.Mpv } {
+        let args = std.os.args()
+        let raw = player.open("no") catch { _ => return 3 }
+        let bench = Bench { raw, player: player.Player.new(raw), origin: std.sys.Clock.now(), seen: [], last: desk.Playing {} }
+        let passed = rehearse(mut bench, args.get(0) ?? "", args.get(1) ?? "")
+        player.close_render(raw)
+        player.close(raw)
+        std.sys.Stdio.eprintln(if passed { "player ok" } else { "player FAILED" })
+        if passed { 0 } else { 1 }
+    }
+}

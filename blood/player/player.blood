@@ -1,0 +1,272 @@
+namespace player
+
+priv const PREPARED_WITHIN: f64 = 0.15
+priv const LATE_MS: f64 = 80.0
+priv const STATUS_MS: f64 = 50.0
+priv const EVENT_NONE: i32 = 0
+priv const EVENT_END_FILE: i32 = 7
+priv const EVENT_FILE_LOADED: i32 = 8
+priv const EVENT_SEEK: i32 = 20
+priv const EVENT_RESTART: i32 = 21
+
+pub shareable extern service Mpv {
+    priv fn open(hwdec: std.ffi.CStr, mut fault: [i32]) -> u64 = "s2g_mpv_open"
+    priv fn close_render(p: u64) = "s2g_mpv_close_render"
+    priv fn close(p: u64) = "s2g_mpv_close"
+    priv fn command(p: u64, a: std.ffi.CStr, b: std.ffi.CStr, c: std.ffi.CStr, d: std.ffi.CStr) -> i32 = "s2g_mpv_command"
+    priv fn number(p: u64, name: std.ffi.CStr) -> f64 = "s2g_mpv_number"
+    priv fn flag(p: u64, name: std.ffi.CStr) -> i32 = "s2g_mpv_flag"
+    priv fn text(p: u64, name: std.ffi.CStr, mut out: [u8]) -> u64 = "s2g_mpv_text"
+    priv fn event(p: u64) -> i32 = "s2g_mpv_event"
+    priv fn has_frame(p: u64) -> i32 = "s2g_mpv_has_frame"
+    priv fn draw(p: u64, mut pixels: [u8], width: i32, height: i32) -> i32 = "s2g_mpv_draw"
+}
+
+@derive(Copy)
+priv struct Seeking {
+    id: u64
+    target: f64
+    seen: bool
+    restarted: bool
+}
+
+@derive(Copy)
+priv struct Due {
+    id: u64
+    at_ms: f64
+}
+
+pub struct Player {
+    priv raw: u64
+    priv loaded: bool = false
+    priv generation: u64 = 0
+    priv seeking: Option<Seeking> = .None
+    priv prepared: Option<u64> = .None
+    priv due: Option<Due> = .None
+    priv status_at: f64 = 0.0
+    priv news: Vec<desk.PlayerNews> = []
+}
+
+priv fn fault_of(code: i32) -> desk.PlayerFault {
+    match code {
+        1 => .Missing,
+        2 => .Incompatible,
+        3 => .Start,
+        4 => .Config,
+        5 => .Init,
+        _ => .Renderer,
+    }
+}
+
+pub struct Unusable { pub fault: desk.PlayerFault }
+
+pub fn open(hwdec: str) -> u64 needs { Mpv } fails { Unusable } {
+    provide { std.mem.Arena } {
+        let mode = std.ffi.CStr.from_str(hwdec) catch { _ => fail Unusable { fault: .Config } }
+        let fault: [i32; 1] = [0]
+        let raw = Mpv.open(mode, mut fault)
+        if raw == 0 { fail Unusable { fault: fault_of(fault[0]) } }
+        raw
+    }
+}
+
+pub fn Player.new(raw: u64) -> Player { Player { raw } }
+
+pub fn close(raw: u64) needs { Mpv } { Mpv.close(raw) }
+
+pub fn close_render(raw: u64) needs { Mpv } { Mpv.close_render(raw) }
+
+pub fn has_frame(raw: u64) -> bool needs { Mpv } { Mpv.has_frame(raw) == 1 }
+
+pub fn draw(raw: u64, mut pixels: Vec<u8>, width: u64, height: u64) -> bool needs { Mpv } {
+    Mpv.draw(raw, mut pixels, width.to_i32(), height.to_i32()) >= 0
+}
+
+pub fn Player.take_news(mut p: Player) -> Vec<desk.PlayerNews> { std.mem.take(mut p.news) }
+
+priv fn order(raw: u64, a: str, b: str, c: str, d: str) -> i32 needs { Mpv } fails { std.Malformed } {
+    provide { std.mem.Arena } {
+        let one = std.ffi.CStr.from_str(a)?
+        let two = std.ffi.CStr.from_str(b)?
+        let three = std.ffi.CStr.from_str(c)?
+        let four = std.ffi.CStr.from_str(d)?
+        Mpv.command(raw, one, two, three, four)
+    }
+}
+
+priv fn run(mut p: Player, a: str, b: str, c: str = "", d: str = "") -> bool needs { Mpv } {
+    let fault: desk.PlayerFault = match (try order(p.raw, a, b, c, d)) {
+        .Ok(code) => {
+            if code >= 0 { return true }
+            .Refused
+        },
+        .Err(_) => .BadPath,
+    }
+    p.news.push(desk.PlayerNews.Fault(fault))
+    false
+}
+
+priv fn forget(mut p: Player) {
+    p.seeking = .None
+    p.prepared = .None
+    p.due = .None
+}
+
+priv fn seek(mut p: Player, position: f64) -> bool needs { Mpv } { run(mut p, "seek", "${position}", "absolute+exact") }
+
+pub fn Player.obey(mut p: Player, order: desk.PlayerOrder, now: f64) needs { Mpv } {
+    match order {
+        .Load { path, generation } => {
+            forget(mut p)
+            p.generation = generation
+            p.loaded = false
+            let _paused = run(mut p, "set", "pause", "yes")
+            let _loading = run(mut p, "loadfile", path, "replace")
+        },
+        .Stop => {
+            forget(mut p)
+            p.loaded = false
+            let _paused = run(mut p, "set", "pause", "yes")
+            let _stopped = run(mut p, "stop", "")
+        },
+        .Pause(paused) => {
+            forget(mut p)
+            let _done = run(mut p, "set", "pause", if paused { "yes" } else { "no" })
+        },
+        .Seek(position) => {
+            forget(mut p)
+            let _done = seek(mut p, position)
+        },
+        .Prepare { id, position } => {
+            forget(mut p)
+            p.seeking = .Some(Seeking { id, target: position, seen: false, restarted: false })
+            let _done = run(mut p, "set", "pause", "yes") && run(mut p, "set", "speed", "1") && seek(mut p, position)
+        },
+        .Schedule { id, at_ms } => {
+            if p.prepared == .Some(id) && now < at_ms {
+                p.due = .Some(Due { id, at_ms })
+            } else {
+                p.news.push(desk.PlayerNews.Missed { id })
+            }
+        },
+        .Speed(speed) => { let _done = run(mut p, "set", "speed", "${speed}") },
+        .Volume(volume) => { let _done = run(mut p, "set", "volume", "${volume}") },
+        .NextAudio => { let _done = run(mut p, "cycle", "aid") },
+        .NextSubtitle => { let _done = run(mut p, "cycle", "sid") },
+        .AudioTrack(id) => { let _done = run(mut p, "set", "aid", "${id}") },
+        .SubtitleTrack(id) => {
+            let wanted = match id {
+                .Some(track) => "${track}",
+                .None => "no",
+            }
+            let _done = run(mut p, "set", "sid", wanted)
+        },
+        .AddSubtitle(path) => { let _done = run(mut p, "sub-add", path, "select") },
+    }
+}
+
+priv fn take_events(mut p: Player) needs { Mpv } {
+    loop {
+        let event = Mpv.event(p.raw)
+        if event == EVENT_NONE { return }
+        if p.seeking is .Some(seeking) {
+            let seen = seeking.seen || event == EVENT_SEEK
+            p.seeking = .Some(Seeking { seen, restarted: seeking.restarted || (event == EVENT_RESTART && seen), ..seeking })
+        }
+        if event == EVENT_FILE_LOADED { p.loaded = true }
+        if event == EVENT_END_FILE {
+            p.loaded = false
+            p.news.push(desk.PlayerNews.Fault(.CannotPlay))
+        }
+    }
+}
+
+priv fn is(p: Player, name: std.ffi.CStr) -> bool needs { Mpv } { Mpv.flag(p.raw, name) != 0 }
+
+priv fn settle(mut p: Player) needs { Mpv } {
+    let .Some(seeking) = p.seeking else { return }
+    if !seeking.restarted || !p.loaded { return }
+    if is(p, c"seeking") || !is(p, c"pause") || is(p, c"paused-for-cache") { return }
+    if is(p, c"eof-reached") && seeking.target < Mpv.number(p.raw, c"duration") - PREPARED_WITHIN { return }
+    if (Mpv.number(p.raw, c"time-pos") - seeking.target).abs() > PREPARED_WITHIN { return }
+    p.seeking = .None
+    p.prepared = .Some(seeking.id)
+    p.news.push(desk.PlayerNews.Prepared { id: seeking.id })
+}
+
+priv fn start_due(mut p: Player, now: f64) needs { Mpv } {
+    let .Some(due) = p.due else { return }
+    if now < due.at_ms { return }
+    p.due = .None
+    let unable = now - due.at_ms > LATE_MS || !p.loaded || is(p, c"seeking") || is(p, c"paused-for-cache") || is(p, c"eof-reached")
+    if !unable && run(mut p, "set", "pause", "no") {
+        p.news.push(desk.PlayerNews.Started { id: due.id, at_ms: now })
+    } else {
+        p.news.push(desk.PlayerNews.Missed { id: due.id })
+    }
+}
+
+priv fn text_of(p: Player, name: str) -> Option<str> needs { Mpv } {
+    provide { std.mem.Arena } {
+        let wanted = std.ffi.CStr.from_str(name) catch { _ => return .None }
+        let out: [u8; 512] = [0; 512]
+        let size = Mpv.text(p.raw, wanted, mut out)
+        if size == 0 { return .None }
+        .Some(std.text.from_utf8_lossy(out[..size]))
+    }
+}
+
+priv fn track(p: Player, at: u64) -> Option<desk.Track> needs { Mpv } {
+    let base = "track-list/${at}"
+    let kind = match text_of(p, "${base}/type") ?? "" {
+        "audio" => desk.TrackKind.Audio,
+        "sub" => desk.TrackKind.Subtitle,
+        _ => return .None,
+    }
+    .Some(desk.Track {
+        id: std.num.parse_i64(text_of(p, "${base}/id") ?? "") ?? 0,
+        kind,
+        title: text_of(p, "${base}/title"),
+        language: text_of(p, "${base}/lang"),
+        selected: (text_of(p, "${base}/selected") ?? "") == "yes",
+    })
+}
+
+priv fn tracks(p: Player) -> Vec<desk.Track> needs { Mpv } {
+    let found: Vec<desk.Track> = []
+    if !p.loaded { return found }
+    let count = std.num.min(std.num.parse_u64(text_of(p, "track-list/count") ?? "") ?? 0, 128)
+    for i in 0..count { if track(p, i) is .Some(each) { found.push(each) } }
+    found
+}
+
+priv fn measure(p: Player, now: f64) -> desk.Playing needs { Mpv } {
+    let buffering = is(p, c"paused-for-cache")
+    let ended = is(p, c"eof-reached")
+    desk.Playing {
+        status: room.PlayerStatus {
+            generation: p.generation,
+            measured_ms: now,
+            position: Mpv.number(p.raw, c"time-pos"),
+            duration: Mpv.number(p.raw, c"duration"),
+            speed: Mpv.number(p.raw, c"speed"),
+            paused: is(p, c"pause"),
+            seeking: is(p, c"seeking"),
+            loaded: p.loaded,
+            buffering,
+            blocked: buffering || ended,
+            ended,
+        },
+        cached_until: Mpv.number(p.raw, c"demuxer-cache-time"),
+        tracks: tracks(p),
+    }
+}
+
+pub fn Player.turn(mut p: Player, now: f64) needs { Mpv } {
+    take_events(mut p)
+    settle(mut p)
+    start_due(mut p, now)
+    if now - p.status_at < STATUS_MS { return }
+    p.status_at = now
+    p.news.push(desk.PlayerNews.Status { playing: measure(p, now) })
+}

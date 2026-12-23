@@ -18,6 +18,11 @@ pub struct Reply {
     pub ips: Vec<str>
 }
 
+pub struct Haul {
+    pub order: desk.StreamOrder
+    pub language: words.Language
+}
+
 pub struct Wires {
     pub commands: std.sync.Channel<desk.Command>
     pub views: std.sync.Channel<desk.View>
@@ -26,6 +31,8 @@ pub struct Wires {
     pub films: std.sync.Channel<jobs.Work>
     pub papers: std.sync.Channel<jobs.Work>
     pub filed: std.sync.Channel<desk.FileNews>
+    pub hauls: std.sync.Channel<Haul>
+    pub streamed: std.sync.Channel<desk.StreamNews>
     pub asks: std.sync.Channel<Ask>
     pub replies: std.sync.Channel<Reply>
     pub pictures: std.sync.Channel<Picture>
@@ -47,6 +54,8 @@ pub fn Wires.new() -> Wires {
         films: std.sync.Channel.unbounded(),
         papers: std.sync.Channel.unbounded(),
         filed: std.sync.Channel.unbounded(),
+        hauls: std.sync.Channel.unbounded(),
+        streamed: std.sync.Channel.unbounded(),
         asks: std.sync.Channel.unbounded(),
         replies: std.sync.Channel.unbounded(),
         pictures: std.sync.Channel.unbounded(),
@@ -74,7 +83,7 @@ pub fn Wires.finish(w: Wires) needs { dialog.Portal } {
 priv const ALL: u64 = 18_446_744_073_709_551_615
 
 pub fn Wires.release(move w: Wires) {
-    let Wires { commands, views, orders, played, films, papers, filed, asks, replies, pictures, spares, pulse, stop, drawing, mpv, size, dismissed } = w
+    let Wires { commands, views, orders, played, films, papers, filed, hauls, streamed, asks, replies, pictures, spares, pulse, stop, drawing, mpv, size, dismissed } = w
     std.sync.Channel.release(move commands)
     std.sync.Channel.release(move views)
     std.sync.Channel.release(move orders)
@@ -82,6 +91,8 @@ pub fn Wires.release(move w: Wires) {
     std.sync.Channel.release(move films)
     std.sync.Channel.release(move papers)
     std.sync.Channel.release(move filed)
+    std.sync.Channel.release(move hauls)
+    std.sync.Channel.release(move streamed)
     std.sync.Channel.release(move asks)
     std.sync.Channel.release(move replies)
     std.sync.Channel.release(move pictures)

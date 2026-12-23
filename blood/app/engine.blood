@@ -148,16 +148,7 @@ priv fn hand_out(w: Wires, mut e: Engine) needs { net.LanSys, secure.Sodium, dia
                 _ => { let _ = w.papers.try_send(work) },
             }
         }
-        for order in std.mem.take(mut e.d.streams) { refuse_stream(mut e, order) }
-    }
-}
-
-priv fn refuse_stream(mut e: Engine, order: desk.StreamOrder) {
-    let error = e.d.text().stream_errors.negotiation_timeout
-    match order {
-        .Offer { id, .. } => e.d.streamed(.Failed { id, error }),
-        .Answer { offer, .. } => e.d.streamed(.Failed { id: offer.id, error }),
-        _ => {},
+        for order in move std.mem.take(mut e.d.streams) { let _ = w.hauls.try_send(Haul { order, language: e.d.view.language }) }
     }
 }
 
@@ -214,6 +205,11 @@ priv fn take_news(w: Wires, mut e: Engine) needs { std.sys.Clock } {
         let news = w.played.try_recv() catch { _ => break }
         e.show = e.show || !(news is .Status { .. })
         e.d.played(news)
+    }
+    while true {
+        let news = w.streamed.try_recv() catch { _ => break }
+        e.d.streamed(news)
+        e.show = true
     }
     while true {
         let news = w.filed.try_recv() catch { _ => break }

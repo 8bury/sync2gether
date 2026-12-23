@@ -1,0 +1,176 @@
+namespace stream
+
+priv const MAX_HEADER: u64 = 8 * 1024
+priv const OUTBOX: u64 = 1024 * 1024
+priv const BLOCK: u64 = 64 * 1024
+
+priv struct Visit {
+    fd: std.os.Fd
+    asked: std.bytes.Bytes
+    outbox: std.bytes.Bytes
+    replying: bool
+    at: u64
+    end: u64
+}
+
+pub struct Proxy {
+    priv listener: std.os.Fd
+    priv path: str
+    priv url: str
+    priv visits: Vec<Visit>
+}
+
+pub fn safe_name(name: str) -> str {
+    let out: str = ""
+    for c in std.text.chars(name) {
+        let code: u32 = c
+        let plain = (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code == 46 || code == 45 || code == 95
+        if plain && out.len() < 128 { out.push_char(c) }
+    }
+    if out.is_empty() { "media.bin" } else { out }
+}
+
+pub fn Proxy.open(name: str) -> Proxy needs { std.sys.Net, std.sys.Random } fails { std.sys.IoError } {
+    let token = std.enc.hex_str(std.sys.Random.bytes(16) catch { _ => fail std.sys.io(.Invalid, "") })
+    let home = std.sys.SocketAddr.from_ip(std.sys.IpAddr.V4(std.sys.Ipv4Addr.from_octets([127, 0, 0, 1])), 0)
+    let listener = std.sys.Net.listen(home, std.sys.ListenOptions {})?
+    let port = (try std.sys.Net.local_port(listener)).ok() ?? 0
+    if port == 0 || !(try std.sys.Net.set_nonblocking(listener, true)).is_ok() {
+        std.sys.Net.close_quiet(move listener)
+        fail std.sys.io(.Invalid, "")
+    }
+    let path = "/stream/${token}/${safe_name(name)}"
+    Proxy { listener, url: "http://127.0.0.1:${port}${path}", path, visits: Vec.new_linear<Visit>() }
+}
+
+pub fn Proxy.url(p: Proxy) -> str { p.url.clone() }
+
+pub fn Proxy.close(move p: Proxy) needs { std.sys.Net } {
+    let Proxy { listener, visits, .. } = p
+    std.sys.Net.close_quiet(move listener)
+    for visit in move visits { drop_visit(move visit) }
+}
+
+priv fn drop_visit(move v: Visit) needs { std.sys.Net } {
+    let Visit { fd, .. } = v
+    std.sys.Net.close_quiet(move fd)
+}
+
+pub fn parse_range(header: str, total: u64) -> Option<(u64, u64)> {
+    if total == 0 || !header.starts_with("bytes=") { return .None }
+    let spec = (try std.text.split_once(header, "=")).ok()?.after
+    let first = std.text.split(spec, ",")[0].trim()
+    let pair = (try std.text.split_once(first, "-")).ok()?
+    if pair.before.is_empty() {
+        let suffix = (try std.num.parse_u64(pair.after)).ok()?
+        if suffix == 0 { return .None }
+        return .Some((total.saturating_sub(suffix), total - 1))
+    }
+    let start = (try std.num.parse_u64(pair.before)).ok()?
+    if start >= total { return .None }
+    let end = if pair.after.is_empty() { total - 1 } else { std.num.min((try std.num.parse_u64(pair.after)).ok()?, total - 1) }
+    if start > end { return .None }
+    .Some((start, end))
+}
+
+priv fn say(mut v: Visit, status: str, headers: str) {
+    v.outbox.push_str("HTTP/1.1 ${status}\r\nConnection: close\r\n${headers}\r\n")
+    v.replying = true
+}
+
+priv fn range_of(lines: Vec<str>) -> Option<str> {
+    for line in lines {
+        if (try std.text.split_once(line, ":")) is .Ok(pair) && std.text.eq_ignore_ascii_case(pair.before.trim(), "range") { return .Some(pair.after.trim().clone()) }
+    }
+    .None
+}
+
+priv fn reply(mut v: Visit, path: str, total: u64) {
+    let text = std.bytes.Bytes.to_str(v.asked) catch { _ => return say(mut v, "400 Bad Request", "") }
+    let lines = std.text.split(text, "\r\n")
+    let words = std.text.split(lines[0], " ")
+    if words.len() < 2 || std.text.split(words[1], "?")[0] != path { return say(mut v, "404 Not Found", "") }
+    let method = words[0]
+    if method != "GET" && method != "HEAD" { return say(mut v, "405 Method Not Allowed", "") }
+    let kind = "Accept-Ranges: bytes\r\nContent-Type: application/octet-stream\r\n"
+    let range = range_of(lines)
+    if range is .Some(asked) && asked.starts_with("bytes=") {
+        let .Some((start, end)) = parse_range(asked, total) else { return say(mut v, "416 Range Not Satisfiable", "Content-Range: bytes */${total}\r\n") }
+        say(mut v, "206 Partial Content", "Content-Length: ${end - start + 1}\r\n${kind}Content-Range: bytes ${start}-${end}/${total}\r\n")
+        v.at = start
+        v.end = end + 1
+    } else {
+        say(mut v, "200 OK", "Content-Length: ${total}\r\n${kind}")
+        v.end = total
+    }
+    if method == "HEAD" { v.at = v.end }
+}
+
+priv fn is_asked(asked: std.bytes.Bytes) -> bool { std.bytes.rfind(asked.view_of(), std.bytes.of_str("\r\n\r\n")).is_some() }
+
+@derive(Copy, Eq)
+priv enum Hearing { More, Quiet, Gone }
+
+priv fn hear(mut v: Visit) -> Hearing needs { std.sys.Net } {
+    let into = std.bytes.Bytes.new()
+    match (try std.sys.Net.recv_upto(v.fd, mut into, 4096)) {
+        .Ok(0) => .Gone,
+        .Ok(_) => {
+            if !v.replying { v.asked.push_bytes(into.view_of()) }
+            .More
+        },
+        .Err(error) => if error.kind is .WouldBlock { .Quiet } else { .Gone },
+    }
+}
+
+priv fn fill_outbox(mut v: Visit, mut c: Cache) -> bool needs { std.sys.Fs } {
+    while v.at < v.end && v.outbox.len() < OUTBOX {
+        match c.read(v.at, std.num.min(v.end - v.at, BLOCK), mut v.outbox) {
+            .Bytes(n) => v.at += n,
+            .Waiting => { return true },
+            .Broken => { return false },
+        }
+    }
+    true
+}
+
+priv fn flush(mut v: Visit) -> bool needs { std.sys.Net } {
+    let sent: u64 = 0
+    let fine = loop {
+        if sent >= v.outbox.len() { break true }
+        match (try std.sys.Net.send_from(v.fd, v.outbox, sent)) {
+            .Ok(n) => sent += n,
+            .Err(error) => { break error.kind is .WouldBlock },
+        }
+    }
+    v.outbox.consume(sent)
+    fine
+}
+
+priv fn serve(mut v: Visit, path: str, mut c: Cache) -> bool needs { std.sys.Net, std.sys.Fs } {
+    while true {
+        match hear(mut v) {
+            .Gone => { return false },
+            .Quiet => { break },
+            .More => {},
+        }
+        if !v.replying && is_asked(v.asked) { reply(mut v, path, c.size()) }
+        if !v.replying && v.asked.len() >= MAX_HEADER { return false }
+    }
+    if !v.replying { return true }
+    if !fill_outbox(mut v, mut c) || !flush(mut v) { return false }
+    v.at < v.end || v.outbox.len() > 0
+}
+
+pub fn Proxy.pump(mut p: Proxy, mut c: Cache) needs { std.sys.Net, std.sys.Fs } {
+    while p.visits.len_linear() < 64 {
+        match (try std.sys.Net.accept_nonblocking(p.listener)) {
+            .Ok(fd) => p.visits.push_linear(Visit { fd, asked: std.bytes.Bytes.new(), outbox: std.bytes.Bytes.new(), replying: false, at: 0, end: 0 }),
+            .Err(_) => { break },
+        }
+    }
+    let visits = std.mem.replace(mut p.visits, Vec.new_linear<Visit>())
+    for visit in move visits {
+        if serve(mut visit, p.path, mut c) { p.visits.push_linear(move visit) } else { drop_visit(move visit) }
+    }
+}

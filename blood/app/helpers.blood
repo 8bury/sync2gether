@@ -14,3 +14,16 @@ pub fn lookups(w: Wires) needs { std.sys.Dns } {
         let _ = w.replies.try_send(Reply { line: ask.line, id: ask.id, ips })
     }
 }
+
+pub fn streaming(w: Wires, base: str, language: words.Language, origin: u64) needs { rtc.Native, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Clock } {
+    let carrier = stream.Carrier.new(base, language)
+    while !w.is_stopped() {
+        while true {
+            let haul = w.hauls.try_recv() catch { _ => break }
+            carrier.obey(haul.order, haul.language, net.clock_ms(origin))
+        }
+        for news in move carrier.pump(net.clock_ms(origin)) { let _ = w.streamed.try_send(news) }
+        std.sys.Clock.sleep(std.time.millis(carrier.pause_ms().to_i64()))
+    }
+    carrier.close()
+}

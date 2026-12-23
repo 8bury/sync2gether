@@ -399,6 +399,11 @@ pub const PT_BR: Strings = Strings {
         invalid_http_header: "Cabeçalho HTTP inválido",
         http_header_too_large: "Cabeçalho HTTP grande demais",
         web_answer: "Não foi possível responder à oferta de streaming.",
+        dropped: "A conexão direta de streaming caiu.",
+        stalled: "A conexão direta com o convidado parou de responder.",
+        guest_unreachable: "O convidado não conseguiu se conectar diretamente a este computador.",
+        bad_request: "Pedido de streaming inválido.",
+        file_changed: "O arquivo mudou depois de aberto.",
     },
     player_errors: PlayerErrors {
         libmpv_missing_windows: "libmpv não encontrada. Confira se libmpv-2.dll está na mesma pasta do sync2gether.exe.",

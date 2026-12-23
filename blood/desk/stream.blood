@@ -318,7 +318,8 @@ pub fn Desk.streamed(mut d: Desk, news: StreamNews) {
         .Disconnected { id, reason } if id == d.stream.id => schedule_reconnect(mut d, reason),
         .Ended { id } if id == d.stream.id => stream_ended(mut d),
         .Failed { id, error } if id == d.stream.id => {
-            if d.view.role is .Guest && d.stream.session.is_some() { return schedule_reconnect(mut d, error) }
+            let alive = d.stream.session is .Some(session) && !session.stats.closed
+            if d.view.role is .Guest && alive { return schedule_reconnect(mut d, error) }
             fail_stream(mut d, error)
         },
         _ => {},

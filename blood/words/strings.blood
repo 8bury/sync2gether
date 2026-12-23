@@ -429,6 +429,11 @@ pub struct StreamErrors {
     pub invalid_http_header: str
     pub http_header_too_large: str
     pub web_answer: str
+    pub dropped: str
+    pub stalled: str
+    pub guest_unreachable: str
+    pub bad_request: str
+    pub file_changed: str
 }
 
 pub struct PlayerErrors {

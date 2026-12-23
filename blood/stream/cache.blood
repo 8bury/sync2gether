@@ -1,0 +1,375 @@
+namespace stream
+
+priv const MAX_RETRIES: u8 = 4
+priv const MAX_TOTAL_BYTES: u64 = 20 * 1024 * 1024 * 1024
+priv const MAX_RANGES: u64 = 48
+priv const CHECK_STEP: u64 = 4 * 1024 * 1024
+
+pub struct Fault { pub why: str }
+
+priv fn fault(why: str) -> Fault { Fault { why: why.clone() } }
+
+priv struct Failure {
+    index: u32
+    count: u8
+}
+
+pub enum Reading { Bytes(u64), Waiting, Broken }
+
+@derive(Copy, Eq)
+pub enum Verdict { Going, Whole, Wrong, Unreadable }
+
+pub struct Cache {
+    priv dir: str
+    priv media: room.Media
+    priv chunk_size: u32
+    priv total: u32
+    priv hashes: Vec<[u8; 32]>
+    priv data: std.os.Fd
+    priv marks: std.os.Fd
+    priv bitmap: Vec<u8>
+    priv verified: Vec<u8>
+    priv cached: u64
+    priv cached_bytes: u64
+    priv urgent: Vec<u32>
+    priv in_flight: Vec<u32>
+    priv failures: Vec<Failure>
+    priv cursor: u32
+    priv closed: Option<str>
+    priv check: Option<std.hash.Blake3>
+    priv checked: u64
+}
+
+priv fn marked(bitmap: Vec<u8>, index: u32) -> bool {
+    let at = (index >> 3).to_u64()
+    at < bitmap.len() && bitmap[at] & (1u8 << (index & 7).to_u8()) != 0
+}
+
+priv fn mark(mut bitmap: Vec<u8>, index: u32, on: bool) {
+    let at = (index >> 3).to_u64()
+    let bit = 1u8 << (index & 7).to_u8()
+    bitmap[at] = if on { bitmap[at] | bit } else { bitmap[at] & (255u8 ^ bit) }
+}
+
+pub fn chunk_len(bytes: u64, chunk_size: u32, index: u32) -> u64 {
+    let start = index.to_u64() * chunk_size.to_u64()
+    if start >= bytes { 0 } else { std.num.min(bytes - start, chunk_size.to_u64()) }
+}
+
+priv struct Old {
+    path: str
+    bytes: u64
+    at: i64
+}
+
+pub fn evict(parent: str, keep: str, limit: u64) needs { std.sys.Fs } {
+    let entries = std.sys.Fs.list(parent) catch { _ => return }
+    let old: Vec<Old> = []
+    let total: u64 = 0
+    for entry in entries {
+        if entry.kind != std.sys.FileKind.Dir || entry.name == keep { continue }
+        let path = "${parent}/${entry.name}"
+        match (try std.sys.Fs.stat("${path}/data.bin")) {
+            .Ok(seen) => {
+                total += seen.len
+                old.push(Old { path, bytes: seen.len, at: seen.modified.ns })
+            },
+            .Err(_) => old.push(Old { path, bytes: 0, at: 0 }),
+        }
+    }
+    if total <= limit { return }
+    old.sort_by_key { each => each.at }
+    for each in old {
+        if total <= limit { return }
+        if (try std.sys.Fs.remove_tree(each.path)).is_ok() { total -= each.bytes }
+    }
+}
+
+priv fn length_is(path: str, bytes: u64) -> bool needs { std.sys.Fs } {
+    match (try std.sys.Fs.stat(path)) {
+        .Ok(seen) => seen.len == bytes,
+        .Err(_) => false,
+    }
+}
+
+pub fn Cache.open(base: str, media: room.Media, digest: str, chunk_size: u32, move hashes: Vec<[u8; 32]>, text: words.Strings) -> Cache needs { std.sys.Fs } fails { Fault } {
+    if chunk_size == 0 { fail fault(text.stream_errors.invalid_chunk_size) }
+    if hashes.len() != room.chunk_count(media.bytes, chunk_size) { fail fault(text.stream_errors.hash_table_mismatch) }
+    let unusable = text.stream_errors.write_failed
+    let total = hashes.len().to_u32()
+    let streams = "${base}/streams"
+    let dir = "${streams}/${media.hash}"
+    evict(streams, media.hash, MAX_TOTAL_BYTES)
+    std.sys.Fs.make_dir_all(dir) catch { _ => fail fault(unusable) }
+    let size = (hashes.len() + 7) / 8
+    let expected = "${media.hash}:${media.bytes}:${chunk_size}:${digest}"
+    let known = std.sys.Fs.read_text("${dir}/meta.txt") ?? ""
+    let resumable = known.trim() == expected && length_is("${dir}/data.bin", media.bytes) && length_is("${dir}/bitmap.bin", size)
+    let how = if resumable { std.sys.OpenHow.ReadWriteCreate } else { std.sys.OpenHow.ReadWriteCreateTrunc }
+    let data = std.sys.Fs.open("${dir}/data.bin", how) catch { _ => fail fault(unusable) }
+    let marks = std.sys.Fs.open("${dir}/bitmap.bin", how) catch {
+        _ => {
+            std.sys.Fs.close_quiet(move data)
+            fail fault(unusable)
+        }
+    }
+    let ready = (try std.sys.Fs.truncate(data, media.bytes)).is_ok() && (try std.sys.Fs.truncate(marks, size)).is_ok()
+    let bitmap: Vec<u8> = Vec.filled(size, 0u8)
+    if ready && resumable && size > 0 {
+        match (try std.sys.Fs.read_exact_at(marks, 0, size)) {
+            .Ok(saved) => bitmap = saved,
+            .Err(_) => ready = false,
+        }
+    } else if ready && !resumable {
+        ready = (try std.sys.Fs.write_atomic("${dir}/meta.txt", std.bytes.of_str(expected))).is_ok()
+    }
+    if !ready {
+        std.sys.Fs.close_quiet(move data)
+        std.sys.Fs.close_quiet(move marks)
+        fail fault(unusable)
+    }
+    let (cached, cached_bytes): (u64, u64) = (0, 0)
+    for index in 0..total {
+        if marked(bitmap, index) {
+            cached += 1
+            cached_bytes += chunk_len(media.bytes, chunk_size, index)
+        }
+    }
+    Cache {
+        dir,
+        media: media.clone(),
+        chunk_size,
+        total,
+        hashes,
+        data,
+        marks,
+        bitmap,
+        verified: Vec.filled(size, 0u8),
+        cached,
+        cached_bytes,
+        urgent: [],
+        in_flight: [],
+        failures: [],
+        cursor: 0,
+        closed: .None,
+        check: .None,
+        checked: 0,
+    }
+}
+
+pub fn Cache.release(move c: Cache) needs { std.sys.Fs } {
+    let Cache { data, marks, .. } = c
+    std.sys.Fs.close_quiet(move data)
+    std.sys.Fs.close_quiet(move marks)
+}
+
+pub fn Cache.size(c: Cache) -> u64 { c.media.bytes }
+
+pub fn Cache.chunk_size(c: Cache) -> u32 { c.chunk_size }
+
+pub fn Cache.has(c: Cache, index: u32) -> bool { marked(c.bitmap, index) }
+
+pub fn Cache.is_complete(c: Cache) -> bool { c.cached >= c.total.to_u64() }
+
+pub fn Cache.closed(c: Cache) -> Option<str> { c.closed.clone() }
+
+pub fn Cache.close(mut c: Cache, why: str) { c.closed = .Some(why.clone()) }
+
+pub fn Cache.wipe(c: Cache) needs { std.sys.Fs } { let _ = try std.sys.Fs.remove_tree(c.dir) }
+
+priv fn forget_flight(mut c: Cache, index: u32) { c.in_flight.retain { each => each != index } }
+
+pub fn Cache.give_back(mut c: Cache, index: u32) { forget_flight(mut c, index) }
+
+pub fn Cache.give_all_back(mut c: Cache) { c.in_flight.clear() }
+
+priv fn hurry(mut c: Cache, index: u32) {
+    if index < c.total && !marked(c.bitmap, index) && !c.urgent.contains(index) { c.urgent.push(index) }
+}
+
+pub fn Cache.is_starving(c: Cache) -> bool {
+    c.closed.is_none() && c.urgent.any { index => !marked(c.bitmap, index) && !c.in_flight.contains(index) }
+}
+
+priv fn is_wanted(c: Cache, index: u32) -> bool { !marked(c.bitmap, index) && !c.in_flight.contains(index) }
+
+priv fn choose(mut c: Cache) -> Option<(u32, bool)> {
+    let left = std.mem.take(mut c.urgent)
+    let found: Option<u32> = .None
+    for index in left {
+        if found.is_some() {
+            c.urgent.push(index)
+        } else if is_wanted(c, index) {
+            found = .Some(index)
+        }
+    }
+    if found is .Some(index) { return .Some((index, true)) }
+    for index in c.cursor..c.total {
+        if is_wanted(c, index) { return .Some((index, false)) }
+    }
+    for index in 0..c.cursor {
+        if is_wanted(c, index) { return .Some((index, false)) }
+    }
+    .None
+}
+
+pub fn Cache.next(mut c: Cache) -> Option<(u32, bool)> {
+    if c.closed.is_some() || c.is_complete() { return .None }
+    let (index, urgent) = choose(mut c)?
+    c.in_flight.push(index)
+    .Some((index, urgent))
+}
+
+priv fn save_mark(mut c: Cache, index: u32) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let at = (index >> 3).to_u64()
+    let byte: [u8; 1] = [c.bitmap[at]]
+    let _ = std.sys.Fs.write_at(c.marks, at, byte)?
+}
+
+pub fn Cache.complete(mut c: Cache, index: u32, bytes: [u8], text: words.Strings) needs { std.sys.Fs } fails { Fault } {
+    if index >= c.total { fail fault(text.stream_errors.invalid_chunk_index) }
+    if bytes.len() != chunk_len(c.media.bytes, c.chunk_size, index) { fail fault(text.stream_errors.unexpected_chunk_size) }
+    if !room.chunk_matches(c.hashes[index.to_u64()], bytes) { fail fault(text.stream_errors.chunk_integrity) }
+    let _ = std.sys.Fs.write_at(c.data, index.to_u64() * c.chunk_size.to_u64(), bytes) catch { _ => fail fault(text.stream_errors.write_failed) }
+    forget_flight(mut c, index)
+    c.failures.retain { each => each.index != index }
+    mark(mut c.verified, index, true)
+    if marked(c.bitmap, index) { return }
+    mark(mut c.bitmap, index, true)
+    c.cached += 1
+    c.cached_bytes += bytes.len()
+    save_mark(mut c, index) catch { _ => fail fault(text.stream_errors.write_failed) }
+}
+
+pub fn Cache.failed(mut c: Cache, index: u32, why: str, text: words.Strings) fails { Fault } {
+    forget_flight(mut c, index)
+    let count: u8 = 1
+    let known = false
+    for each in mut c.failures {
+        if each.index == index {
+            each.count += 1
+            count = each.count
+            known = true
+        }
+    }
+    if !known { c.failures.push(Failure { index, count: 1 }) }
+    if count < MAX_RETRIES { return }
+    let message = words.fill_two(text.stream_errors.chunk_receive_failed, "${index}", why)
+    c.close(message)
+    fail fault(message)
+}
+
+priv fn doubt(mut c: Cache, index: u32) needs { std.sys.Fs } {
+    mark(mut c.verified, index, false)
+    if marked(c.bitmap, index) {
+        mark(mut c.bitmap, index, false)
+        c.cached -= 1
+        c.cached_bytes -= chunk_len(c.media.bytes, c.chunk_size, index)
+        let _ = try save_mark(mut c, index)
+    }
+    hurry(mut c, index)
+}
+
+priv fn trust(mut c: Cache, index: u32) -> bool needs { std.sys.Fs } {
+    if marked(c.verified, index) { return true }
+    let length = chunk_len(c.media.bytes, c.chunk_size, index)
+    let bytes = std.sys.Fs.read_exact_at(c.data, index.to_u64() * c.chunk_size.to_u64(), length) catch { _ => return false }
+    if !room.chunk_matches(c.hashes[index.to_u64()], bytes) { return false }
+    mark(mut c.verified, index, true)
+    true
+}
+
+pub fn Cache.read(mut c: Cache, at: u64, most: u64, mut into: std.bytes.Bytes) -> Reading needs { std.sys.Fs } {
+    if at >= c.media.bytes || most == 0 { return .Bytes(0) }
+    let index = (at / c.chunk_size.to_u64()).to_u32()
+    c.cursor = index
+    if !marked(c.bitmap, index) {
+        if c.closed.is_some() { return .Broken }
+        hurry(mut c, index)
+        return .Waiting
+    }
+    if !trust(mut c, index) {
+        doubt(mut c, index)
+        return .Waiting
+    }
+    let start = index.to_u64() * c.chunk_size.to_u64()
+    let end = start + chunk_len(c.media.bytes, c.chunk_size, index)
+    match (try std.sys.Fs.read_at(c.data, at, std.num.min(most, end - at), mut into)) {
+        .Ok(0) => .Broken,
+        .Ok(n) => .Bytes(n),
+        .Err(_) => .Broken,
+    }
+}
+
+pub fn Cache.verify(mut c: Cache) -> Verdict needs { std.sys.Fs } {
+    let hasher = std.mem.take(mut c.check) ?? std.hash.Blake3.new()
+    let block = std.bytes.Bytes.new()
+    let n = std.sys.Fs.read_at(c.data, c.checked, CHECK_STEP, mut block) catch { _ => return .Unreadable }
+    if n > 0 {
+        hasher.update(block.view_of())
+        c.checked += n
+        c.check = .Some(hasher)
+        return .Going
+    }
+    let whole = c.checked == c.media.bytes && std.text.eq_ignore_ascii_case(std.enc.hex_str(hasher.finish()), c.media.hash)
+    c.checked = 0
+    if whole { .Whole } else { .Wrong }
+}
+
+pub fn Cache.stats(c: Cache) -> desk.CacheStats {
+    let ahead: u64 = 0
+    for index in c.cursor..c.total {
+        if !marked(c.bitmap, index) { break }
+        ahead += chunk_len(c.media.bytes, c.chunk_size, index)
+    }
+    desk.CacheStats {
+        cached_bytes: c.cached_bytes,
+        total_bytes: c.media.bytes,
+        ahead_bytes: ahead,
+        chunks_cached: c.cached,
+        chunks_total: c.total.to_u64(),
+        ranges: summarize(c.bitmap, c.total),
+        complete: c.is_complete(),
+        closed: c.closed.is_some(),
+    }
+}
+
+priv struct Span {
+    from: u64
+    to: u64
+}
+
+pub fn summarize(bitmap: Vec<u8>, total: u32) -> Vec<room.CachedRange> {
+    let spans: Vec<Span> = []
+    let index: u32 = 0
+    while index < total {
+        if !marked(bitmap, index) {
+            index += 1
+            continue
+        }
+        let first = index
+        while index < total && marked(bitmap, index) { index += 1 }
+        let from = std.num.min(first.to_u64() * 1000 / total.to_u64(), 999)
+        let to = std.num.min(std.num.max((index.to_u64() * 1000 + total.to_u64() - 1) / total.to_u64(), from + 1), 1000)
+        if spans.len() > 0 && from <= spans[spans.len() - 1].to {
+            spans[spans.len() - 1].to = std.num.max(spans[spans.len() - 1].to, to)
+        } else {
+            spans.push(Span { from, to })
+        }
+    }
+    while spans.len() > MAX_RANGES {
+        let (best, gap): (u64, u64) = (0, 1001)
+        for i in 0..spans.len() - 1 {
+            let space = spans[i + 1].from - spans[i].to
+            if space < gap {
+                best = i
+                gap = space
+            }
+        }
+        spans[best].to = spans[best + 1].to
+        let _ = try spans.remove(best + 1)
+    }
+    let out: Vec<room.CachedRange> = []
+    for span in spans { out.push(room.CachedRange { start: span.from.to_u16(), end: span.to.to_u16() }) }
+    out
+}

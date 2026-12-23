@@ -45,3 +45,10 @@ pub fn Language.from_system() -> Language needs { std.sys.Env } {
 }
 
 pub fn fill(template: str, value: str) -> str from {} { template.replace("{}", value) }
+
+pub fn fill_two(template: str, first: str, second: str) -> str {
+    match (try std.text.split_once(template, "{}")) {
+        .Ok(pair) => "${pair.before}${first}${fill(pair.after, second)}",
+        .Err(_) => template.clone(),
+    }
+}

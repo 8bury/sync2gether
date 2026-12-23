@@ -65,7 +65,7 @@ pub fn main() -> u8 {
         try {
             let offer = std.sys.Fs.read_text(args[0])?
             let megabytes = std.num.parse_u64(args[2])?
-            let peer = rtc.Peer.open("")?
+            let peer = rtc.Peer.open(false)?
             defer rtc.Peer.close(move peer)
             serve(peer, offer, args[1], megabytes * 1024 * 1024)?
             0

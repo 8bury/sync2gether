@@ -1,0 +1,382 @@
+namespace stream
+
+priv const CONNECT_MS: f64 = 12_000.0
+priv const TABLE_MS: f64 = 10_000.0
+priv const CHUNK_MS: f64 = 10_000.0
+priv const TELEMETRY_MS: f64 = 400.0
+priv const PIPELINE: u64 = 6
+priv const MAX_TABLE: u64 = 16 * 1024 * 1024
+priv const MESSAGES: u64 = 512
+
+pub struct Held {
+    pub cache: Cache
+    pub proxy: Proxy
+}
+
+pub fn Held.close(move h: Held) needs { std.sys.Fs, std.sys.Net } {
+    let Held { cache, proxy } = h
+    cache.release()
+    proxy.close()
+}
+
+@derive(Copy, Eq)
+priv enum Stage { Opening, Table, First(u32), Flowing, Checking }
+
+priv struct Flight {
+    index: u32
+    urgent: bool
+}
+
+pub struct Guest {
+    priv id: u64
+    priv peer: rtc.Peer
+    priv answer: room.WebStreamAnswer
+    priv reuse: bool
+    priv announced: bool
+    priv stage: Stage
+    priv since: f64
+    priv ice: Ice
+    priv channel: i32
+    priv assembly: Option<room.data.Assembly>
+    priv flights: Vec<Flight>
+    priv progress_at: f64
+    priv received: u64
+    priv before: u64
+    priv reported: f64
+    priv smooth: f64
+    priv link: Option<u64>
+    priv direct: Option<str>
+}
+
+@derive(Copy, Eq)
+pub enum Step { Going, Over }
+
+pub fn Guest.open(move peer: rtc.Peer, answer: room.WebStreamAnswer, reuse: bool, now: f64, text: words.Strings) -> Guest needs { rtc.Native } fails { Fault } {
+    if !(try peer.answered(answer.sdp)).is_ok() {
+        peer.close()
+        fail fault(text.stream_errors.web_answer)
+    }
+    Guest {
+        id: answer.id,
+        peer,
+        answer: answer.clone(),
+        reuse,
+        announced: reuse,
+        stage: .Opening,
+        since: now,
+        ice: Ice.new(),
+        channel: -1,
+        assembly: .None,
+        flights: [],
+        progress_at: now,
+        received: 0,
+        before: 0,
+        reported: 0.0,
+        smooth: 0.0,
+        link: .None,
+        direct: .None,
+    }
+}
+
+pub fn Guest.close(move g: Guest) needs { rtc.Native } {
+    let Guest { peer, .. } = g
+    peer.close()
+}
+
+pub fn Guest.is_announced(g: Guest) -> bool { g.announced }
+
+priv fn ask(g: Guest, request: room.data.Request) -> bool needs { rtc.Native } { (try g.peer.send(g.channel, request.encode())).is_ok() }
+
+pub fn Guest.telemetry(g: Guest, move phase: desk.StreamPhase, rate: u64, stats: desk.CacheStats) -> desk.Telemetry {
+    let bitrate = desk.file_bitrate(g.answer.media.bytes, g.answer.duration)
+    let link: Option<u64> = if g.smooth > 1.0 { .Some(g.smooth.to_u64()) } else { g.link }
+    desk.Telemetry {
+        active: true,
+        phase: move phase,
+        link_bps: link,
+        file_bitrate_bps: bitrate,
+        transfer_bps: rate,
+        cached_bytes: stats.cached_bytes,
+        total_bytes: g.answer.media.bytes,
+        ahead_bytes: stats.ahead_bytes,
+        chunks_cached: stats.chunks_cached,
+        chunks_total: stats.chunks_total,
+        direct: g.direct.clone(),
+        advice: if stats.complete { .Ready } else { desk.advise(link, bitrate, g.answer.media.bytes.saturating_sub(stats.cached_bytes)) },
+        cached_ranges: stats.ranges.clone(),
+    }
+}
+
+priv fn fails(g: Guest, why: str, mut out: Vec<desk.StreamNews>) -> Step {
+    out.push(.Failed { id: g.id, error: why.clone() })
+    .Over
+}
+
+priv fn cut(g: Guest, mut c: Cache, text: words.Strings, mut out: Vec<desk.StreamNews>) -> Step {
+    c.give_all_back()
+    out.push(.Stats(c.stats()))
+    out.push(if c.closed() is .Some(why) { desk.StreamNews.Failed { id: g.id, error: why } } else { desk.StreamNews.Disconnected { id: g.id, reason: text.stream_errors.interrupted.clone() } })
+    .Over
+}
+
+@derive(Copy, Eq)
+priv enum Path { Fine, Shut, Lost }
+
+priv fn path_of(mut g: Guest, now: f64) -> Path needs { rtc.Native } {
+    match g.ice.observe(g.peer.state(), now) {
+        .Shut => .Shut,
+        .Lost => .Lost,
+        .Live | .Interrupted => .Fine,
+    }
+}
+
+priv fn opening(mut g: Guest, held: Option<desk.CacheStats>, now: f64, text: words.Strings, mut out: Vec<desk.StreamNews>) -> Step needs { rtc.Native } {
+    if g.peer.channel() is .Some(channel) {
+        g.channel = channel
+        g.direct = g.peer.remote_address()
+        g.since = now
+        g.progress_at = now
+        g.reported = now
+        let phase: desk.StreamPhase = if g.reuse { .Reconnecting } else { .Probing }
+        out.push(.Telemetry { id: g.id, telemetry: g.telemetry(move phase, 0, held ?? desk.CacheStats {}) })
+        if g.reuse {
+            g.stage = .Flowing
+            return .Going
+        }
+        g.stage = .Table
+        g.assembly = .Some(room.data.Assembly.new(.HashTable))
+        return if ask(g, .HashTable) { .Going } else { fails(g, text.stream_errors.interrupted, mut out) }
+    }
+    if path_of(mut g, now) != .Fine || now - g.since >= CONNECT_MS { return fails(g, text.stream_errors.guest_nat, mut out) }
+    .Going
+}
+
+priv enum Piece { Nothing, Whole(Vec<u8>), Bad }
+
+priv fn gather(mut g: Guest, max: u64, mut scratch: Vec<u8>) -> Piece needs { rtc.Native } {
+    while true {
+        let seen = g.peer.receive(g.channel, mut scratch) catch { _ => return .Bad }
+        let .Some(size) = seen else { return if g.peer.is_shut(g.channel) { .Bad } else { .Nothing } }
+        let fragment = room.data.decode(scratch.view_of()[..size]) catch { _ => return .Bad }
+        let .Some(assembly) = std.mem.take(mut g.assembly) else { return .Bad }
+        if fragment.item != assembly.item() {
+            g.assembly = .Some(assembly)
+            continue
+        }
+        if !fragment.ok { return .Bad }
+        let done = assembly.push(fragment, max) catch { _ => return .Bad }
+        if done is .Some(bytes) { return .Whole(bytes) }
+        g.assembly = .Some(assembly)
+    }
+    .Nothing
+}
+
+priv fn rate(bytes: u64, elapsed_ms: f64) -> u64 { std.num.max((bytes.to_f64() * 8.0 / std.num.max(elapsed_ms / 1000.0, 0.001)).to_u64(), 1) }
+
+priv fn receive_table(mut g: Guest, raw: Vec<u8>, base: str, now: f64, text: words.Strings) -> Held needs { rtc.Native, std.sys.Fs, std.sys.Net, std.sys.Random } fails { Fault } {
+    let hashes = room.verify_table(raw, g.answer.hash_table_digest, g.answer.media.bytes, g.answer.chunk_size) catch {
+        room.TableError.WrongSize => fail Fault { why: words.fill(text.stream_errors.table_invalid, text.stream_errors.hash_table_size) },
+        room.TableError.WrongDigest => fail Fault { why: words.fill(text.stream_errors.table_invalid, text.stream_errors.hash_table_integrity) },
+    }
+    g.link = .Some(rate(raw.len(), now - g.since))
+    let cache = Cache.open(base, g.answer.media, g.answer.hash_table_digest, g.answer.chunk_size, hashes, text) catch { broken => fail Fault { why: words.fill(text.stream_errors.open_cache, broken.why) } }
+    let opened = try Proxy.open(g.answer.file_name)
+    let .Ok(proxy) = move opened else {
+        cache.release()
+        fail Fault { why: words.fill(text.stream_errors.start_proxy, text.stream_errors.interrupted) }
+    }
+    Held { cache, proxy }
+}
+
+priv fn announce(mut g: Guest, h: Held, now: f64, mut out: Vec<desk.StreamNews>) {
+    g.stage = .Flowing
+    g.announced = true
+    g.progress_at = now
+    g.reported = now
+    let speed = g.link ?? 0
+    g.smooth = speed.to_f64()
+    let stats = h.cache.stats()
+    out.push(.Ready {
+        id: g.id,
+        url: h.proxy.url(),
+        media: g.answer.media.clone(),
+        name: g.answer.file_name.clone(),
+        digest: g.answer.hash_table_digest.clone(),
+        telemetry: g.telemetry(.Streaming, speed, stats),
+    })
+    out.push(.Stats(stats))
+}
+
+pub fn Guest.start(mut g: Guest, base: str, now: f64, mut scratch: Vec<u8>, text: words.Strings, mut out: Vec<desk.StreamNews>) -> (Step, Option<Held>) needs { rtc.Native, std.sys.Fs, std.sys.Net, std.sys.Random } {
+    if g.stage == .Opening { return (opening(mut g, .None, now, text, mut out), .None) }
+    match gather(mut g, MAX_TABLE, mut scratch) {
+        .Bad => return (fails(g, words.fill(text.stream_errors.table_receive, text.stream_errors.interrupted), mut out), .None),
+        .Nothing => {
+            if path_of(mut g, now) != .Fine { return (fails(g, text.stream_errors.interrupted, mut out), .None) }
+            if now - g.since >= TABLE_MS { return (fails(g, words.fill(text.stream_errors.table_receive, text.stream_errors.table_timeout), mut out), .None) }
+            (.Going, .None)
+        },
+        .Whole(raw) => {
+            let done = try receive_table(mut g, raw, base, now, text)
+            match move done {
+                .Err(broken) => (fails(g, broken.why, mut out), .None),
+                .Ok(held) => {
+                    if held.cache.next() is .Some((index, _)) {
+                        g.stage = .First(index)
+                        g.since = now
+                        g.assembly = .Some(room.data.Assembly.new(.Chunk(index)))
+                        if !ask(g, .Chunk(index)) { return (fails(g, text.stream_errors.interrupted, mut out), .Some(held)) }
+                    } else {
+                        announce(mut g, held, now, mut out)
+                    }
+                    (.Going, .Some(held))
+                },
+            }
+        },
+    }
+}
+
+priv fn first(mut g: Guest, mut h: Held, index: u32, now: f64, mut scratch: Vec<u8>, text: words.Strings, mut out: Vec<desk.StreamNews>) -> Step needs { rtc.Native, std.sys.Fs } {
+    match gather(mut g, g.answer.chunk_size.to_u64(), mut scratch) {
+        .Bad => fails(g, text.stream_errors.interrupted, mut out),
+        .Nothing => {
+            if path_of(mut g, now) != .Fine { return fails(g, text.stream_errors.interrupted, mut out) }
+            if now - g.since >= CHUNK_MS { return fails(g, text.stream_errors.table_timeout, mut out) }
+            .Going
+        },
+        .Whole(bytes) => {
+            h.cache.complete(index, bytes, text) catch { broken => return fails(g, broken.why, mut out) }
+            g.link = .Some(rate(bytes.len(), now - g.since))
+            announce(mut g, h, now, mut out)
+            .Going
+        },
+    }
+}
+
+priv fn land(mut g: Guest, index: u32) { g.flights.retain { each => each.index != index } }
+
+priv fn take_fragment(mut g: Guest, mut c: Cache, fragment: room.data.Fragment, now: f64, text: words.Strings) needs { std.sys.Fs } fails { Fault } {
+    let .Chunk(index) = fragment.item else { return }
+    if !g.flights.any({ each => each.index == index }) { return }
+    g.progress_at = now
+    if !fragment.ok {
+        land(mut g, index)
+        if g.assembly is .Some(assembly) && assembly.item() == fragment.item { g.assembly = .None }
+        return c.failed(index, "chunk error", text)?
+    }
+    let assembly = std.mem.take(mut g.assembly) ?? room.data.Assembly.new(fragment.item)
+    if assembly.item() != fragment.item {
+        if fragment.offset != 0 {
+            g.assembly = .Some(assembly)
+            return
+        }
+        assembly = room.data.Assembly.new(fragment.item)
+    }
+    match (try assembly.push(fragment, c.chunk_size().to_u64())) {
+        .Ok(.None) => g.assembly = .Some(assembly),
+        .Ok(.Some(bytes)) => {
+            land(mut g, index)
+            match (try c.complete(index, bytes, text)) {
+                .Ok(_) => g.received += bytes.len(),
+                .Err(broken) => c.failed(index, broken.why, text)?,
+            }
+        },
+        .Err(_) => {
+            land(mut g, index)
+            c.failed(index, text.stream_errors.unexpected_chunk_size, text)?
+        },
+    }
+}
+
+@derive(Copy, Eq)
+priv enum Drained { Quiet, Busy, Shut }
+
+priv fn drain(mut g: Guest, mut c: Cache, now: f64, mut scratch: Vec<u8>, text: words.Strings) -> Drained needs { rtc.Native, std.sys.Fs } fails { Fault } {
+    for _ in 0..MESSAGES {
+        let seen = g.peer.receive(g.channel, mut scratch) catch { _ => return .Shut }
+        let .Some(size) = seen else { return if g.peer.is_shut(g.channel) { .Shut } else { .Quiet } }
+        if (try room.data.decode(scratch.view_of()[..size])) is .Ok(fragment) { take_fragment(mut g, mut c, fragment, now, text)? }
+    }
+    .Busy
+}
+
+priv fn request(mut g: Guest, mut c: Cache, now: f64) -> bool needs { rtc.Native } {
+    if c.is_starving() && g.flights.any({ each => !each.urgent }) {
+        if !ask(g, .Cancel) { return false }
+        c.give_all_back()
+        g.flights.clear()
+        g.assembly = .None
+    }
+    while g.flights.len() < PIPELINE {
+        let .Some((index, urgent)) = c.next() else { break }
+        if !ask(g, .Chunk(index)) {
+            c.give_back(index)
+            return false
+        }
+        if g.flights.is_empty() { g.progress_at = now }
+        g.flights.push(Flight { index, urgent })
+    }
+    true
+}
+
+priv fn report(mut g: Guest, c: Cache, now: f64, mut out: Vec<desk.StreamNews>) {
+    if now - g.reported < TELEMETRY_MS { return }
+    let speed = (g.received - g.before).to_f64() * 8000.0 / (now - g.reported)
+    if g.received > g.before { g.smooth = if g.smooth <= 1.0 { speed } else { g.smooth * 0.65 + speed * 0.35 } }
+    g.before = g.received
+    g.reported = now
+    let stats = c.stats()
+    out.push(.Telemetry { id: g.id, telemetry: g.telemetry(.Streaming, speed.to_u64(), stats) })
+}
+
+priv fn flowing(mut g: Guest, mut h: Held, now: f64, mut scratch: Vec<u8>, text: words.Strings, mut out: Vec<desk.StreamNews>) -> Step needs { rtc.Native, std.sys.Fs } {
+    if h.cache.closed().is_some() { return cut(g, mut h.cache, text, mut out) }
+    let state = drain(mut g, mut h.cache, now, mut scratch, text) catch { _ => return cut(g, mut h.cache, text, mut out) }
+    if h.cache.is_complete() {
+        g.stage = .Checking
+        return .Going
+    }
+    let late = !g.flights.is_empty() && now - g.progress_at >= CHUNK_MS
+    if state == .Shut || path_of(mut g, now) != .Fine || late || !request(mut g, mut h.cache, now) { return cut(g, mut h.cache, text, mut out) }
+    report(mut g, h.cache, now, mut out)
+    .Going
+}
+
+priv fn checking(mut g: Guest, mut h: Held, now: f64, text: words.Strings, mut out: Vec<desk.StreamNews>) -> Step needs { std.sys.Fs } {
+    match h.cache.verify() {
+        .Going => {
+            report(mut g, h.cache, now, mut out)
+            .Going
+        },
+        .Whole => {
+            let stats = h.cache.stats()
+            out.push(.Stats(stats.clone()))
+            out.push(.Telemetry { id: g.id, telemetry: g.telemetry(.Complete, 0, stats) })
+            .Over
+        },
+        .Wrong => {
+            h.cache.close(text.stream_errors.hash_mismatch)
+            h.cache.wipe()
+            out.push(.Stats(h.cache.stats()))
+            fails(g, text.stream_errors.content_mismatch, mut out)
+        },
+        .Unreadable => {
+            let why = words.fill(text.stream_errors.integrity_failed, text.stream_errors.cache_closed)
+            h.cache.close(why)
+            out.push(.Stats(h.cache.stats()))
+            fails(g, why, mut out)
+        },
+    }
+}
+
+pub fn Guest.pump(mut g: Guest, mut h: Held, now: f64, mut scratch: Vec<u8>, text: words.Strings, mut out: Vec<desk.StreamNews>) -> Step needs { rtc.Native, std.sys.Fs } {
+    match g.stage {
+        .Opening | .Table => {
+            h.cache.give_all_back()
+            opening(mut g, .Some(h.cache.stats()), now, text, mut out)
+        },
+        .First(index) => first(mut g, mut h, index, now, mut scratch, text, mut out),
+        .Flowing => flowing(mut g, mut h, now, mut scratch, text, mut out),
+        .Checking => checking(mut g, mut h, now, text, mut out),
+    }
+}

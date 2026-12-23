@@ -1,0 +1,455 @@
+namespace stream
+
+priv const EN: words.Language = .En
+
+priv fn folder(name: str) -> str needs { std.sys.Fs } {
+    let dir = "../.cache/stream-test/${name}"
+    let _ = try std.sys.Fs.remove_tree(dir)
+    assert (try std.sys.Fs.make_dir_all(dir)).is_ok()
+    dir
+}
+
+priv fn pattern(size: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(size)
+    for i in 0..size { out.push(((i * 31) ^ (i >> 7)).to_u8()) }
+    out
+}
+
+priv fn identity(bytes: [u8], chunk: u32) -> (room.Media, Vec<[u8; 32]>) {
+    let id = room.Identifier.new(chunk)
+    id.update(bytes)
+    id.finish()
+}
+
+priv fn small(dir: str, bytes: [u8], chunk: u32) -> Cache needs { std.sys.Fs } fails { Fault } {
+    let (media, hashes) = identity(bytes, chunk)
+    let digest = room.table_digest(hashes)
+    Cache.open(dir, media, digest, chunk, hashes, EN.text())?
+}
+
+priv fn refuses(dir: str, media: room.Media, chunk: u32, move hashes: Vec<[u8; 32]>) -> bool needs { std.sys.Fs } {
+    let opened = try Cache.open(dir, media, "x", chunk, hashes, EN.text())
+    match move opened {
+        .Ok(cache) => {
+            cache.release()
+            false
+        },
+        .Err(_) => true,
+    }
+}
+
+priv fn text_of(bytes: std.bytes.Bytes) -> str { std.text.from_utf8_lossy(bytes.view_of()) }
+
+test "the cache checks every block, resumes and notices damage" {
+    provide { std.sys.Host } {
+        let dir = folder("cache")
+        let film = std.bytes.of_str("abcdefghijklmnop")
+        let cache = small(dir, film, 6)?
+        let into = std.bytes.Bytes.new()
+        assert cache.read(0, 6, mut into) is .Waiting
+        assert cache.next() == .Some((0u32, true))
+        assert (try cache.complete(0, film[6..12], EN.text())).is_err()
+        assert (try cache.complete(0, film[0..5], EN.text())).is_err()
+        assert (try cache.complete(3, film[0..6], EN.text())).is_err()
+        assert (try cache.complete(0, film[0..6], EN.text())).is_ok()
+        assert cache.read(2, 100, mut into) is .Bytes(4)
+        assert text_of(into) == "cdef"
+        cache.release()
+
+        let again = small(dir, film, 6)?
+        assert again.has(0) && !again.has(1)
+        assert (try again.complete(1, film[6..12], EN.text())).is_ok()
+        assert (try again.complete(2, film[12..16], EN.text())).is_ok()
+        assert again.is_complete()
+        assert again.verify() == .Going
+        assert again.verify() == .Whole
+        again.release()
+
+        let (media, _) = identity(film, 6)
+        let path = "${dir}/streams/${media.hash}/data.bin"
+        assert (try std.sys.Fs.write_atomic(path, std.bytes.of_str("abcdeXghijklmnop"))).is_ok()
+        let damaged = small(dir, film, 6)?
+        assert damaged.is_complete()
+        assert damaged.read(0, 6, mut into) is .Waiting
+        assert !damaged.has(0)
+        assert damaged.next() == .Some((0u32, true))
+        damaged.wipe()
+        assert !(std.sys.Fs.exists(path) ?? true)
+        damaged.release()
+    }
+}
+
+test "a cache for other content is not reused" {
+    provide { std.sys.Host } {
+        let dir = folder("other")
+        let film = std.bytes.of_str("abcdefghijklmnop")
+        let cache = small(dir, film, 6)?
+        assert (try cache.complete(0, film[0..6], EN.text())).is_ok()
+        cache.release()
+        let coarser = small(dir, film, 8)?
+        assert !coarser.has(0)
+        coarser.release()
+        let (media, hashes) = identity(film, 6)
+        assert refuses(dir, media, 0, hashes.clone())
+        assert refuses(dir, media, 5, hashes)
+    }
+}
+
+test "what the player waits for comes before the rest" {
+    provide { std.sys.Host } {
+        let dir = folder("order")
+        let film = pattern(40)
+        let cache = small(dir, film, 1)?
+        let into = std.bytes.Bytes.new()
+        assert cache.next() == .Some((0u32, false))
+        assert !cache.is_starving()
+        assert cache.read(20, 1, mut into) is .Waiting
+        assert cache.is_starving()
+        assert cache.next() == .Some((20u32, true))
+        assert cache.next() == .Some((21u32, false))
+        cache.give_all_back()
+        for index in 20..40u32 { assert (try cache.complete(index, film[index.to_u64()..index.to_u64() + 1], EN.text())).is_ok() }
+        assert cache.next() == .Some((0u32, false))
+        cache.release()
+    }
+}
+
+test "a block that keeps failing closes the cache" {
+    provide { std.sys.Host } {
+        let dir = folder("failing")
+        let cache = small(dir, std.bytes.of_str("abcdef"), 6)?
+        for _ in 0..3u64 { assert (try cache.failed(0, "bad", EN.text())).is_ok() }
+        let last = try cache.failed(0, "bad", EN.text())
+        assert last is .Err(broken) && broken.why == "Failed to receive chunk 0: bad"
+        assert cache.closed() == .Some("Failed to receive chunk 0: bad")
+        assert cache.next() == .None
+        let into = std.bytes.Bytes.new()
+        assert cache.read(0, 1, mut into) is .Broken
+        cache.release()
+    }
+}
+
+test "the oldest caches go first when space runs out" {
+    provide { std.sys.Host } {
+        let dir = folder("evict")
+        for name in ["old", "new", "kept"] {
+            std.sys.Fs.make_dir_all("${dir}/${name}")?
+            std.sys.Fs.write_atomic("${dir}/${name}/data.bin", pattern(100))?
+            std.sys.Clock.sleep(std.time.millis(15))
+        }
+        evict(dir, "kept", 200)
+        assert std.sys.Fs.exists("${dir}/old")?
+        evict(dir, "kept", 150)
+        assert !std.sys.Fs.exists("${dir}/old")?
+        assert std.sys.Fs.exists("${dir}/new")?
+        evict(dir, "kept", 0)
+        assert std.sys.Fs.exists("${dir}/kept")?
+    }
+}
+
+priv fn bits(on: |u32| -> bool, total: u32) -> Vec<u8> {
+    let out: Vec<u8> = Vec.filled((total.to_u64() + 7) / 8, 0u8)
+    for index in 0..total { if on(index) { mark(mut out, index, true) } }
+    out
+}
+
+test "cached ranges merge and stay few" {
+    assert summarize([], 0).is_empty()
+    assert summarize(bits({ _ => false }, 10), 10).is_empty()
+    let whole = summarize(bits({ _ => true }, 10), 10)
+    assert whole.len() == 1 && whole[0].start == 0 && whole[0].end == 1000
+    let two = summarize(bits({ i => i < 2 || i >= 8 }, 10), 10)
+    assert two.len() == 2 && two[0].end == 200 && two[1].start == 800
+    let many = summarize(bits({ i => i % 2 == 0 }, 400), 400)
+    assert many.len() == 48
+    assert many[0].start == 0
+}
+
+test "byte ranges follow HTTP" {
+    assert parse_range("bytes=0-99", 1000) == .Some((0u64, 99u64))
+    assert parse_range("bytes=500-", 1000) == .Some((500u64, 999u64))
+    assert parse_range("bytes=-200", 1000) == .Some((800u64, 999u64))
+    assert parse_range("bytes=900-5000", 1000) == .Some((900u64, 999u64))
+    for bad in ["bytes=1000-", "bytes=5-4", "bytes=-0", "bytes=x-1", "items=0-1", "bytes=7"] { assert parse_range(bad, 1000) == .None }
+    assert parse_range("bytes=0-1", 0) == .None
+    assert safe_name("Meu filme (1).mkv") == "Meufilme1.mkv"
+    assert safe_name("//..?") == ".."
+    assert safe_name("é") == "media.bin"
+}
+
+test "requests are queued once, with control first" {
+    let queue: Vec<room.data.Item> = []
+    let chunk = room.data.Request.Chunk(4).encode()
+    assert enqueue(mut queue, .None, chunk) == .Accepted
+    assert enqueue(mut queue, .None, chunk) == .Accepted
+    assert enqueue(mut queue, .Some(.Chunk(5)), room.data.Request.Chunk(5).encode()) == .Accepted
+    assert queue.len() == 1
+    assert enqueue(mut queue, .None, room.data.Request.HashTable.encode()) == .Accepted
+    assert queue[0] == .HashTable
+    assert enqueue(mut queue, .None, room.data.Request.Cancel.encode()) == .Cancel
+    assert enqueue(mut queue, .None, [9u8]) == .Invalid
+    for index in 10..200u32 {
+        let seen = enqueue(mut queue, .None, room.data.Request.Chunk(index).encode())
+        assert seen == (if index < 136 { Incoming.Accepted } else { Incoming.Invalid })
+    }
+}
+
+priv struct Browser {
+    fd: std.os.Fd
+    heard: std.bytes.Bytes
+}
+
+priv fn Browser.ask(url: str, method: str, range: str) -> Browser needs { std.sys.Net } {
+    let parts = std.text.split(url, "/")
+    let place = std.text.split(parts[2], ":")[1]
+    let port = (try std.num.parse_u64(place)).ok() ?? 0
+    let home = std.sys.SocketAddr.from_ip(std.sys.IpAddr.V4(std.sys.Ipv4Addr.from_octets([127, 0, 0, 1])), port.to_u16())
+    let fd = std.sys.Net.connect(home, .None) catch {
+        _ => {
+            assert false
+            return Browser.ask(url, method, range)
+        }
+    }
+    let _ = try std.sys.Net.send(fd, std.bytes.of_str("${method} /${parts[3]}/${parts[4]}/${parts[5]} HTTP/1.1\r\nHost: x\r\n${range}\r\n"))
+    let _ = try std.sys.Net.set_nonblocking(fd, true)
+    Browser { fd, heard: std.bytes.Bytes.new() }
+}
+
+priv fn Browser.is_done(mut b: Browser) -> bool needs { std.sys.Net } {
+    while true {
+        match (try std.sys.Net.recv_upto(b.fd, mut b.heard, 65536)) {
+            .Ok(0) => { return true },
+            .Ok(_) => {},
+            .Err(_) => { return false },
+        }
+    }
+    false
+}
+
+priv fn Browser.close(move b: Browser) -> (str, Vec<u8>) needs { std.sys.Net } {
+    let Browser { fd, heard } = b
+    std.sys.Net.close_quiet(move fd)
+    let all = heard.view_of()
+    let cut = std.bytes.find(all, 0, all.len(), std.bytes.of_str("\r\n\r\n"))
+    let body = std.num.min(cut + 4, all.len())
+    (std.text.from_utf8_lossy(all[..cut]), std.slice.to_vec(all[body..]))
+}
+
+priv struct Pair {
+    host: Carrier
+    guest: Carrier
+    film: Film
+    path: str
+    origin: u64
+    url: str
+    readies: u64
+    phases: Vec<desk.StreamPhase>
+    last: desk.Telemetry
+    host_last: desk.Telemetry
+    failure: str
+    lost: bool
+    host_over: bool
+    closed: bool
+}
+
+priv fn pair_up(name: str, bytes: Vec<u8>) -> Pair needs { std.sys.Fs, std.sys.Clock } {
+    let dir = folder(name)
+    let path = "${dir}/film.mkv"
+    let (media, hashes) = identity(bytes, room.CHUNK_SIZE)
+    assert (try std.sys.Fs.write_atomic(path, bytes)).is_ok()
+    Pair {
+        host: Carrier.new("${dir}/host", EN),
+        guest: Carrier.new("${dir}/guest", EN),
+        film: Film { path: path.clone(), media, hashes, duration: 60.0 },
+        path,
+        origin: std.sys.Clock.now(),
+        url: "",
+        readies: 0,
+        phases: [],
+        last: desk.Telemetry {},
+        host_last: desk.Telemetry {},
+        failure: "",
+        lost: false,
+        host_over: false,
+        closed: false,
+    }
+}
+
+priv fn Pair.close(move p: Pair) needs { rtc.Native, std.sys.Fs, std.sys.Net } {
+    let Pair { host, guest, .. } = p
+    host.close()
+    guest.close()
+}
+
+priv fn Pair.now(p: Pair) -> f64 needs { std.sys.Clock } { (std.sys.Clock.now() - p.origin).to_f64() / 1_000_000.0 }
+
+priv fn Pair.begin(mut p: Pair, id: u64, reuse: bool) needs { rtc.Native, std.sys.Fs, std.sys.Net, std.sys.Clock } {
+    p.phases.clear()
+    p.guest.obey(.Offer { id, stun: false, reuse }, EN, p.now())
+}
+
+priv fn Pair.turn(mut p: Pair, reuse: bool) needs { rtc.Native, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Clock } {
+    let now = p.now()
+    for news in p.guest.pump(now) {
+        match news {
+            .Offered { offer } => p.host.obey(.Answer {
+                offer: offer.clone(),
+                path: p.film.path.clone(),
+                hashes: p.film.hashes.clone(),
+                media: p.film.media.clone(),
+                name: "Meu filme.mkv",
+                duration: 60.0,
+                stun: false,
+                for_browser: false,
+            }, EN, now),
+            .Ready { url, .. } => {
+                p.url = url.clone()
+                p.readies += 1
+            },
+            .Telemetry { telemetry, .. } => {
+                p.phases.push(telemetry.phase.clone())
+                p.last = telemetry.clone()
+            },
+            .Failed { error, .. } => p.failure = error.clone(),
+            .Disconnected { .. } => p.lost = true,
+            .Stats(stats) => p.closed = stats.closed,
+            _ => {},
+        }
+    }
+    for news in p.host.pump(now) {
+        match news {
+            .Answered { answer, .. } => {
+                assert answer.valid()
+                p.guest.obey(.Connect { answer: answer.clone(), reuse }, EN, now)
+            },
+            .Ended { .. } => p.host_over = true,
+            .Telemetry { telemetry, .. } => p.host_last = telemetry.clone(),
+            .Failed { error, .. } => p.failure = "host: ${error}",
+            _ => {},
+        }
+    }
+    std.sys.Clock.sleep(std.time.millis(1))
+}
+
+priv fn Pair.is_whole(p: Pair) -> bool { p.last.phase is .Complete }
+
+test "a film crosses, plays by range and outlives the host" {
+    provide { std.sys.Host, rtc.Native } {
+        let film = pattern(room.CHUNK_SIZE.to_u64() * 40 + 12_345)
+        let p = pair_up("crossing", film)
+        p.begin(7, false)
+        for _ in 0..20000u64 {
+            if p.url != "" || p.failure != "" { break }
+            p.turn(false)
+        }
+        assert p.failure == ""
+        let near_end = film.len() - 3000
+        let early = Browser.ask(p.url, "GET", "Range: bytes=${near_end}-\r\n")
+        for _ in 0..20000u64 {
+            if (early.is_done() && p.is_whole() && p.host_over) || p.failure != "" { break }
+            p.turn(false)
+        }
+        let (head, body) = early.close()
+        assert p.failure == ""
+        assert p.is_whole() && p.host_over
+        assert head.starts_with("HTTP/1.1 206 Partial Content")
+        assert head.contains("Content-Range: bytes ${near_end}-${film.len() - 1}/${film.len()}")
+        assert body == std.slice.to_vec(film.view_of()[near_end..])
+        assert p.last.cached_bytes == film.len()
+        assert p.last.cached_ranges.len() == 1
+        assert p.last.direct.is_some()
+        assert p.host_last.is_sender
+        p.host.obey(.Halt, EN, p.now())
+        let whole = Browser.ask(p.url, "GET", "")
+        while !whole.is_done() { p.turn(false) }
+        let (_, all) = whole.close()
+        assert all == film
+        let head_only = Browser.ask(p.url, "HEAD", "")
+        while !head_only.is_done() { p.turn(false) }
+        let (_, nothing) = head_only.close()
+        assert nothing.is_empty()
+        let stranger = Browser.ask("${p.url}x", "GET", "")
+        while !stranger.is_done() { p.turn(false) }
+        let (refused, _) = stranger.close()
+        assert refused.starts_with("HTTP/1.1 404")
+        p.close()
+    }
+}
+
+test "a film that is not what was promised is thrown away" {
+    provide { std.sys.Host, rtc.Native } {
+        let p = pair_up("poisoned", pattern(600_000))
+        p.film.media.hash = std.enc.hex_str(std.hash.blake3(std.bytes.of_str("other")))
+        p.begin(8, false)
+        for _ in 0..20000u64 {
+            if p.failure != "" { break }
+            p.turn(false)
+        }
+        assert p.failure == EN.text().stream_errors.content_mismatch
+        assert p.closed
+        assert !(std.sys.Fs.exists("../.cache/stream-test/poisoned/guest/streams/${p.film.media.hash}") ?? true)
+        p.close()
+    }
+}
+
+test "leaving in the middle ends the host's side" {
+    provide { std.sys.Host, rtc.Native } {
+        let p = pair_up("leaving", pattern(room.CHUNK_SIZE.to_u64() * 200))
+        p.begin(9, false)
+        for _ in 0..20000u64 {
+            if p.url != "" || p.failure != "" { break }
+            p.turn(false)
+        }
+        p.guest.obey(.Halt, EN, p.now())
+        p.guest.obey(.Forget, EN, p.now())
+        assert p.guest.is_idle()
+        for _ in 0..20000u64 {
+            if p.host_over || p.failure != "" { break }
+            p.turn(false)
+        }
+        assert p.host_over && p.failure == ""
+        p.close()
+    }
+}
+
+test "a new connection carries on with the same cache and address" {
+    provide { std.sys.Host, rtc.Native } {
+        let film = pattern(room.CHUNK_SIZE.to_u64() * 60 + 4321)
+        let p = pair_up("again", film)
+        p.begin(21, false)
+        for _ in 0..20000u64 {
+            if p.url != "" || p.failure != "" { break }
+            p.turn(false)
+        }
+        p.host.obey(.Halt, EN, p.now())
+        for _ in 0..20000u64 {
+            if p.lost || p.failure != "" { break }
+            p.turn(false)
+        }
+        assert p.lost && p.failure == "" && !p.is_whole()
+        p.begin(22, true)
+        for _ in 0..20000u64 {
+            if p.is_whole() || p.failure != "" { break }
+            p.turn(true)
+        }
+        assert p.is_whole() && p.failure == "" && p.readies == 1
+        assert p.phases.contains(.Reconnecting)
+        let part = Browser.ask(p.url, "GET", "Range: bytes=1024-9215\r\n")
+        while !part.is_done() { p.turn(true) }
+        let (_, body) = part.close()
+        assert body == std.slice.to_vec(film.view_of()[1024..9216])
+        p.close()
+    }
+}
+
+test "a description that is not one is refused" {
+    provide { std.sys.Host, rtc.Native } {
+        let p = pair_up("nonsense", pattern(1000))
+        let offer = room.WebStreamOffer { id: 5, sdp: "v=0\r\nnonsense" }
+        p.host.obey(.Answer { offer, path: p.path.clone(), hashes: p.film.hashes.clone(), media: p.film.media.clone(), name: "x", duration: 1.0, stun: false, for_browser: false }, EN, 0.0)
+        let news = p.host.pump(1.0)
+        assert news.len() == 1
+        assert news[0] is .Failed { id: 5, .. }
+        p.close()
+    }
+}

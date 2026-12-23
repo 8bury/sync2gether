@@ -10,7 +10,7 @@ priv const NOT_AVAILABLE: i32 = -3
 pub enum Error { Refused, BadDescription, TimedOut, Closed }
 
 pub shareable extern service Native {
-    priv fn open_raw(stun: std.ffi.CStr) -> i32 = "s2g_rtc_open"
+    priv fn open_raw(public_address: i32) -> i32 = "s2g_rtc_open"
     priv fn channel_raw(pc: i32) -> i32 = "s2g_rtc_channel"
     priv fn state_raw(pc: i32) -> i32 = "s2g_rtc_state"
     priv fn gathered_raw(pc: i32) -> i32 = "s2g_rtc_gathered"
@@ -20,18 +20,22 @@ pub shareable extern service Native {
     priv fn describe_raw(pc: i32, mut data: [u8]) -> i32 = "s2g_rtc_local_description"
     priv fn set_remote_raw(pc: i32, sdp: std.ffi.CStr, kind: std.ffi.CStr) -> i32 = "rtcSetRemoteDescription"
     priv fn is_open_raw(channel: i32) -> bool = "rtcIsOpen"
+    priv fn is_closed_raw(channel: i32) -> bool = "rtcIsClosed"
+    priv fn offer_raw(pc: i32) -> i32 = "s2g_rtc_offer"
+    priv fn address_raw(pc: i32, mut data: [u8]) -> i32 = "s2g_rtc_remote_address"
     priv fn buffered_raw(channel: i32) -> i32 = "rtcGetBufferedAmount"
 }
 
 pub linear struct Peer { priv id: i32 }
 
-pub fn Peer.open(stun: str) -> Peer needs { Native } fails { Error } {
-    let id: i32 = provide { std.mem.Arena } {
-        let address = std.ffi.CStr.from_str(stun) catch { _ => fail Error.Refused }
-        Native.open_raw(address)
-    }
+pub fn Peer.open(stun: bool) -> Peer needs { Native } fails { Error } {
+    let id = Native.open_raw(if stun { 1 } else { 0 })
     if id < 0 { fail .Refused }
     Peer { id }
+}
+
+pub fn Peer.offer(p: Peer) needs { Native } fails { Error } {
+    if Native.offer_raw(p.id) < 0 { fail .Refused }
 }
 
 pub fn Peer.close(move p: Peer) needs { Native } {
@@ -39,13 +43,17 @@ pub fn Peer.close(move p: Peer) needs { Native } {
     Native.close_raw(id)
 }
 
-pub fn Peer.accept(p: Peer, offer: str) needs { Native } fails { Error } {
+priv fn set_remote(p: Peer, text: str, kind: std.ffi.CStr) needs { Native } fails { Error } {
     let status: i32 = provide { std.mem.Arena } {
-        let sdp = std.ffi.CStr.from_str(offer) catch { _ => fail Error.BadDescription }
-        Native.set_remote_raw(p.id, sdp, c"offer")
+        let sdp = std.ffi.CStr.from_str(text) catch { _ => fail Error.BadDescription }
+        Native.set_remote_raw(p.id, sdp, kind)
     }
     if status < 0 { fail .BadDescription }
 }
+
+pub fn Peer.accept(p: Peer, offer: str) needs { Native } fails { Error } { set_remote(p, offer, c"offer")? }
+
+pub fn Peer.answered(p: Peer, answer: str) needs { Native } fails { Error } { set_remote(p, answer, c"answer")? }
 
 pub fn Peer.is_gathered(p: Peer) -> bool needs { Native } { Native.gathered_raw(p.id) == 1 }
 
@@ -77,4 +85,13 @@ pub fn Peer.receive(_p: Peer, channel: i32, mut into: [u8]) -> Option<u64> needs
 pub fn Peer.buffered(_p: Peer, channel: i32) -> u64 needs { Native } {
     let amount = Native.buffered_raw(channel)
     if amount < 0 { 0 } else { amount.to_u64() }
+}
+
+pub fn Peer.is_shut(_p: Peer, channel: i32) -> bool needs { Native } { Native.is_closed_raw(channel) }
+
+pub fn Peer.remote_address(p: Peer) -> Option<str> needs { Native } {
+    let buffer: Vec<u8> = Vec.filled(128, 0u8)
+    let size = Native.address_raw(p.id, mut buffer)
+    if size < 2 { return .None }
+    (try std.bytes.to_str(buffer.view_of()[..size.to_u64() - 1])).ok()
 }

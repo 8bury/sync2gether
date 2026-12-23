@@ -399,6 +399,11 @@ pub const EN: Strings = Strings {
         invalid_http_header: "Invalid HTTP header",
         http_header_too_large: "HTTP header too large",
         web_answer: "Couldn't answer the streaming offer.",
+        dropped: "The direct streaming connection dropped.",
+        stalled: "The direct connection to the guest stopped responding.",
+        guest_unreachable: "The guest couldn't connect directly to this computer.",
+        bad_request: "Invalid streaming request.",
+        file_changed: "The file changed after it was opened.",
     },
     player_errors: PlayerErrors {
         libmpv_missing_windows: "libmpv not found. Make sure libmpv-2.dll is in the same folder as sync2gether.exe.",

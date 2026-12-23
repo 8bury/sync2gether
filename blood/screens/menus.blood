@@ -115,10 +115,10 @@ priv fn shortcuts(a: App, mut v: ui.View<Msg>, c: Palette) {
     let t = a.text().settings
     let cap = v.style(ui.Style { bg: .Some(c.inset), border_w: 1.0, border: .Some(c.border), radius: 6.0 })
     text(mut v, "shortcuts", t.shortcuts, sans(13.0), c.muted)
-    let rows: [(str, str); 4] = [(t.space_key, t.play_pause), ("← / →", t.seek), ("F", t.fullscreen), ("M", t.mute)]
+    let rows: [(str, str); 6] = [(t.space_key, t.play_pause), ("← / →", t.seek), ("Shift+P", t.previous_episode), ("Shift+N", t.next_episode), ("F", t.fullscreen), ("M", t.mute)]
     for (key, action) in rows {
         v.row("key-${key}", ui.Box { w: .Fill, h: pt(22.0), gap: 12.0, align: .Center }) { mut v =>
-            v.row("cap", ui.Box { style: cap, w: pt(56.0), h: pt(22.0), align: .Center, justify: .Center }) { mut v => text(mut v, "key", key, mono(12.0), c.text) }
+            v.row("cap", ui.Box { style: cap, w: pt(68.0), h: pt(22.0), align: .Center, justify: .Center }) { mut v => text(mut v, "key", key, mono(12.0), c.text) }
             text(mut v, "action", action, sans(15.0), c.muted)
         }
     }
@@ -172,12 +172,18 @@ priv fn track_menu(a: App, mut v: ui.View<Msg>) {
             rule(mut v, if audio { "audio-rule" } else { "subtitle-rule" }, c)
         }
         if a.view.role == desk.Role.Host { track_subtitle(a, mut v, live, c) }
+        if a.view.role == desk.Role.Guest {
+            text(mut v, "extra", t.local_subtitle, medium(14.0), c.text)
+            choice(mut v, "extra-open", t.open_local_subtitle, false, live, 256.0, c, .Order(.OpenLocalSubtitle))
+        }
     }
 }
 
+pub fn shares_subtitles(v: desk.View) -> bool { !v.connected || v.peer_web || v.peer_subtitles }
+
 priv fn track_subtitle(a: App, mut v: ui.View<Msg>, live: bool, c: Palette) {
     let t = a.text().player
-    let shares = !a.view.connected || a.view.peer_web
+    let shares = shares_subtitles(a.view)
     text(mut v, "extra", if shares { t.shared_subtitle } else { t.local_subtitle }, medium(14.0), c.text)
     if a.view.shared_subtitle is .Some(name) {
         single(mut v, "extra-name", name, sans(13.0), c.muted, 256.0)
@@ -186,6 +192,7 @@ priv fn track_subtitle(a: App, mut v: ui.View<Msg>, live: bool, c: Palette) {
     } else {
         choice(mut v, "extra-share", if shares { t.share_subtitle } else { t.open_local_subtitle }, false, live, 256.0, c, .Order(.ShareSubtitle))
     }
+    if !shares { wrapped(mut v, "extra-hint", t.local_subtitle_hint, sans(12.5), c.muted) }
 }
 
 priv fn volume_menu(a: App, mut v: ui.View<Msg>) {

@@ -103,6 +103,7 @@ pub fn format_bps(bps: u64) -> str {
 }
 
 pub fn centre_loading(v: desk.View) -> bool {
+    if switching(v) { return true }
     if !v.player.status.loaded { return false }
     if v.buffering || v.peer_buffering || v.waiting_buffer { return true }
     let .Some(f) = live_flow(v) else { return false }

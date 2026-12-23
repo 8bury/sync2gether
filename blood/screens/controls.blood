@@ -103,13 +103,19 @@ priv fn controls(a: App, mut v: ui.View<Msg>, width: f32, wide: bool) {
         control(mut v, "toggle", which, a.can_toggle(), false, label, .Toggle)
         control(mut v, "back", .Back, live, false, t.back, .Skip(-10.0))
         control(mut v, "forward", .Forward, live, false, t.forward, .Skip(10.0))
+        let spare: f32 = width - 248.0 - (if wide { 236.0 } else { 132.0 })
+        let steps: f32 = if !queued(a.view) || spare < 42.0 { 0.0 } else if spare < 84.0 { 1.0 } else { 2.0 }
+        if steps > 0.0 && a.view.episodes is .Some(q) {
+            if steps > 1.0 { control(mut v, "previous", .PreviousEpisode, q.previous.is_some(), false, "${titled(strings.episodes.previous, episode_title(q, q.previous))} · Shift+P", .Step(false)) }
+            control(mut v, "next", .NextEpisode, q.next.is_some(), false, "${titled(strings.episodes.next, episode_title(q, q.next))} · Shift+N", .Step(true))
+        }
         v.spacer("time-gap", pt(6.0), pt(1.0))
         v.row("time", ui.Box { w: .Hug, h: .Hug }) { mut v =>
             text(mut v, "here", here, mono(13.0), Palette.player().accent)
             text(mut v, "whole", whole, mono(13.0), ui.Color.srgb(164, 164, 161, 1.0))
         }
         let times: f32 = v.measure_text(here, mono(13.0)) + v.measure_text(whole, mono(13.0))
-        let room: f32 = width - times - 138.0 - (if wide { 240.0 } else { 136.0 })
+        let room: f32 = width - times - 138.0 - steps * (room.theme.PLAYER_ICON_PX.to_f32() + 4.0) - (if wide { 240.0 } else { 136.0 })
         if room >= 88.0 && stream_hud(strings, a.view, room >= 210.0) is .Some((words, ink)) { hud(mut v, words, ink, room - 6.0) }
         v.spacer("gap", .Fill, pt(1.0))
         control(mut v, "volume", if a.volume == 0.0 { .Muted } else { .Volume }, true, false, t.volume, if wide { .Mute } else { .Open(.Volume) })

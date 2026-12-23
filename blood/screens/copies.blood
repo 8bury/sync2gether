@@ -70,10 +70,15 @@ priv fn copies(a: App, mut v: ui.View<Msg>, r: Room, c: Palette) {
             }
             copy_card(a, mut v, "theirs", false, column, c)
         }
+        if asks_several(a.view) { empty_actions(a, mut v, c) }
         return
     }
     v.col("copies", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
         copy_card(a, mut v, "mine", true, r.width, c)
+        if asks_several(a.view) {
+            space(mut v, "several-gap", 8.0)
+            empty_actions(a, mut v, c)
+        }
         v.row("link", ui.Box { w: .Hug, h: pt(22.0), align: .Center }) { mut v => pair(mut v, "pair", who, 16.0, c) }
         copy_card(a, mut v, "theirs", false, r.width, c)
     }

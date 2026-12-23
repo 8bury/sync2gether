@@ -4,6 +4,10 @@ namespace screens
 pub enum Glyph {
     ArrowRight
     ChevronLeft
+    ChevronRight
+    ChevronUp
+    ChevronDown
+    Plus
     Refresh
     Gear
     Check
@@ -22,6 +26,8 @@ pub enum Glyph {
     Muted
     Captions
     Fullscreen
+    PreviousEpisode
+    NextEpisode
 }
 
 @derive(Copy)
@@ -77,6 +83,11 @@ priv fn speaker(p: Pen, mut c: ui.canvas.Ctx, muted: bool) {
     }
 }
 
+priv fn step_mark(p: Pen, mut c: ui.canvas.Ctx, side: f32) {
+    p.fill(mut c, [(side * -6.5, -6.5), (side * 4.0, 0.0), (side * -6.5, 6.5)])
+    p.fill(mut c, [(side * 6.5 - 1.1, -6.5), (side * 6.5 + 1.1, -6.5), (side * 6.5 + 1.1, 6.5), (side * 6.5 - 1.1, 6.5)])
+}
+
 priv fn dot(p: Pen, mut c: ui.canvas.Ctx, x: f32, y: f32, radius: f32) {
     c.arc(p.at(x, y), radius * p.scale * 0.5, 0.0, TAU, ui.canvas.StrokeStyle { width: radius * p.scale, ink: p.ink })
 }
@@ -90,6 +101,15 @@ pub fn paint(mut c: ui.canvas.Ctx, glyph: Glyph, x: f32, y: f32, size: f32, ink:
             p.path(mut c, [(1.0, -5.0), (6.0, 0.0), (1.0, 5.0)])
         },
         .ChevronLeft => p.path(mut c, [(2.5, -5.5), (-3.0, 0.0), (2.5, 5.5)]),
+        .ChevronRight => p.path(mut c, [(-2.5, -5.5), (3.0, 0.0), (-2.5, 5.5)]),
+        .ChevronUp => p.path(mut c, [(-5.0, 2.5), (0.0, -2.5), (5.0, 2.5)]),
+        .ChevronDown => p.path(mut c, [(-5.0, -2.5), (0.0, 2.5), (5.0, -2.5)]),
+        .Plus => {
+            p.path(mut c, [(-5.5, 0.0), (5.5, 0.0)])
+            p.path(mut c, [(0.0, -5.5), (0.0, 5.5)])
+        },
+        .PreviousEpisode => step_mark(p, mut c, -1.0),
+        .NextEpisode => step_mark(p, mut c, 1.0),
         .Refresh => {
             p.arc(mut c, 0.0, 0.0, 6.0, -0.6, 4.3)
             p.fill(mut c, [(0.35, -6.7), (-3.7, -2.0), (-0.8, -8.7)])

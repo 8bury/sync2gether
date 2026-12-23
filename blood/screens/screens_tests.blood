@@ -113,6 +113,15 @@ priv fn order_name(order: desk.Command) -> str {
         .SubtitleTrack(id) => "subtitle ${id ?? 0}",
         .ShareSubtitle => "share",
         .SetLanguage(language) => "language ${language.tag()}",
+        .OpenLocalSubtitle => "own subtitle",
+        .AddEpisodes => "add",
+        .AddEpisodeFolder => "add folder",
+        .PickEpisodeFile(id) => "pick ${id}",
+        .PlayEpisode(id) => "episode ${id}",
+        .CancelCountdown => "cancel countdown",
+        .MoveEpisode { id, to } => "move ${id} ${to}",
+        .RemoveEpisode(id) => "remove ${id}",
+        .ClearEpisodes => "clear",
         _ => "other",
     }
 }
@@ -295,6 +304,8 @@ test "a click on the picture pauses, and one on the controls does not" {
     let b = Bench.new()
     b.adopt(playing())
     b.click_at(480.0, 300.0)
+    assert b.asked() == ""
+    b.wait(310)
     assert b.asked() == "pause"
     let name = b.a.text().player.fullscreen.clone()
     assert b.click(name)
@@ -373,6 +384,183 @@ test "no example leaks the room key and english has no portuguese left" {
         assert !shown.contains("private-token")
         for word in ["Sala", "sala", "Filme", "Aguardando", "Abrir"] { assert !shown.contains(word) }
     }
+}
+
+test "a double click changes the screen size without pausing" {
+    let b = Bench.new()
+    b.adopt(playing())
+    b.wait(10)
+    b.click_at(480.0, 300.0)
+    b.wait(100)
+    b.click_at(480.0, 300.0)
+    b.wait(400)
+    assert "${b.a.fullscreen} ${b.asked()}" == "true "
+}
+
+test "the click that brings the window back does not pause" {
+    let b = Bench.new()
+    b.adopt(playing())
+    b.a.refocus()
+    b.click_at(480.0, 300.0)
+    b.a.refocused = false
+    b.wait(310)
+    assert b.asked() == ""
+    b.click_at(480.0, 300.0)
+    b.a.refocus()
+    b.a.refocused = false
+    b.wait(310)
+    assert b.asked() == ""
+    b.wait(1000)
+    b.click_at(480.0, 300.0)
+    b.wait(310)
+    assert b.asked() == "pause"
+}
+
+test "the episode list plays, moves and removes, but never removes the current one" {
+    let b = Bench.sized(.En, 960.0, 900.0)
+    b.see(.Episodes)
+    b.a.scenario = .None
+    b.paint()
+    for (name, order) in [
+        ("Aurora.S01E03.The.Crossing", "episode 3"),
+        ("Move up: Aurora.S01E02.Signals", "move 2 0"),
+        ("Move down: Aurora.S01E02.Signals", "move 2 2"),
+        ("Remove from the list: Aurora.S01E03.The.Crossing", "remove 3"),
+        ("Add episodes", "add"),
+        ("Choose folder", "add folder"),
+        ("Clear list", "clear"),
+    ] {
+        assert b.click(name)
+        assert b.asked() == order
+    }
+    assert !b.has("Remove from the list: Aurora.S01E02.Signals")
+    assert !b.has("Move up: Aurora.S01E01.Pilot")
+    b.click("Aurora.S01E02.Signals")
+    assert b.asked() == ""
+}
+
+test "a guest without the current episode is asked for a file and cannot edit the list" {
+    let b = Bench.sized(.En, 960.0, 900.0)
+    b.see(.EpisodeMissing)
+    b.a.scenario = .None
+    b.paint()
+    assert b.click("Choose my file")
+    assert b.asked() == "pick 2"
+    assert b.click("Use my files")
+    assert b.asked() == "add"
+    assert !b.has("Clear list")
+    assert !b.has("Remove from the list: Aurora.S01E03.The.Crossing")
+}
+
+test "a host without a film may choose several episodes" {
+    let b = Bench.new()
+    for wide in [960.0f32, 500.0] {
+        b = Bench.sized(.En, wide, 800.0)
+        b.adopt(desk.View { role: .Host, connected: true, internet: true, peer_name: .Some("ana") })
+        assert b.click("Choose several episodes")
+        assert b.asked() == "add"
+        assert b.click("Choose folder")
+        assert b.asked() == "add folder"
+    }
+}
+
+test "the countdown is answered on the card, even with the controls hidden" {
+    let b = Bench.new()
+    b.see(.EpisodeCountdown)
+    b.a.scenario = .None
+    let view = b.a.view.clone()
+    view.player.status.paused = false
+    view.player.status.ended = false
+    b.adopt(view)
+    b.mouse(200.0, 200.0)
+    b.wait(3100)
+    assert !b.a.controls
+    assert b.click("Watch now")
+    b.wait(400)
+    assert b.asked() == "episode 3"
+    assert b.click("Cancel")
+    b.wait(400)
+    assert b.asked() == "cancel countdown"
+}
+
+test "the player steps through episodes with keys and buttons" {
+    let b = Bench.new()
+    b.see(.EpisodeCountdown)
+    b.a.scenario = .None
+    b.paint()
+    b.scene.input(mut b.a, .Key { key: .Char { ch: 78 }, mods: ui.Mods { shift: true } })
+    assert b.asked() == "episode 3"
+    b.scene.input(mut b.a, .Key { key: .Char { ch: 80 }, mods: ui.Mods { shift: true } })
+    assert b.asked() == "episode 1"
+    assert b.click("Next episode: Aurora.S01E03.The.Crossing · Shift+N")
+    assert b.asked() == "episode 3"
+    b.a.room_panel = true
+    b.paint()
+    assert b.click("Previous episode: Aurora.S01E01.Pilot")
+    assert b.asked() == "episode 1"
+}
+
+priv fn long_queue(current: u64) -> desk.View {
+    let rows: Vec<desk.EpisodeRow> = []
+    for id in 1..41u64 { rows.push(desk.EpisodeRow { id, name: "Aurora.${id}.mkv", current: id == current }) }
+    let view = example(.Episodes)
+    view.episodes = .Some(desk.EpisodesView { rows, editable: true })
+    view
+}
+
+test "a long list opens at the current episode and stays where it was scrolled" {
+    let b = Bench.sized(.En, 960.0, 900.0)
+    b.adopt(long_queue(30))
+    b.a.follow_list(mut b.scene)
+    b.wait(1000)
+    b.wait(1000)
+    let .Some(spot) = b.a.list_spot(b.wide, b.high) else { fail Missing {} }
+    assert spot.top > 1000.0
+    assert b.scene.scroll_of(spot.id) == spot.top
+    let .Some(row) = b.named("Aurora.30") else { fail Missing {} }
+    b.scene.input(mut b.a, .Wheel { x: row.x + 20.0, y: row.y + 10.0, dy: 0.0 - 120.0 })
+    let moved = b.scene.scroll_of(spot.id)
+    assert moved < spot.top
+    b.a.follow_list(mut b.scene)
+    assert b.scene.scroll_of(spot.id) == moved
+    b.adopt(long_queue(31))
+    b.a.follow_list(mut b.scene)
+    assert b.scene.scroll_of(spot.id) > spot.top
+}
+
+test "changing episodes shows what is being waited for" {
+    let b = Bench.new()
+    let view = example(.EpisodeCountdown)
+    let .Some(queue) = view.episodes else { fail Missing {} }
+    view.episodes = .Some(desk.EpisodesView { switching: true, countdown: .None, ..queue })
+    view.player.status.loaded = false
+    let (first, _, _) = loading_title(b.a.text(), view)
+    assert first == "Loading the next episode…"
+    assert centre_loading(view)
+    view.player.status.loaded = true
+    view.peer_ready = false
+    let (second, _, _) = loading_title(b.a.text(), view)
+    assert second == "Waiting for notebook-ana to open the episode…"
+}
+
+test "the position counts from one, out of the whole list" {
+    for language in words.LANGUAGES {
+        let view = example(.Episodes)
+        let .Some(queue) = view.episodes else { fail Missing {} }
+        assert position_text(language.text(), queue) == .Some(if language is .En { "Episode 2 of 4" } else { "Episódio 2 de 4" })
+    }
+}
+
+test "a guest opens a subtitle just for this computer" {
+    let b = Bench.new()
+    let view = playing()
+    view.role = .Guest
+    view.connected = true
+    b.adopt(view)
+    b.a.reveal("tracks")
+    b.paint()
+    assert b.click("Open subtitle on this PC")
+    assert b.asked() == "own subtitle"
 }
 
 priv struct Missing {}

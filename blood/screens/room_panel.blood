@@ -22,7 +22,12 @@ priv fn room_panel(a: App, mut v: ui.View<Msg>, high: f32, c: Palette) {
                 }
                 panel_people(a, mut v, width, c)
                 panel_files(a, mut v, width, c)
+                panel_episodes(a, mut v, width, c)
                 if a.view.role == desk.Role.Host && a.view.file.is_some() { panel_subtitle(a, mut v, width, c) }
+                if a.view.role == desk.Role.Guest && a.view.file.is_some() {
+                    section(mut v, "own-subtitle", t.player.local_subtitle, c)
+                    button(mut v, "own-subtitle-open", Button { kind: .Secondary, label: t.player.open_local_subtitle.clone(), scale: .Medium, width: .Fill }, c, .Order(.OpenLocalSubtitle))
+                }
                 room_stream(a, mut v, width, c)
                 messages(mut v, a.view.error, a.view.notice, t, c)
                 space(mut v, "details-gap", 6.0)
@@ -63,7 +68,7 @@ priv fn panel_files(a: App, mut v: ui.View<Msg>, width: f32, c: Palette) {
 
 priv fn panel_subtitle(a: App, mut v: ui.View<Msg>, width: f32, c: Palette) {
     let t = a.text().player
-    let shares = !a.view.connected || a.view.peer_web
+    let shares = shares_subtitles(a.view)
     section(mut v, "subtitle", if shares { t.shared_subtitle } else { t.local_subtitle }, c)
     if a.view.shared_subtitle is .Some(name) {
         single(mut v, "subtitle-name", name, sans(15.0), c.text, width)

@@ -125,7 +125,9 @@ priv fn preparation(a: App, mut v: ui.View<Msg>, r: Room, sticky: bool, c: Palet
         heading(mut v, "title", preparation_title(a.text(), a.view), size, r.width, c)
         space(mut v, "title-gap", if compact { 2.0 } else { 10.0 })
         copies(a, mut v, r, c)
+        if a.view.episodes is .Some(q) && q.missing is .Some(id) { missing_card(a, mut v, q, id, r.width, c) }
         if a.view.role != desk.Role.Local && a.view.connected { stream_strip(a, mut v, r, c) }
+        episode_section(a, mut v, r, c)
         if !sticky && a.view.join_request.is_none() {
             space(mut v, "action-gap", if compact { 2.0 } else { 8.0 })
             start_action(a, mut v, r, c)

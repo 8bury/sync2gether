@@ -46,6 +46,9 @@ pub enum Msg {
     Panel
     Details
     Toggle
+    Touch(u32)
+    TouchDue(u64)
+    Step(bool)
     Skip(f64)
     SeekHover(Option<f64>)
     SeekDrag(f64)
@@ -75,6 +78,7 @@ pub struct App {
     pub room_panel: bool
     pub scenario: Option<Scenario>
     pub controls: bool
+    pub refocused: bool
     priv web_url: Option<str>
     priv link: Option<str>
     priv code: ui.TextField
@@ -95,6 +99,9 @@ pub struct App {
     priv seek: Option<f64>
     priv hover: Option<f64>
     priv stirs: u64
+    priv touch: Option<bool>
+    priv touches: u64
+    priv followed: Option<Followed>
     priv held: bool
     priv shown_fullscreen: bool
     priv last_role: desk.Role
@@ -122,6 +129,7 @@ pub fn App.new(language: words.Language) -> App {
         room_panel: false,
         scenario: .None,
         controls: true,
+        refocused: false,
         web_url: .None,
         link: .None,
         code: field(""),
@@ -142,6 +150,9 @@ pub fn App.new(language: words.Language) -> App {
         seek: .None,
         hover: .None,
         stirs: 0,
+        touch: .None,
+        touches: 0,
+        followed: .None,
         held: false,
         shown_fullscreen: false,
         last_role: .Local,
@@ -269,7 +280,7 @@ pub fn App.cancelling(a: App) -> bool { a.view.preparing || a.view.scheduled || 
 
 pub fn App.must_show_controls(a: App) -> bool {
     let v = a.view
-    a.room_panel || !v.player.status.loaded || v.player.status.paused || v.player.status.blocked || v.preparing || v.scheduled || (v.role != desk.Role.Local && !v.connected) || busy_stream(v) || a.seek.is_some() || a.menu != Menu.Nothing || a.held
+    a.room_panel || !v.player.status.loaded || v.player.status.paused || v.player.status.blocked || v.preparing || v.scheduled || (v.role != desk.Role.Local && !v.connected) || switching(v) || busy_stream(v) || a.seek.is_some() || a.menu != Menu.Nothing || a.held
 }
 
 priv fn busy_stream(v: desk.View) -> bool {
@@ -322,6 +333,34 @@ priv fn App.toggle(mut a: App) {
     if !a.can_toggle() { return }
     let play = a.view.player.status.paused && !a.cancelling()
     a.do(.Control(if play { room.Control.Play } else { room.Control.Pause }))
+}
+
+priv const DOUBLE_MS: i64 = 300
+
+priv fn App.touched(mut a: App, clicks: u32, mut cmds: ui.Cmds<Msg>) {
+    let again = clicks >= 2 && a.touch.is_some()
+    a.touch = .None
+    a.touches += 1
+    if again { a.fullscreen = !a.fullscreen } else if clicks <= 2 {
+        a.touch = .Some(!a.refocused)
+        cmds.after(std.time.millis(DOUBLE_MS), .TouchDue(a.touches))
+    }
+}
+
+priv fn App.touch_due(mut a: App, turn: u64) {
+    if turn != a.touches { return }
+    if std.mem.take(mut a.touch) == .Some(true) { a.toggle() }
+}
+
+pub fn App.refocus(mut a: App) {
+    a.refocused = true
+    if a.touch.is_some() { a.touch = .Some(false) }
+}
+
+priv fn App.step(mut a: App, forward: bool) {
+    let .Some(q) = a.view.episodes else { return }
+    let to = if forward { q.next } else { q.previous }
+    if to is .Some(id) { a.do(.PlayEpisode(id)) }
 }
 
 priv fn App.set_volume(mut a: App, volume: f64) {
@@ -430,6 +469,9 @@ priv fn App.handle_home(mut a: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
 priv fn App.handle_player(mut a: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
     match msg {
         .Toggle => a.toggle(),
+        .Touch(clicks) => a.touched(clicks, mut cmds),
+        .TouchDue(turn) => return a.touch_due(turn),
+        .Step(forward) => a.step(forward),
         .Skip(delta) => if a.can_seek() {
             a.do(.Control(room.Control.Seek((a.position + delta).clamp(0.0, a.view.player.status.duration))))
         },

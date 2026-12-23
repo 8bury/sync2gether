@@ -8,7 +8,7 @@ pub fn centre(v: desk.View) -> Centre {
     if !p.loaded || centre_loading(v) || v.error.is_some() || v.preparing || v.scheduled || p.blocked { return .Nothing }
     if v.role == desk.Role.Host && v.peer_left { return .Left }
     if v.role != desk.Role.Local && !v.connected { return .Lost }
-    if p.paused { .Paused } else { .Nothing }
+    if p.paused && !p.ended && !counting(v) { .Paused } else { .Nothing }
 }
 
 pub fn video_dim(v: desk.View) -> f32 {
@@ -68,11 +68,16 @@ priv fn centre_notice(a: App, mut v: ui.View<Msg>, wide: f32) {
     single(mut v, "detail", detail, sans(15.0), white(0.78), room)
 }
 
+priv fn peer_opens(v: desk.View) -> bool {
+    v.role != desk.Role.Local && v.player.status.loaded && !v.loading && !v.buffering && (!v.peer_ready || v.peer_loading || v.peer_buffering || !v.matched)
+}
+
 priv fn loading_title(strings: words.Strings, v: desk.View) -> (str, bool, bool) {
     let t = strings.player
     let peer = v.peer_name ?? strings.common.other_person_object.clone()
+    if live_flow(v) is .Some(f) && f.error.is_some() { return (t.p2p_interrupted.clone(), false, true) }
+    if switching(v) { return (if peer_opens(v) { words.fill(strings.episodes.waiting_peer, peer) } else { strings.episodes.loading_next.clone() }, true, false) }
     if live_flow(v) is .Some(f) {
-        if f.error.is_some() { return (t.p2p_interrupted.clone(), false, true) }
         if f.reconnecting { return (if v.role == desk.Role.Host { words.fill(t.reconnecting_stream_with, peer) } else { strings.common.reconnecting_stream.clone() }, true, true) }
         if f.connecting { return (strings.common.connecting_stream.clone(), true, false) }
     }

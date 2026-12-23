@@ -42,7 +42,7 @@ priv fn page(a: App, mut v: ui.View<Msg>, wide: f32, high: f32, c: Palette) {
     let gutter: f32 = if wide < 860.0 { 16.0 } else { 28.0 }
     let short = high < 560.0
     let body = a.body()
-    let sticky = v.height() < 600.0 && body == Body.Preparation && a.view.join_request.is_none()
+    let sticky = (v.height() < 600.0 || (queued(a.view) && v.height() < 760.0)) && body == Body.Preparation && a.view.join_request.is_none()
     let top: f32 = if short { 48.0 } else { 64.0 }
     let foot: f32 = if sticky { 132.0 } else { 0.0 }
     let inner = Room { width: wide - gutter * 2.0, window_w: wide, window_h: high }

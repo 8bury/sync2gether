@@ -15,6 +15,8 @@ pub struct Stage {
     events: buf<ui.engine.HostEvent>
     text: ui.OutlineText
     light: bool
+    focused_ns: u64
+    settled_ns: u64
 }
 
 priv fn theme(light: bool) -> ui.tokens.Theme { if light { .Light } else { .Dark } }
@@ -45,19 +47,39 @@ pub fn Stage.new(wide: f32, high: f32, light: bool) -> Stage {
         events: std.buf.filled<ui.engine.HostEvent>(EVENTS, ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }),
         text: ui.OutlineText { advance: 8.5 },
         light,
+        focused_ns: 0,
+        settled_ns: 0,
     }
 }
 
-pub fn Stage.turn(mut s: Stage, mut sh: ui.Window, mut a: screens.App, wait_ms: u64) -> bool needs { ui.WindowHost } {
+priv const FOCUS_CLICK_NS: u64 = 300_000_000
+
+priv fn Stage.watch_focus(mut s: Stage, mut a: screens.App) needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    for i in 0..EVENTS {
+        let event = s.events[i]
+        if event.kind == ui.engine.EV_FOCUS && event.t_ns > s.focused_ns {
+            s.focused_ns = event.t_ns
+            s.settled_ns = now + FOCUS_CLICK_NS
+            a.refocus()
+        }
+    }
+    if now >= s.settled_ns { a.refocused = false }
+}
+
+pub fn Stage.turn(mut s: Stage, mut sh: ui.Window, mut a: screens.App, wait_ms: u64) -> bool needs { ui.WindowHost, std.sys.Clock } {
     if a.light != s.light {
         s.light = a.light
         let _ = sh.set_theme(theme(a.light))
         s.scene.invalidate()
     }
     let kind = s.scene.step_host(a, mut sh)
+    a.follow_list(mut s.scene)
     if !(kind is .Idle) { let _ = sh.present(mut s.scene, kind, s.scene.wants_frame()) }
     let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut s.events, 0, EVENTS)
-    sh.poll_inputs(wait_ms, mut into, mut s.scene, mut a, s.text)
+    let open = sh.poll_inputs(wait_ms, mut into, mut s.scene, mut a, s.text)
+    s.watch_focus(mut a)
+    open
 }
 
 pub fn copy_out(mut sh: ui.Window, mut a: screens.App) needs { ui.WindowHost } {

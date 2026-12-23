@@ -20,9 +20,12 @@ pub enum Scenario {
     Reconnecting
     PeerLeft
     RoomClosed
+    Episodes
+    EpisodeCountdown
+    EpisodeMissing
 }
 
-pub const SCENARIOS: [(str, Scenario); 18] = [
+pub const SCENARIOS: [(str, Scenario); 21] = [
     ("idle", Scenario.Idle),
     ("join-code", Scenario.JoinCode),
     ("browsing", Scenario.Browsing),
@@ -41,6 +44,9 @@ pub const SCENARIOS: [(str, Scenario); 18] = [
     ("reconnecting", Scenario.Reconnecting),
     ("peer-left", Scenario.PeerLeft),
     ("room-closed", Scenario.RoomClosed),
+    ("episodes", Scenario.Episodes),
+    ("episode-countdown", Scenario.EpisodeCountdown),
+    ("episode-missing", Scenario.EpisodeMissing),
 ]
 
 pub fn Scenario.parse(name: str) -> Option<Scenario> {
@@ -68,6 +74,9 @@ pub fn Scenario.label(s: Scenario, t: words.States) -> str {
         .Reconnecting => t.reconnecting.clone(),
         .PeerLeft => t.peer_left.clone(),
         .RoomClosed => t.room_closed.clone(),
+        .Episodes => t.episodes.clone(),
+        .EpisodeCountdown => t.episode_countdown.clone(),
+        .EpisodeMissing => t.episode_missing.clone(),
     }
 }
 
@@ -120,7 +129,7 @@ pub fn Scenario.view(s: Scenario, language: words.Language) -> desk.View {
     if joined { v.peer_file = .Some(t.demo.peer_file.clone()) }
     v.matched = joined
     v.ready = joined
-    v.watching = s == Scenario.Synchronized || s == Scenario.Paused || s == Scenario.Reconnecting || s == Scenario.PeerLeft
+    v.watching = s == Scenario.Synchronized || s == Scenario.Paused || s == Scenario.Reconnecting || s == Scenario.PeerLeft || s == Scenario.EpisodeCountdown
     v.status = s.label(t.states)
     if v.watching && joined {
         v.shared_subtitle = .Some(t.demo.subtitle.clone())
@@ -135,6 +144,14 @@ pub fn Scenario.view(s: Scenario, language: words.Language) -> desk.View {
     }
     s.adjust(mut v, t)
     v
+}
+
+priv fn show_queue(mut v: desk.View, names: [str; 4], copies: [desk.EpisodeCopy; 4]) -> desk.EpisodesView {
+    let rows: Vec<desk.EpisodeRow> = []
+    for i in 0..4u64 { rows.push(desk.EpisodeRow { id: i + 1, name: names[i].clone(), current: i == 1, copy: .Some(copies[i]) }) }
+    v.file = .Some(names[1].clone())
+    v.peer_file = .Some(names[1].clone())
+    desk.EpisodesView { rows, previous: .Some(1), next: .Some(3), editable: true }
 }
 
 priv fn Scenario.adjust(s: Scenario, mut v: desk.View, t: words.Strings) {
@@ -171,6 +188,25 @@ priv fn Scenario.adjust(s: Scenario, mut v: desk.View, t: words.Strings) {
             v.error = .Some(t.demo.error.clone())
             v.player.status.blocked = true
             v.ready = false
+        },
+        .Episodes => v.episodes = .Some(show_queue(mut v, t.demo.episodes, [.Ready, .Ready, .Checking(.Some(room.Verification { bytes: 64, total: 100 })), .Found])),
+        .EpisodeCountdown => {
+            let queue = show_queue(mut v, t.demo.episodes, [.Ready, .Ready, .Ready, .Ready])
+            v.episodes = .Some(desk.EpisodesView { countdown: .Some(7.4), ..queue })
+            v.player.status.ended = true
+            v.player.status.duration = 2700.0
+            v.player.status.position = 2700.0
+        },
+        .EpisodeMissing => {
+            let queue = show_queue(mut v, t.demo.episodes, [.Ready, .Missing, .Found, .Different])
+            v.episodes = .Some(desk.EpisodesView { editable: false, missing: .Some(2), ..queue })
+            v.role = .Guest
+            v.file = .None
+            v.verified = false
+            v.player.status.loaded = false
+            v.matched = false
+            v.ready = false
+            v.can_stream = true
         },
         _ => {},
     }

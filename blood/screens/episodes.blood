@@ -1,0 +1,304 @@
+namespace screens
+
+priv const LIST_PAD: f32 = 1.0
+
+pub fn queued(v: desk.View) -> bool { v.episodes is .Some(q) && !q.rows.is_empty() }
+
+pub fn switching(v: desk.View) -> bool { v.episodes is .Some(q) && q.switching }
+
+pub fn position_text(t: words.Strings, q: desk.EpisodesView) -> Option<str> {
+    let at = q.current()?
+    .Some(words.fill_two(t.episodes.position, "${at + 1}", "${q.rows.len()}"))
+}
+
+pub fn episode_title(q: desk.EpisodesView, id: Option<u64>) -> str {
+    let .Some(wanted) = id else { return "" }
+    media_title(q.name_of(wanted) ?? "")
+}
+
+priv fn titled(action: str, name: str) -> str { if name.is_empty() { action.clone() } else { "${action}: ${name}" } }
+
+priv fn asks_several(v: desk.View) -> bool { v.role == desk.Role.Host && v.file.is_none() && !v.loading && !queued(v) }
+
+priv fn empty_actions(a: App, mut v: ui.View<Msg>, c: Palette) {
+    let t = a.text().episodes
+    v.row("several", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+        button(mut v, "files", Button { kind: .Secondary, label: t.choose_several, scale: .Small, lead: .Some(.Plus) }, c, .Order(.AddEpisodes))
+        button(mut v, "folder", Button { kind: .Ghost, label: t.add_folder, scale: .Small, lead: .Some(.Folder) }, c, .Order(.AddEpisodeFolder))
+    }
+}
+
+priv fn missing_card(a: App, mut v: ui.View<Msg>, q: desk.EpisodesView, id: u64, width: f32, c: Palette) {
+    let t = a.text().episodes
+    let title = words.fill(t.missing_title, episode_title(q, .Some(id)))
+    let look = frame(mut v, c.warning.scale_alpha(0.5))
+    let wide = width >= 548.0
+    let pick = Button { kind: .Primary, label: t.pick_file, scale: .Medium, lead: .Some(.Folder), width: if wide { .Hug } else { .Fill } }
+    if wide {
+        v.row("missing", ui.Box { style: look, w: pt(width), h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+            wrapped(mut v, "title", title, medium(13.5), c.text)
+            button(mut v, "pick", pick, c, .Order(.PickEpisodeFile(id)))
+        }
+    } else {
+        v.col("missing", ui.Box { style: look, w: pt(width), h: .Hug, gap: 8.0 }) { mut v =>
+            wrapped(mut v, "title", title, medium(13.5), c.text)
+            button(mut v, "pick", pick, c, .Order(.PickEpisodeFile(id)))
+        }
+    }
+}
+
+priv fn episode_section(a: App, mut v: ui.View<Msg>, r: Room, c: Palette) {
+    let view = a.view
+    let has = queued(view)
+    if view.role == desk.Role.Local || (!has && !(view.role == desk.Role.Host && view.file.is_some())) { return }
+    let short = r.window_h < 700.0
+    v.col("episodes", ui.Box { w: .Fill, h: .Hug, gap: if short { 6.0 } else { 8.0 } }) { mut v =>
+        if r.width >= 560.0 {
+            v.row("top", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                episode_heading(a, mut v, c)
+                v.spacer("gap", .Fill, pt(1.0))
+                episode_buttons(a, mut v, has, c)
+            }
+        } else {
+            episode_heading(a, mut v, c)
+            v.row("top", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v => episode_buttons(a, mut v, has, c) }
+        }
+        if has && view.episodes is .Some(q) {
+            if q.peer_outdated && view.role == desk.Role.Host {
+                v.row("outdated", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+                    glyph(mut v, "info", .Info, 18.0, 14.0, c.muted)
+                    wrapped(mut v, "words", words.fill(a.text().episodes.peer_outdated, view.peer_name ?? a.text().common.other_person), sans(13.0), c.muted)
+                }
+            }
+            episode_list(a, mut v, q, false, r.width, if short { 168.0 } else { 236.0 }, c)
+        }
+    }
+}
+
+priv fn episode_heading(a: App, mut v: ui.View<Msg>, c: Palette) {
+    let t = a.text()
+    v.row("heading", ui.Box { w: .Hug, h: pt(32.0), gap: 8.0, align: .Center }) { mut v =>
+        text(mut v, "title", t.episodes.title, medium(15.0), c.text)
+        if a.view.episodes is .Some(q) && position_text(t, q) is .Some(place) { text(mut v, "position", place, sans(13.0), c.muted) }
+    }
+}
+
+priv fn episode_buttons(a: App, mut v: ui.View<Msg>, has: bool, c: Palette) {
+    let t = a.text().episodes
+    let hosting = a.view.role == desk.Role.Host
+    button(mut v, "files", Button { kind: .Secondary, label: if hosting { t.add_files } else { t.use_my_files }, scale: .Small, lead: .Some(if hosting { Glyph.Plus } else { Glyph.Folder }) }, c, .Order(.AddEpisodes))
+    button(mut v, "folder", Button { kind: .Ghost, label: t.add_folder, scale: .Small, lead: .Some(.Folder) }, c, .Order(.AddEpisodeFolder))
+    if hosting && has { button(mut v, "clear", Button { kind: .Ghost, label: t.clear, scale: .Small }, c, .Order(.ClearEpisodes)) }
+}
+
+priv struct Chip {
+    words: str
+    ink: ui.Color
+    mark: Option<Glyph>
+}
+
+priv fn copy_chip(t: words.Episodes, copy: desk.EpisodeCopy, c: Palette) -> Chip {
+    match copy {
+        .Ready => Chip { words: t.copy_ready.clone(), ink: c.success, mark: .Some(.Check) },
+        .Checking(.Some(done)) => Chip { words: "${t.copy_checking} ${percent(done.fraction().to_f64())}%", ink: c.muted, mark: .Some(.Spinner) },
+        .Checking(.None) => Chip { words: t.copy_checking.clone(), ink: c.muted, mark: .Some(.Spinner) },
+        .Found => Chip { words: t.copy_found.clone(), ink: c.muted, mark: .None },
+        .Missing => Chip { words: t.copy_missing.clone(), ink: c.warning, mark: .None },
+        .Different => Chip { words: t.copy_different.clone(), ink: c.warning, mark: .Some(.Alert) },
+        .Unreadable => Chip { words: t.copy_unreadable.clone(), ink: c.error, mark: .Some(.Alert) },
+    }
+}
+
+priv fn row_height(compact: bool) -> f32 { if compact { 46.0 } else { 42.0 } }
+
+priv fn list_height(count: u64, compact: bool, most: f32) -> f32 {
+    let row = row_height(compact)
+    std.num.min<f32>(count.to_f32() * row, std.num.max<f32>(most, row))
+}
+
+pub struct ListSpot {
+    pub id: ui.Id
+    pub episode: u64
+    pub top: f32
+    pub most: f32
+}
+
+priv fn App.list_id(a: App, wide: f32) -> ui.Id {
+    let root = ui.Id.root().child("root")
+    if a.watching() {
+        let around = if wide >= 720.0 { root.child("frame").child("watching") } else { root.child("room-sheet").child("place") }
+        return around.child("panel").child("scroll").child("contents").child("episode-list").child(EPISODE_ROWS)
+    }
+    root.child("frame").child("page").child("body").child("preparation").child("episodes").child("episode-list").child(EPISODE_ROWS)
+}
+
+pub fn App.list_spot(a: App, wide: f32, high: f32) -> Option<ListSpot> {
+    let q = a.view.episodes?
+    let index = q.current()?
+    if a.watching() { if !a.room_panel { return .None } } else if a.body() != Body.Preparation { return .None }
+    let panel = a.watching()
+    let left: f32 = if a.scenario.is_some() { high - 47.0 } else { high }
+    let shown = list_height(q.rows.len(), panel, if panel { 200.0 } else if left < 700.0 { 168.0 } else { 236.0 })
+    let row = row_height(panel)
+    let most: f32 = std.num.max<f32>(q.rows.len().to_f32() * row - shown, 0.0)
+    let top: f32 = (index.to_f32() * row - (shown - row) * 0.35).clamp(0.0, most)
+    .Some(ListSpot { id: a.list_id(wide), episode: q.rows[index].id, top, most })
+}
+
+@derive(Copy, Eq)
+priv struct Followed {
+    list: ui.Id
+    episode: u64
+}
+
+pub fn App.follow_list(mut a: App, mut scene: ui.Scene<Msg>) {
+    let size = scene.vp()
+    let .Some(spot) = a.list_spot(size.w, size.h) else {
+        a.followed = .None
+        return
+    }
+    let here = Followed { list: spot.id, episode: spot.episode }
+    if a.followed == .Some(here) || scene.rect_of(spot.id).is_none() { return }
+    a.followed = .Some(here)
+    if scene.eph.scroll_by(spot.id, spot.top - scene.scroll_of(spot.id), spot.most, scene.now_ns) { scene.invalidate() }
+}
+
+priv fn episode_list(a: App, mut v: ui.View<Msg>, q: desk.EpisodesView, compact: bool, width: f32, most: f32, c: Palette) {
+    let high = list_height(q.rows.len(), compact, most)
+    let inner: f32 = width - LIST_PAD * 2.0
+    let look = v.style(ui.Style { bg: .Some(c.inset), border_w: 1.0, border: .Some(c.border), radius: 8.0, clip_children: true, pad: ui.Insets.all(LIST_PAD) })
+    v.col("episode-list", ui.Box { style: look, w: pt(width), h: pt(high + LIST_PAD * 2.0) }) { mut v =>
+        v.scroll(EPISODE_ROWS, ui.Box { w: .Fill, h: pt(high) }) { mut v =>
+            for i in 0..q.rows.len() { episode_row(a, mut v, q, i, compact, inner, c) }
+        }
+    }
+}
+
+priv const EPISODE_ROWS: str = "episode-rows"
+
+priv fn episode_row(a: App, mut v: ui.View<Msg>, q: desk.EpisodesView, i: u64, compact: bool, width: f32, c: Palette) {
+    let t = a.text().episodes
+    let row = q.rows[i]
+    let title = media_title(row.name)
+    let tools: f32 = if !q.editable { 0.0 } else if compact { 64.0 } else { 80.0 }
+    let main: f32 = width - tools
+    let back = v.style(ui.Style { bg: .Some(if row.current { c.raised } else { ui.Color.clear() }), hover_bg: .Some(if row.current { c.raised } else { c.hover }), pad: ui.Insets.zero() })
+    let bar = v.style(ui.Style { bg: .Some(if row.current { c.accent } else { ui.Color.clear() }), radius: 1.5 })
+    let inside = v.style(ui.Style { bg: .Some(ui.Color.clear()), pad: ui.Insets.zero() })
+    v.col("episode-${row.id}", ui.Box { style: back, w: pt(width), h: pt(row_height(compact)) }) { mut v =>
+        v.row("line", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+            v.row("play", ui.Box { style: inside, w: pt(main), h: .Fill, gap: 8.0, align: .Center }) { mut v =>
+                if !row.current { v.on_click(.Order(.PlayEpisode(row.id))) }
+                v.describe(if row.current { ui.SELECTED } else { 0 }, title)
+                v.rect("bar", ui.Box { style: bar, w: pt(3.0), h: pt(row_height(compact) - 12.0) })
+                v.row("number", ui.Box { w: pt(if compact { 18.0 } else { 24.0 }), h: .Hug, justify: .End }) { mut v => text(mut v, "words", "${i + 1}", mono(12.0), if row.current { c.text } else { c.faint }) }
+                episode_words(a, mut v, row, title, compact, main - (if compact { 45.0 } else { 51.0 }), c)
+            }
+            if q.editable { episode_tools(mut v, t, row, title, i, q.rows.len(), compact, c) }
+        }
+    }
+}
+
+priv fn episode_words(a: App, mut v: ui.View<Msg>, row: desk.EpisodeRow, title: str, compact: bool, room: f32, c: Palette) {
+    let t = a.text().episodes
+    let ink = if row.copy == .Some(desk.EpisodeCopy.Unreadable) { c.muted } else { c.text }
+    let badge = if !row.current { "" } else if a.view.watching { t.watching_badge } else { t.selected_badge }
+    let chip: Option<Chip> = if row.copy is .Some(copy) { .Some(copy_chip(t, copy, c)) } else { .None }
+    let size: f32 = if compact { 13.0 } else { 14.0 }
+    let font = if row.current { medium(size) } else { sans(size) }
+    if compact {
+        v.col("words", ui.Box { w: pt(room), h: .Hug, gap: 1.0 }) { mut v =>
+            single(mut v, "title", title, font, ink, room)
+            v.row("meta", ui.Box { w: .Fill, h: pt(18.0), gap: 6.0, align: .Center }) { mut v =>
+                let taken: f32 = if badge.is_empty() { 0.0 } else { v.measure_text(badge, medium(10.5)) + 16.0 }
+                episode_badge(mut v, badge, 10.5, 16.0, c)
+                if chip is .Some(k) { episode_chip(mut v, k, std.num.max<f32>(room - taken, 24.0), 11.5) }
+            }
+        }
+        return
+    }
+    let widest: f32 = (room * 0.36).clamp(56.0, 160.0)
+    let marked: f32 = if chip is .Some(k) { std.num.min<f32>(v.measure_text(k.words, sans(12.0)) + (if k.mark.is_some() { 18.0 } else { 0.0 }), widest) + 8.0 } else { 0.0 }
+    let pinned: f32 = if badge.is_empty() { 0.0 } else { v.measure_text(badge, medium(11.5)) + 20.0 }
+    single(mut v, "title", title, font, ink, std.num.max<f32>(room - marked - pinned - 8.0, 20.0))
+    v.spacer("gap", .Fill, pt(1.0))
+    episode_badge(mut v, badge, 11.5, 20.0, c)
+    if chip is .Some(k) { episode_chip(mut v, k, widest, 12.0) }
+    v.spacer("end", pt(if row.current || a.view.role == desk.Role.Guest { 4.0 } else { 0.0 }), pt(1.0))
+}
+
+priv fn episode_badge(mut v: ui.View<Msg>, badge: str, size: f32, high: f32, c: Palette) {
+    if badge.is_empty() { return }
+    let look = v.style(ui.Style { bg: .Some(c.accent.scale_alpha(0.14)), border_w: 1.0, border: .Some(c.border_strong), radius: 4.0, pad: ui.Insets.xy(5.0, 0.0) })
+    v.row("badge", ui.Box { style: look, w: .Hug, h: pt(high), align: .Center }) { mut v => text(mut v, "words", badge, medium(size), c.text) }
+}
+
+priv fn episode_chip(mut v: ui.View<Msg>, k: Chip, room: f32, size: f32) {
+    v.row("chip", ui.Box { w: .Hug, h: .Hug, gap: 4.0, align: .Center }) { mut v =>
+        if k.mark is .Some(g) { glyph(mut v, "mark", g, 14.0, 11.5, k.ink) }
+        single(mut v, "words", k.words, sans(size), k.ink, room - (if k.mark.is_some() { 18.0 } else { 0.0 }))
+    }
+}
+
+priv fn episode_tools(mut v: ui.View<Msg>, t: words.Episodes, row: desk.EpisodeRow, title: str, i: u64, count: u64, compact: bool, c: Palette) {
+    let box: f32 = if compact { 20.0 } else { 24.0 }
+    row_tool(mut v, "up", .ChevronUp, titled(t.move_up, title), box, i > 0, c, .Order(.MoveEpisode { id: row.id, to: std.u64.saturating_sub(i, 1) }))
+    row_tool(mut v, "down", .ChevronDown, titled(t.move_down, title), box, i + 1 < count, c, .Order(.MoveEpisode { id: row.id, to: i + 1 }))
+    if !row.current { row_tool(mut v, "remove", .Close, titled(t.remove, title), box, true, c, .Order(.RemoveEpisode(row.id))) }
+}
+
+priv fn row_tool(mut v: ui.View<Msg>, key: str, which: Glyph, label: str, box: f32, live: bool, c: Palette, msg: Msg) {
+    let look = v.style(ui.Style { radius: 5.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(if live { c.border_strong } else { ui.Color.clear() }), pad: ui.Insets.zero() })
+    v.row(key, ui.Box { style: look, w: pt(box), h: pt(box), align: .Center, justify: .Center }) { mut v =>
+        if live { v.on_click(msg.clone()) }
+        v.describe(if live { 0 } else { ui.DISABLED }, label)
+        glyph(mut v, "glyph", which, box, 11.0, if live { c.muted } else { c.faint.scale_alpha(0.45) })
+    }
+}
+
+priv fn panel_episodes(a: App, mut v: ui.View<Msg>, width: f32, c: Palette) {
+    let t = a.text()
+    let .Some(q) = a.view.episodes else { return }
+    if q.rows.is_empty() { return }
+    section(mut v, "episodes", t.episodes.title, c)
+    v.row("episode-nav", ui.Box { w: .Fill, h: pt(28.0), align: .Center }) { mut v =>
+        nav_button(mut v, "previous", .ChevronLeft, t.episodes.previous, q, q.previous, c)
+        v.spacer("before", .Fill, pt(1.0))
+        if position_text(t, q) is .Some(place) { single(mut v, "position", place, sans(13.0), c.muted, width - 64.0) }
+        v.spacer("after", .Fill, pt(1.0))
+        nav_button(mut v, "next", .ChevronRight, t.episodes.next, q, q.next, c)
+    }
+    episode_list(a, mut v, q, true, width, 200.0, c)
+}
+
+priv fn nav_button(mut v: ui.View<Msg>, key: str, which: Glyph, action: str, q: desk.EpisodesView, to: Option<u64>, c: Palette) {
+    row_tool(mut v, key, which, titled(action, episode_title(q, to)), 28.0, to.is_some(), c, .Order(.PlayEpisode(to ?? 0)))
+}
+
+pub fn countdown_words(t: words.Strings, seconds: f64) -> str { words.fill(t.episodes.countdown, "${seconds.max(0.0).ceil().to_u64()}") }
+
+pub fn counting(v: desk.View) -> bool { v.episodes is .Some(q) && q.countdown.is_some() && q.next.is_some() }
+
+priv fn countdown_card(a: App, mut v: ui.View<Msg>, wide: f32, high: f32, below: f32) {
+    let .Some(q) = a.view.episodes else { return }
+    let .Some(left) = q.countdown else { return }
+    let .Some(next) = q.next else { return }
+    if wide < 200.0 || high < 120.0 { return }
+    let t = a.text()
+    let c = Palette.player()
+    let side: f32 = if wide < WIDE { 16.0 } else { 28.0 }
+    let width: f32 = (wide - side * 2.0).clamp(180.0, 288.0)
+    let look = v.style(ui.Style { bg: .Some(ui.Color.srgb(22, 22, 22, 0.95)), border_w: 1.0, border: .Some(c.border_strong), radius: 10.0, pad: ui.Insets.xy(16.0, 12.0), blocks_input: true })
+    let edge = v.style(ui.Style { pad: ui.Insets { left: side, right: side, top: 12.0, bottom: below } })
+    v.col("countdown-place", ui.Box { style: edge, w: .Fill, h: .Fill, align: .End, justify: .End }) { mut v =>
+        v.col("countdown", ui.Box { style: look, w: pt(width), h: .Hug, gap: 6.0 }) { mut v =>
+            single(mut v, "when", countdown_words(t, left), sans(12.5), c.muted, width - 32.0)
+            single(mut v, "title", episode_title(q, .Some(next)), medium(15.0), white(1.0), width - 32.0)
+            space(mut v, "gap", 2.0)
+            v.row("answers", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+                button(mut v, "now", Button { kind: .Primary, label: t.episodes.play_now, scale: .Small }, c, .Order(.PlayEpisode(next)))
+                button(mut v, "cancel", Button { kind: .Secondary, label: t.common.cancel, scale: .Small }, c, .Order(.CancelCountdown))
+            }
+        }
+    }
+}

@@ -43,6 +43,7 @@ priv fn player(a: App, mut v: ui.View<Msg>, wide: f32, high: f32) {
         }
         touch(a, mut v)
         if shown { chrome(a, mut v, wide, high) } else if centre_loading(a.view) { middle(a, mut v, wide, 0.0, high) }
+        countdown_card(a, mut v, wide, high, CONTROLS + 12.0)
     }
     if a.menu == Menu.Nothing && !a.confirm {
         v.key(.Space, ui.Mods {}, .Toggle)
@@ -50,6 +51,8 @@ priv fn player(a: App, mut v: ui.View<Msg>, wide: f32, high: f32) {
         v.key(.Right, ui.Mods {}, .Skip(10.0))
         v.key(.Char { ch: 102 }, ui.Mods {}, .Fullscreen)
         v.key(.Char { ch: 109 }, ui.Mods {}, .Mute)
+        for ch in [78u32, 110u32] { v.key(.Char { ch }, ui.Mods { shift: true }, .Step(true)) }
+        for ch in [80u32, 112u32] { v.key(.Char { ch }, ui.Mods { shift: true }, .Step(false)) }
     }
 }
 
@@ -64,6 +67,7 @@ priv fn picture(a: App, mut v: ui.View<Msg>, wide: f32, high: f32) {
         return
     }
     v.col("picture", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+        if !a.view.player.status.loaded && switching(a.view) { return }
         if !a.view.player.status.loaded {
             let t = a.text().player
             text(mut v, "empty", if a.view.loading { t.preparing_movie } else { t.open_local_copy }, sans(18.0), ui.Color.srgb(190, 190, 190, 1.0))
@@ -80,7 +84,7 @@ priv fn touch(a: App, mut v: ui.View<Msg>) {
     v.on_input { move e =>
         match e.kind {
             .Move => .Send(.Stir(false)),
-            .Down { button: .Left, .. } => .Send(.Toggle),
+            .Down { button: .Left, clicks } => .Send(.Touch(clicks)),
             _ => .Pass,
         }
     }

@@ -40,6 +40,7 @@ priv struct Due {
 pub struct Player {
     priv raw: u64
     priv loaded: bool = false
+    priv wanted: bool = false
     priv generation: u64 = 0
     priv seeking: Option<Seeking> = .None
     priv prepared: Option<u64> = .None
@@ -85,6 +86,8 @@ pub fn draw(raw: u64, mut pixels: Vec<u8>, width: u64, height: u64) -> bool need
     Mpv.draw(raw, mut pixels, width.to_i32(), height.to_i32()) >= 0
 }
 
+pub fn Player.is_idle(p: Player) -> bool { !p.wanted }
+
 pub fn Player.take_news(mut p: Player) -> Vec<desk.PlayerNews> { std.mem.take(mut p.news) }
 
 priv fn order(raw: u64, a: str, b: str, c: str, d: str) -> i32 needs { Mpv } fails { std.Malformed } {
@@ -122,6 +125,7 @@ pub fn Player.obey(mut p: Player, order: desk.PlayerOrder, now: f64) needs { Mpv
         .Load { path, generation } => {
             forget(mut p)
             p.generation = generation
+            p.wanted = true
             p.loaded = false
             let _paused = run(mut p, "set", "pause", "yes")
             let _loading = run(mut p, "loadfile", path, "replace")
@@ -129,6 +133,7 @@ pub fn Player.obey(mut p: Player, order: desk.PlayerOrder, now: f64) needs { Mpv
         .Stop => {
             forget(mut p)
             p.loaded = false
+            p.wanted = false
             let _paused = run(mut p, "set", "pause", "yes")
             let _stopped = run(mut p, "stop", "")
         },

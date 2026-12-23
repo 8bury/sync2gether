@@ -36,7 +36,8 @@ testes de `interop/`. As duas versões conversam entre si pelo mesmo protocolo.
   relay com o limite por endereço ajustável, só para testes.
 - `compare/`, `talker/`, `video/` e `interop/`: programas e testes de comparação.
 - `vendor/`: `ui` e `abi` do Blood v0.0.20 (MIT), sem testes e exemplos. A cópia
-  local contorna https://github.com/anomalyco/blood/issues/229.
+  local contorna https://github.com/anomalyco/blood/issues/229 e cria o wgpu só
+  com Vulkan, o único que ela usa, para a janela abrir sem carregar o OpenGL.
 
 ## Ferramentas e verificações
 

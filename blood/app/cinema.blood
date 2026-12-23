@@ -1,6 +1,8 @@
 namespace app
 
 priv const TURN_MS: i64 = 2
+priv const REST_MS: i64 = 50
+priv const DARK_MS: i64 = 15
 priv const MOST_PIXELS: u64 = 2560 * 1440
 priv const LEAST_SIDE: u64 = 16
 
@@ -13,21 +15,33 @@ pub fn fit_pixels(width: u64, height: u64) -> (u64, u64) {
     ((wide.to_f64() * scale).to_u64(), (high.to_f64() * scale).to_u64())
 }
 
-priv fn gone(w: Wires, fault: desk.PlayerFault) { let _ = w.played.try_send(.Gone(fault)) }
+priv fn gone(w: Wires, fault: desk.PlayerFault) {
+    let _ = w.played.try_send(.Gone(fault))
+    w.ring()
+}
 
 pub fn control(w: Wires, origin: u64) needs { player.Mpv, std.sys.Clock } {
+    while !w.shown.wait_timeout(ms_ns(1000)) {}
+    if w.is_stopped() { return }
     let raw = player.open("auto-copy") catch { why => return gone(w, why.fault) }
     let p = player.Player.new(raw)
     w.mpv.store(raw, .Release)
     while !w.is_stopped() {
-        while true {
-            let order = w.orders.try_recv() catch { _ => break }
+        let rest = if p.is_idle() { REST_MS } else { TURN_MS }
+        if w.orders.recv_timeout(ms_ns(rest.to_u64())) is .Ok(order) {
             p.obey(order, net.clock_ms(origin))
+            while true {
+                let next = w.orders.try_recv() catch { _ => break }
+                p.obey(next, net.clock_ms(origin))
+            }
         }
         w.pulse.beat(.Player)
         p.turn(net.clock_ms(origin))
-        for news in move p.take_news() { let _ = w.played.try_send(news) }
-        std.sys.Clock.sleep(std.time.millis(TURN_MS))
+        for news in move p.take_news() {
+            let urgent = !(news is .Status { .. })
+            let _ = w.played.try_send(news)
+            if urgent { w.ring() }
+        }
     }
     while w.drawing.load(.Acquire) { std.sys.Clock.sleep(std.time.millis(TURN_MS)) }
     player.close(raw)
@@ -62,7 +76,7 @@ priv fn paint(w: Wires, raw: u64) needs { player.Mpv, std.sys.Clock } {
                 continue
             }
         }
-        std.sys.Clock.sleep(std.time.millis(TURN_MS))
+        std.sys.Clock.sleep(std.time.millis(if wanted == 0 { DARK_MS } else { TURN_MS }))
     }
     player.close_render(raw)
 }
@@ -75,7 +89,7 @@ pub fn render(w: Wires) needs { player.Mpv, std.sys.Clock } {
             paint(w, raw)
             break
         }
-        std.sys.Clock.sleep(std.time.millis(TURN_MS))
+        std.sys.Clock.sleep(std.time.millis(DARK_MS))
     }
     w.drawing.store(false, .Release)
 }

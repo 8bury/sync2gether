@@ -59,6 +59,8 @@ pub struct Wires {
     pub replies: std.sync.Channel<Reply>
     pub pictures: std.sync.Channel<Picture>
     pub spares: std.sync.Channel<Picture>
+    pub bell: std.sync.Channel<bool>
+    pub shown: std.sync.WaitFlag
     pub pulse: Pulse
     pub stop: std.sync.Atomic<bool>
     pub drawing: std.sync.Atomic<bool>
@@ -66,6 +68,8 @@ pub struct Wires {
     pub size: std.sync.Atomic<u64>
     pub dismissed: std.sync.Atomic<u64>
 }
+
+pub fn ms_ns(ms: u64) -> u64 { ms * 1_000_000 }
 
 pub fn Wires.new() -> Wires {
     Wires {
@@ -88,6 +92,8 @@ pub fn Wires.new() -> Wires {
         replies: std.sync.Channel.unbounded(),
         pictures: std.sync.Channel.unbounded(),
         spares: std.sync.Channel.unbounded(),
+        bell: std.sync.Channel.new(1),
+        shown: std.sync.WaitFlag.new(),
         pulse: Pulse.new(),
         stop: std.sync.Atomic.new(false),
         drawing: std.sync.Atomic.new(false),
@@ -99,9 +105,14 @@ pub fn Wires.new() -> Wires {
 
 pub fn Wires.is_stopped(w: Wires) -> bool { w.stop.load(.Acquire) }
 
+pub fn Wires.ring(w: Wires) { let _ = w.bell.try_send(true) }
+
 pub fn Wires.finish(w: Wires) needs { dialog.Portal } {
     w.stop.store(true, .Release)
     jobs.dismiss(w.dismissed, ALL)
+    w.shown.notify_all()
+    std.sync.Channel.close(w.bell)
+    std.sync.Channel.close(w.hauls)
     std.sync.Channel.close(w.orders)
     std.sync.Channel.close(w.films)
     std.sync.Channel.close(w.papers)
@@ -113,7 +124,7 @@ pub fn Wires.finish(w: Wires) needs { dialog.Portal } {
 priv const ALL: u64 = 18_446_744_073_709_551_615
 
 pub fn Wires.release(move w: Wires) {
-    let Wires { commands, views, orders, played, films, papers, filed, hauls, streamed, chores, meals, extracts, readings, turn, remux, asks, replies, pictures, spares, pulse, stop, drawing, mpv, size, dismissed } = w
+    let Wires { commands, views, orders, played, films, papers, filed, hauls, streamed, chores, meals, extracts, readings, turn, remux, asks, replies, pictures, spares, bell, shown, pulse, stop, drawing, mpv, size, dismissed } = w
     std.sync.Channel.release(move commands)
     std.sync.Channel.release(move views)
     std.sync.Channel.release(move orders)
@@ -133,6 +144,8 @@ pub fn Wires.release(move w: Wires) {
     std.sync.Channel.release(move replies)
     std.sync.Channel.release(move pictures)
     std.sync.Channel.release(move spares)
+    std.sync.Channel.release(move bell)
+    std.sync.WaitFlag.close(move shown)
     pulse.release()
     let _ = std.sync.Atomic.into_inner(move stop)
     let _ = std.sync.Atomic.into_inner(move drawing)

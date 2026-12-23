@@ -4,6 +4,7 @@ priv const STEP_MS: f64 = 20.0
 priv const BEAT_MS: f64 = 200.0
 priv const LISTEN_MS: f64 = 2000.0
 priv const WAIT_MS: u64 = 4
+priv const REST_WAIT: u64 = 50
 
 priv enum Line { Off, On { id: u64, talk: net.Room } }
 
@@ -19,6 +20,7 @@ priv struct Engine {
     name: str
     film: u64
     show: bool
+    shown: Option<desk.View>
 }
 
 priv fn host_name() -> str needs { std.sys.Fs } {
@@ -154,8 +156,11 @@ priv fn hand_out(w: Wires, mut e: Engine) needs { net.LanSys, secure.Sodium, dia
 }
 
 priv fn listen(w: Wires, mut e: Engine) needs { secure.Sodium, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, peer.PeerName } {
+    let at_rest = e.d.view.role is .Local && e.search is .Off && e.leaving.is_empty()
     match std.mem.replace(mut e.line, Line.Off) {
-        .Off => std.sys.Clock.sleep(std.time.millis(WAIT_MS.to_i64())),
+        .Off => {
+            let _ = w.bell.recv_timeout(ms_ns(if at_rest { REST_WAIT } else { WAIT_MS }))
+        },
         .On { id, talk } => {
             for each in move talk.take_lookups() { let _ = w.asks.try_send(Ask { line: id, id: each.id, host: each.host }) }
             let news = talk.pump(WAIT_MS)
@@ -219,6 +224,14 @@ priv fn take_news(w: Wires, mut e: Engine) needs { std.sys.Clock } {
     }
 }
 
+priv fn send_view(w: Wires, mut e: Engine) {
+    let view = e.d.view.clone()
+    if view.player.status.paused { view.player.status.measured_ms = 0.0 }
+    if e.shown is .Some(last) && last == view { return }
+    e.shown = .Some(view.clone())
+    let _ = w.views.try_send(view)
+}
+
 pub fn engine(w: Wires, language: words.Language, origin: u64) needs { net.LanSys, secure.Sodium, peer.PeerName, dialog.Portal, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Clock, std.sys.TlsRoots } {
     let e = Engine {
         d: desk.Desk.new(language, std.sys.Clock.now()),
@@ -230,6 +243,7 @@ pub fn engine(w: Wires, language: words.Language, origin: u64) needs { net.LanSy
         name: host_name(),
         film: 0,
         show: true,
+        shown: .None,
     }
     let (step_at, beat_at): (f64, f64) = (0.0, 0.0)
     while !w.is_stopped() {
@@ -255,7 +269,7 @@ pub fn engine(w: Wires, language: words.Language, origin: u64) needs { net.LanSy
         if e.show {
             e.show = false
             e.d.refresh()
-            let _ = w.views.try_send(e.d.view.clone())
+            send_view(w, mut e)
         }
     }
     hang_up(mut e)

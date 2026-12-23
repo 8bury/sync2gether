@@ -12,7 +12,7 @@ pub const MAX_SCHEDULE_LEAD_MS: f64 = 60_000.0
 pub const LATE_START_MS: f64 = 100.0
 pub const START_GRACE_MS: f64 = 1500.0
 
-@derive(std.Json, Copy)
+@derive(std.Json, Copy, Eq)
 pub struct PlayerStatus {
     pub generation: u64 = 0
     pub measured_ms: f64 = 0.0

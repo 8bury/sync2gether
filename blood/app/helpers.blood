@@ -3,7 +3,10 @@ namespace app
 pub fn file_work(w: Wires, work: std.sync.Channel<jobs.Work>, config: Option<str>) needs { dialog.Portal, std.sys.Fs, std.sys.Clock } {
     while true {
         let next = work.recv() catch { _ => return }
-        jobs.run(next, config, w.dismissed) { news => let _ = w.filed.try_send(news.clone()) }
+        jobs.run(next, config, w.dismissed) { news =>
+            let _ = w.filed.try_send(news.clone())
+            w.ring()
+        }
     }
 }
 
@@ -12,6 +15,7 @@ pub fn lookups(w: Wires) needs { std.sys.Dns } {
         let ask = w.asks.recv() catch { _ => return }
         let ips = std.sys.Dns.resolve(ask.host) ?? []
         let _ = w.replies.try_send(Reply { line: ask.line, id: ask.id, ips })
+        w.ring()
     }
 }
 
@@ -19,9 +23,12 @@ pub fn streaming(w: Wires, base: str, language: words.Language, origin: u64) nee
     let carrier = stream.Carrier.new(base, language)
     let labels: Option<kitchen.Labels> = .None
     while !w.is_stopped() {
-        while true {
-            let haul = w.hauls.try_recv() catch { _ => break }
-            carrier.obey(haul.order, haul.language, net.clock_ms(origin))
+        if w.hauls.recv_timeout(ms_ns(carrier.pause_ms())) is .Ok(first) {
+            carrier.obey(first.order, first.language, net.clock_ms(origin))
+            while true {
+                let haul = w.hauls.try_recv() catch { _ => break }
+                carrier.obey(haul.order, haul.language, net.clock_ms(origin))
+            }
         }
         while true {
             let meal = w.meals.try_recv() catch { _ => break }
@@ -32,10 +39,12 @@ pub fn streaming(w: Wires, base: str, language: words.Language, origin: u64) nee
             let extract = w.extracts.try_recv() catch { _ => break }
             let _ = w.readings.try_send(Reading { labels: labels.clone(), extract })
         }
-        for news in move carrier.pump(net.clock_ms(origin)) { let _ = w.streamed.try_send(news) }
+        for news in move carrier.pump(net.clock_ms(origin)) {
+            let _ = w.streamed.try_send(news)
+            w.ring()
+        }
         w.turn.store(carrier.turn(), .Release)
         for chore in move carrier.take_chores() { let _ = w.chores.try_send(chore) }
-        std.sys.Clock.sleep(std.time.millis(carrier.pause_ms().to_i64()))
     }
     carrier.close()
 }
@@ -75,5 +84,6 @@ pub fn captions(w: Wires, tools_dir: Option<str>) needs { std.sys.Fs, std.sys.Pr
         }
         let news = if chunks is .Some(found) { desk.FileNews.Extracted { id, track, chunks: found.clone() } } else { desk.FileNews.NotExtracted { id, track } }
         let _ = w.filed.try_send(news)
+        w.ring()
     }
 }

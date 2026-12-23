@@ -458,6 +458,12 @@ UiGpu *ui_gpu_create(const UiSurface *surf, uint32_t width_pt, uint32_t height_p
     g->view_fmt = WGPUTextureFormat_BGRA8UnormSrgb;
 
     WGPUInstanceDescriptor idesc = WGPU_INSTANCE_DESCRIPTOR_INIT;
+    WGPUInstanceExtras extras = {
+        .chain.sType = (WGPUSType)WGPUSType_InstanceExtras,
+        .backends = WGPUInstanceBackend_Vulkan,
+        .flags = WGPUInstanceFlag_Default,
+    };
+    idesc.nextInChain = &extras.chain;
     g->instance = wgpuCreateInstance(&idesc);
     if (!g->instance) { free(g); return NULL; }
     if (!g->headless) {

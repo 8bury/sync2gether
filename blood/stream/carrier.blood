@@ -93,7 +93,7 @@ pub fn Carrier.close(move c: Carrier) needs { rtc.Native, std.sys.Fs, std.sys.Ne
 pub fn Carrier.is_idle(c: Carrier) -> bool { c.link is .Off && c.held is .None }
 
 pub fn Carrier.pause_ms(c: Carrier) -> u64 {
-    if c.is_idle() { return 10 }
+    if c.is_idle() { return 25 }
     if c.link is .Off | .Waiting { .. } { 4 } else { 1 }
 }
 

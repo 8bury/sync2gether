@@ -1,6 +1,8 @@
 namespace app
 
 priv const STEP_WAIT_MS: u64 = 4
+priv const QUIET_WAIT_MS: u64 = 16
+priv const LIVELY_TURNS: u64 = 60
 
 priv fn adopt(w: Wires, mut a: screens.App) -> bool {
     let changed = false
@@ -49,10 +51,16 @@ priv fn run_window(w: Wires, o: Options, language: words.Language, origin: u64, 
     a.use_relay(o.relay, o.web_url)
     a.start(commands)
     let stage = Stage.new(wide, high, o.light)
-    while stage.turn(mut sh, mut a, STEP_WAIT_MS) {
+    let lively: u64 = LIVELY_TURNS
+    while stage.turn(mut sh, mut a, if lively > 0 { STEP_WAIT_MS } else { QUIET_WAIT_MS }) {
+        w.shown.notify_all()
         w.pulse.beat(.Window)
         copy_out(mut sh, mut a)
-        for order in move std.mem.take(mut a.orders) { let _ = w.commands.try_send(order) }
+        lively = if !a.orders.is_empty() || !(a.view.role is .Local) || a.view.player.status.loaded { LIVELY_TURNS } else { std.u64.saturating_sub(lively, 1) }
+        for order in move std.mem.take(mut a.orders) {
+            let _ = w.commands.try_send(order)
+            w.ring()
+        }
         let pixels = pixels_of(sh, stage)
         let (width, height) = fit_pixels(pixels.w.to_u64(), pixels.h.to_u64())
         w.size.store(if a.view.player.status.loaded { pack_size(width, height) } else { 0 }, .Release)

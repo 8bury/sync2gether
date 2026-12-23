@@ -24,12 +24,14 @@ pub fn Track.label(t: Track, untitled: str) -> str {
     }
 }
 
+@derive(Eq)
 pub struct Playing {
     pub status: room.PlayerStatus = room.PlayerStatus {}
     pub cached_until: f64 = 0.0
     pub tracks: Vec<Track> = []
 }
 
+@derive(Eq)
 pub struct JoinRequest {
     pub id: u64
     pub name: str
@@ -42,6 +44,7 @@ pub enum StreamPhase { Idle, Offering, Connecting, Probing, Streaming, Reconnect
 @derive(Copy, Eq)
 pub enum Advice { Unknown, Ready, Tight, Prebuffer(u64) }
 
+@derive(Eq)
 pub struct Telemetry {
     pub active: bool = false
     pub is_sender: bool = false
@@ -87,6 +90,7 @@ pub fn advise(link_bps: Option<u64>, file_bps: Option<u64>, remaining: u64) -> A
     .Prebuffer(std.num.max((missing * 8.0 / link).ceil().to_u64(), 1))
 }
 
+@derive(Eq)
 pub struct View {
     pub role: Role = .Local
     pub hosting: bool = false

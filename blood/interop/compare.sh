@@ -2,6 +2,7 @@
 # usage: compare.sh: builds both versions, compares the core and checks the parts made of each film
 set -eu
 cd "$(dirname "$0")/.."
+source ../scripts/blood-tools.sh
 work=../.cache/compare; mkdir -p "$work" ../.cache/out ../.cache/laced
 export CARGO_TARGET_DIR=$PWD/../.cache/interop/target
 (cd interop && cargo gc build --release --quiet) & rust=$!

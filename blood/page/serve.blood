@@ -1,0 +1,149 @@
+namespace page
+
+priv const MAX_QUEUE: u64 = 64
+priv const PREPARED_AHEAD: u64 = 1
+
+@std.Json(tag: "kind", rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum Task {
+    ReadChunk { index: u32, offset: u64, length: u32 }
+    RemuxIndex
+    RemuxInit { track: u8 }
+    RemuxSegment { track: u8, segment: u32 }
+}
+
+@derive(Copy, Eq, Show)
+pub enum ServeError {
+    BadRequest
+    Full
+}
+
+pub fn ServeError.pt_br(e: ServeError) -> str {
+    match e {
+        .BadRequest => "O convidado enviou um pedido de streaming inválido.",
+        .Full => "Fila de pedidos de streaming cheia.",
+    }
+}
+
+priv struct Parcel {
+    item: room.data.Item
+    payload: Option<Vec<u8>>
+    piece: u64
+}
+
+pub struct Server {
+    priv file_size: u64
+    priv chunk_size: u32
+    priv chunks: u64
+    priv table: Vec<u8>
+    priv remux: bool
+    priv queue: Vec<room.data.Item>
+    priv outgoing: Vec<Parcel>
+    priv cooking: Option<room.data.Item>
+    priv unique_chunks: std.Set<u32>
+    priv unique_segments: std.Set<u32>
+    priv segments: u64
+    priv sent: u64
+}
+
+pub fn Server.new(file_size: u64, chunk_size: u32, move table: Vec<u8>, remux: bool) -> Server {
+    Server {
+        file_size,
+        chunk_size,
+        chunks: room.chunk_count(file_size, chunk_size),
+        table: move table,
+        remux,
+        queue: [],
+        outgoing: [],
+        cooking: .None,
+        unique_chunks: Set.new(),
+        unique_segments: Set.new(),
+        segments: 0,
+        sent: 0,
+    }
+}
+
+pub fn Server.on_request(mut s: Server, bytes: [u8]) fails { ServeError } {
+    let request = room.data.Request.decode(bytes) catch { _ => fail ServeError.BadRequest }
+    let item: room.data.Item = match request {
+        .Cancel => {
+            s.queue.clear()
+            s.outgoing.clear()
+            s.cooking = .None
+            return
+        },
+        .HashTable => .HashTable,
+        .Chunk(index) => .Chunk(index),
+        .MseIndex => .MseIndex,
+        .MseInit(track) => .MseInit(track),
+        .MseSegment { track, segment } => .MseSegment { track, segment },
+    }
+    if s.queue.len() >= MAX_QUEUE { fail .Full }
+    s.queue.push(item)
+}
+
+pub fn Server.next_task(mut s: Server) -> Option<Task> {
+    if s.outgoing.len() > PREPARED_AHEAD || s.cooking.is_some() { return .None }
+    let item = s.queue.try_remove(0)?
+    let task: Option<Task> = match item {
+        .HashTable => {
+            s.outgoing.push(Parcel { item, payload: .Some(s.table.clone()), piece: 0 })
+            return .None
+        },
+        .Chunk(index) if index.to_u64() < s.chunks => {
+            let offset = index.to_u64() * s.chunk_size.to_u64()
+            let length = std.num.min(s.file_size.saturating_sub(offset), s.chunk_size.to_u64()).to_u32()
+            .Some(.ReadChunk { index, offset, length })
+        },
+        .MseIndex if s.remux => .Some(.RemuxIndex),
+        .MseInit(track) if s.remux => .Some(.RemuxInit { track }),
+        .MseSegment { track, segment } if s.remux => .Some(.RemuxSegment { track, segment }),
+        _ => .None,
+    }
+    if task.is_some() { s.cooking = .Some(item) } else { s.outgoing.push(Parcel { item, payload: .None, piece: 0 }) }
+    task
+}
+
+pub fn Server.provide(mut s: Server, item: room.data.Item, move data: Vec<u8>) {
+    if s.cooking != .Some(item) { return }
+    s.cooking = .None
+    match item {
+        .Chunk(index) => { let _ = s.unique_chunks.insert(index) },
+        .MseSegment { segment, .. } => { let _ = s.unique_segments.insert(segment) },
+        .MseIndex => if (try room.data.decode_mse_index(data)) is .Ok(list) { s.segments = list.len() },
+        _ => {},
+    }
+    s.sent += data.len()
+    s.outgoing.push(Parcel { item, payload: .Some(move data), piece: 0 })
+}
+
+pub fn Server.refuse(mut s: Server, item: room.data.Item) {
+    if s.cooking != .Some(item) { return }
+    s.cooking = .None
+    s.outgoing.push(Parcel { item, payload: .None, piece: 0 })
+}
+
+pub fn Server.take_fragment(mut s: Server) -> Option<Vec<u8>> {
+    if s.outgoing.is_empty() { return .None }
+    let piece = s.outgoing[0].piece
+    let item = s.outgoing[0].item
+    let last = true
+    let out: Vec<u8> = []
+    match s.outgoing[0].payload {
+        .None => out = room.data.failure(item),
+        .Some(payload) => {
+            out = room.data.fragment(item, payload, piece)
+            last = piece + 1 >= room.data.fragment_count(payload.len())
+        },
+    }
+    if last { let _ = s.outgoing.try_remove(0) } else { s.outgoing[0].piece = piece + 1 }
+    .Some(out)
+}
+
+pub fn Server.has_outgoing(s: Server) -> bool { !s.outgoing.is_empty() }
+
+pub fn Server.sent_bytes(s: Server) -> u64 { s.sent }
+
+pub fn Server.unique_chunks(s: Server) -> u64 { if s.remux { s.unique_segments.len() } else { s.unique_chunks.len() } }
+
+pub fn Server.total_chunks(s: Server) -> u64 { if s.remux { s.segments } else { s.chunks } }

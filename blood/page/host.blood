@@ -1,0 +1,527 @@
+namespace page
+
+priv const FRESH_PLAYBACK_MS: f64 = 350.0
+
+@derive(std.Json)
+pub struct HostView {
+    pub role: str
+    pub code: Option<str>
+    pub connected: bool
+    pub relay_offline: bool
+    pub ended: bool
+    pub peer: Option<str>
+    pub error: Option<str>
+    pub notice: Option<str>
+    pub clock_ready: bool
+    pub rtt_ms: f64
+    pub host_media: Option<room.Media>
+    pub host_file_name: Option<str>
+    pub host_duration: f64
+    pub host_ready: bool
+    pub host_loading: bool
+    pub host_buffering: bool
+    pub host_blocked: bool
+    pub host_web_stream: bool
+    pub host_web_remux: bool
+    pub guest_media: Option<room.Media> = .None
+    pub guest_file_name: Option<str> = .None
+    pub guest_ready: bool = false
+    pub guest_loading: bool = false
+    pub guest_buffering: bool = false
+    pub guest_blocked: bool = false
+    pub guest_clock_ready: bool = false
+    pub guest_position: Option<f64> = .None
+    pub streaming: bool
+    pub guest_streaming: bool = false
+    pub guest_stream_progress: Option<room.StreamProgress> = .None
+    pub guest_web: bool = false
+    pub guest_outdated: bool = false
+    pub stream_invite: bool
+    pub matched: bool = false
+    pub mismatch: bool = false
+    pub paused: bool
+    pub paused_by: Option<room.Side> = .None
+    pub playing: bool = false
+    pub position: f64
+    pub buffered_until: f64
+    pub loaded: bool
+    pub watching: bool
+    pub ready: bool = false
+    pub blocked: bool
+    pub buffering: bool
+    pub waiting_buffer: bool = false
+    pub preparing: bool
+    pub scheduled: bool
+    pub starting: bool
+    pub peer_left: bool
+    pub scheduled_start_ms: Option<f64> = .None
+    pub drift_ms: Option<f64> = .None
+    pub generation: u64
+}
+
+pub struct Host {
+    priv link: link.HostLink
+    priv core: room.Host
+    priv player: room.PlayerStatus
+    priv generation: u64
+    priv peer: Option<str>
+    priv error: Option<str>
+    priv notice: Option<str>
+    priv relay_offline: bool
+    priv web_stream: bool
+    priv web_remux: bool
+    priv streaming: bool
+    priv invited: bool
+    priv stream_id: Option<u64>
+    priv last_heartbeat: f64
+    priv last_correct: f64
+    priv now: f64
+    priv orders: Vec<Order>
+}
+
+pub fn Host.new(name: str, move identity: link.Identity) -> Host needs { secure.Sodium } fails { secure.Error } {
+    Host {
+        link: link.HostLink.new(name, move identity)?,
+        core: room.Host.new(0.0, 0.0),
+        player: room.PlayerStatus {},
+        generation: 0,
+        peer: .None,
+        error: .None,
+        notice: .None,
+        relay_offline: false,
+        web_stream: false,
+        web_remux: false,
+        streaming: false,
+        invited: false,
+        stream_id: .None,
+        last_heartbeat: NEVER,
+        last_correct: NEVER,
+        now: 0.0,
+        orders: [],
+    }
+}
+
+pub fn Host.code(h: Host) -> Option<str> { h.link.code() }
+
+pub fn Host.identity(h: Host) -> link.Identity { h.link.identity() }
+
+pub fn Host.resume_key(h: Host) -> Option<[u8; 32]> { h.link.resume_key() }
+
+pub fn Host.generation(h: Host) -> u64 { h.generation }
+
+pub fn Host.is_connected(h: Host) -> bool { h.core.is_connected() }
+
+pub fn Host.take_control_output(mut h: Host) -> Vec<u8> { h.link.take_control_output() }
+
+pub fn Host.take_accept_output(mut h: Host, id: u64) -> Vec<u8> { h.link.take_accept_output(id) }
+
+pub fn Host.take_orders(mut h: Host) -> Vec<Order> {
+    h.drain()
+    std.mem.take(mut h.orders)
+}
+
+pub fn Host.start(mut h: Host, now: f64) {
+    h.now = now
+    h.link.start(now)
+    h.drain()
+}
+
+pub fn Host.control_open(mut h: Host, now: f64) {
+    h.now = now
+    h.link.control_open(now)
+    h.drain()
+}
+
+pub fn Host.control_data(mut h: Host, bytes: [u8], now: f64) needs { secure.Sodium } {
+    h.now = now
+    for event in move h.link.control_data(bytes, now) { h.on_event(move event) }
+    h.drain()
+}
+
+pub fn Host.control_closed(mut h: Host, now: f64) needs { secure.Sodium } {
+    h.now = now
+    if move h.link.control_closed(now) is .Some(event) { h.on_event(move event) }
+    h.drain()
+}
+
+pub fn Host.accept_open(mut h: Host, id: u64, now: f64) {
+    h.now = now
+    h.link.accept_open(id, now)
+    h.drain()
+}
+
+pub fn Host.accept_data(mut h: Host, id: u64, bytes: [u8], now: f64) needs { secure.Sodium } {
+    h.now = now
+    for event in move h.link.accept_data(id, bytes, now) { h.on_event(move event) }
+    h.tick(now)
+}
+
+pub fn Host.accept_closed(mut h: Host, id: u64, now: f64) needs { secure.Sodium } {
+    h.now = now
+    if move h.link.accept_closed(id) is .Some(event) { h.on_event(move event) }
+    h.drain()
+}
+
+pub fn Host.tick(mut h: Host, now: f64) needs { secure.Sodium } {
+    h.now = now
+    for event in move h.link.tick(now) { h.on_event(move event) }
+    h.feed()
+    if h.core.is_connected() && now - h.last_heartbeat >= HEARTBEAT_MS {
+        h.last_heartbeat = now
+        h.core.heartbeat(now)
+        h.flush()
+    }
+    h.core.progress(now)
+    h.flush()
+    if now - h.last_correct >= CORRECT_MS {
+        h.last_correct = now
+        h.core.correct(now)
+        h.flush()
+    }
+    h.drain()
+}
+
+pub fn Host.leave(mut h: Host, now: f64) needs { secure.Sodium } {
+    h.now = now
+    h.clear_stream()
+    h.link.leave()
+    h.core.on_disconnected(now)
+    h.flush()
+    h.orders.push(.Pause { paused: true })
+    h.drain()
+}
+
+pub fn Host.control(mut h: Host, control: room.Control, now: f64) needs { secure.Sodium } {
+    h.now = now
+    h.feed()
+    h.core.control(control, .Host, now)
+    h.settle()
+}
+
+pub fn Host.set_loading(mut h: Host, file_name: Option<str>, check: Option<room.Verification>, now: f64) needs { secure.Sodium } {
+    h.now = now
+    h.clear_stream()
+    h.web_stream = false
+    h.web_remux = false
+    if !h.core.presence.loading {
+        h.generation += 1
+        h.core.begin_loading(h.generation, now)
+    }
+    h.core.presence.file_name = known_name(file_name)
+    h.core.presence.verification = known_check(check)
+    h.core.presence.web_stream = false
+    h.core.presence.web_remux = false
+    h.publish()
+}
+
+pub fn Host.set_media(mut h: Host, media: Option<room.Media>, file_name: Option<str>, now: f64) -> u64 needs { secure.Sodium } {
+    h.now = now
+    h.clear_stream()
+    h.generation += 1
+    h.player = room.PlayerStatus {}
+    h.error = .None
+    h.core.fatal_error = false
+    h.core.set_generation(h.generation)
+    h.web_remux = false
+    if move known_media(media) is .Some(film) {
+        h.core.set_media_loaded(move film, now)
+        h.core.presence.file_name = known_name(file_name)
+        h.web_stream = true
+    } else {
+        h.core.presence.media = .None
+        h.core.presence.file_name = .None
+        h.core.presence.loading = false
+        h.core.presence.verification = .None
+        h.core.presence.ready = false
+        h.web_stream = false
+    }
+    h.feed()
+    h.publish()
+    h.generation
+}
+
+pub fn Host.set_stream_capability(mut h: Host, web_stream: bool, web_remux: bool, now: f64) needs { secure.Sodium } {
+    h.now = now
+    h.web_stream = web_stream && h.core.presence.media.is_some()
+    h.web_remux = h.web_stream && web_remux
+    h.feed()
+    h.publish()
+}
+
+pub fn Host.stream_answer(mut h: Host, move answer: room.WebStreamAnswer, now: f64) -> bool needs { secure.Sodium } {
+    h.now = now
+    if !answer.valid() || h.stream_id != .Some(answer.id) { return false }
+    if !h.reply(.WebStreamAnswer(move answer)) { return false }
+    h.streaming = true
+    h.feed()
+    h.publish()
+    true
+}
+
+pub fn Host.set_stream_active(mut h: Host, active: bool, now: f64) needs { secure.Sodium } {
+    h.now = now
+    h.streaming = active
+    if !active { h.stream_id = .None }
+    h.feed()
+    h.publish()
+}
+
+pub fn Host.invite_stream(mut h: Host, invited: bool, now: f64) needs { secure.Sodium } {
+    h.now = now
+    h.invited = invited && h.web_stream && h.core.is_connected() && !h.core.guest_outdated()
+    h.feed()
+    h.publish()
+}
+
+pub fn Host.end_stream(mut h: Host, now: f64) needs { secure.Sodium } { h.close_stream(h.stream_id ?? 0, true, now) }
+
+pub fn Host.stop_stream(mut h: Host, id: u64, now: f64) needs { secure.Sodium } { h.close_stream(id, false, now) }
+
+priv fn Host.close_stream(mut h: Host, id: u64, ended: bool, now: f64) needs { secure.Sodium } {
+    h.now = now
+    let stop: Option<u64> = if id != 0 { .Some(id) } else { h.stream_id }
+    if h.stream_id == stop { h.stream_id = .None }
+    h.streaming = false
+    if stop is .Some(known) { let _ = h.reply(.StreamStop { id: known, ended }) }
+    h.feed()
+    h.publish()
+}
+
+pub fn Host.player_status(mut h: Host, status: room.PlayerStatus, now: f64) needs { secure.Sodium } {
+    h.now = now
+    if status.generation == h.generation { h.player = status }
+    h.feed()
+    h.core.player_status(status, now)
+    h.settle()
+}
+
+pub fn Host.player_prepared(mut h: Host, token: u64, now: f64) needs { secure.Sodium } {
+    h.now = now
+    h.feed()
+    h.core.player_prepared(token, now)
+    h.settle()
+}
+
+pub fn Host.player_started(mut h: Host, token: u64, at: f64, now: f64) needs { secure.Sodium } {
+    h.now = now
+    h.feed()
+    h.core.player_started(token, at, now)
+    h.settle()
+}
+
+pub fn Host.player_missed(mut h: Host, token: u64, now: f64) needs { secure.Sodium } {
+    h.now = now
+    h.feed()
+    h.core.player_missed(token, now)
+    h.settle()
+}
+
+pub fn Host.player_error(mut h: Host, error: str, now: f64) needs { secure.Sodium } {
+    h.now = now
+    h.error = .Some(error.clone())
+    h.feed()
+    h.core.player_error(now)
+    h.settle()
+}
+
+priv fn Host.settle(mut h: Host) needs { secure.Sodium } {
+    h.flush()
+    h.drain()
+}
+
+priv fn Host.publish(mut h: Host) needs { secure.Sodium } {
+    if h.core.is_connected() { h.core.publish(h.now) }
+    h.settle()
+}
+
+priv fn Host.reply(mut h: Host, move message: room.Message) -> bool needs { secure.Sodium } {
+    h.core.can_send(message) && (try h.link.send(message)).is_ok()
+}
+
+priv fn Host.clear_stream(mut h: Host) {
+    if h.stream_id is .Some(id) { h.orders.push(.StreamStop { id }) }
+    h.stream_id = .None
+    h.streaming = false
+    h.invited = false
+}
+
+priv fn Host.feed(mut h: Host) {
+    h.core.set_generation(h.generation)
+    h.core.presence.streaming = h.streaming
+    h.core.presence.web_stream = h.web_stream && h.core.presence.media.is_some()
+    h.core.presence.web_remux = h.core.presence.web_stream && h.web_remux
+    h.core.presence.web_host = true
+    h.core.presence.stream_invite = h.invited
+}
+
+priv fn Host.on_event(mut h: Host, move event: link.HostEvent) needs { secure.Sodium } {
+    match move event {
+        .RoomCode(_) => h.relay_offline = false,
+        .RelayOffline => h.relay_offline = true,
+        .WrongCode => h.notice = .Some("Alguém tentou entrar com o código errado."),
+        .Connected { peer } => {
+            h.peer = .Some(peer)
+            h.last_heartbeat = NEVER
+            h.feed()
+            h.core.on_connected(h.now)
+            h.flush()
+        },
+        .Message { message, at } => {
+            h.feed()
+            h.core.receive_message(move message, at, h.now)
+            h.flush()
+        },
+        .Disconnected => {
+            h.clear_stream()
+            h.core.on_disconnected(h.now)
+            h.flush()
+        },
+        .PeerLeft => {
+            h.clear_stream()
+            h.core.on_peer_left(h.now)
+            h.flush()
+        },
+        .Fatal(error) => {
+            h.clear_stream()
+            h.error = .Some(error.pt_br_web())
+            h.core.on_disconnected(h.now)
+            h.flush()
+            h.orders.push(.Pause { paused: true })
+        },
+    }
+}
+
+priv fn Host.drop_guest(mut h: Host) {
+    h.link.drop_guest()
+    h.core.on_disconnected(h.now)
+}
+
+priv fn Host.flush(mut h: Host) needs { secure.Sodium } {
+    for output in move h.core.take_outputs() {
+        match move output {
+            .Send(message) => if (try h.link.send(message)).is_err() { h.drop_guest() },
+            .Player(command) => h.orders.push(player_order(command)),
+            .Notice(notice) => h.notice = .Some(match notice {
+                .Reconnected => RECONNECTED,
+                .StartCancelled => START_CANCELLED,
+                .StartTimeout => START_TIMEOUT,
+            }),
+            .ClearNotice => h.notice = .None,
+            .Disconnect => h.drop_guest(),
+            .WebStreamOffer(offer) => {
+                if h.web_stream && h.core.presence.media.is_some() {
+                    if h.stream_id is .Some(old) { h.orders.push(.StreamStop { id: old }) }
+                    h.stream_id = .Some(offer.id)
+                    h.streaming = true
+                    h.invited = false
+                    h.orders.push(.WebStreamOffer { id: offer.id, sdp: offer.sdp.clone() })
+                } else {
+                    let _ = h.reply(.StreamStop { id: offer.id, ended: false })
+                }
+            },
+            .StreamStop { id, ended } => {
+                if h.stream_id is .Some(current) && (ended || current == id) {
+                    h.stream_id = .None
+                    h.streaming = false
+                    h.orders.push(.StreamStop { id: current })
+                }
+            },
+            .SubtitleRequest { track } => { let _ = h.reply(.SubtitleFailed { track }) },
+            .WebGuestJoined => {},
+        }
+    }
+}
+
+priv fn Host.drain(mut h: Host) {
+    for command in move h.link.take_commands() {
+        h.orders.push(match command {
+            .ConnectControl { at } => Order.ConnectControl { at },
+            .CloseControl => Order.CloseControl,
+            .OpenAccept { id } => Order.OpenAccept { id },
+            .CloseAccept { id } => Order.CloseAccept { id },
+        })
+    }
+}
+
+pub fn Host.view(h: Host) -> HostView {
+    let state = h.core.snapshot.clone() ?? h.core.session.state.clone()
+    let presence = h.core.presence
+    let guest = state.guest
+    let connected = h.core.is_connected()
+    let steps = moving(state)
+    let view = HostView {
+        role: "host",
+        code: h.link.code(),
+        connected,
+        relay_offline: h.relay_offline,
+        ended: h.link.ended(),
+        peer: h.peer.clone(),
+        error: h.error.clone(),
+        notice: h.notice.clone(),
+        clock_ready: guest.clock_ready,
+        rtt_ms: guest.rtt_ms,
+        host_media: presence.media.clone(),
+        host_file_name: presence.file_name.clone(),
+        host_duration: presence.duration,
+        host_ready: presence.ready,
+        host_loading: presence.loading,
+        host_buffering: presence.buffering,
+        host_blocked: presence.blocked,
+        host_web_stream: presence.web_stream,
+        host_web_remux: presence.web_remux,
+        streaming: h.streaming,
+        stream_invite: h.invited,
+        paused: state.paused,
+        position: h.player.position,
+        buffered_until: h.player.cache_time,
+        loaded: h.player.loaded,
+        watching: h.core.watching.watching,
+        blocked: presence.blocked,
+        buffering: presence.buffering,
+        preparing: steps.preparing,
+        scheduled: steps.scheduled,
+        starting: steps.starting,
+        peer_left: h.core.peer_left(),
+        generation: h.generation,
+    }
+    if state.paused { view.paused_by = state.paused_by }
+    if steps.scheduled { view.scheduled_start_ms = h.core.driver.scheduled_start_ms }
+    if !connected { return view }
+    view.guest_media = guest.media.clone()
+    view.guest_file_name = guest.file_name.clone()
+    view.guest_ready = guest.ready
+    view.guest_loading = guest.loading
+    view.guest_buffering = guest.buffering
+    view.guest_blocked = guest.blocked
+    view.guest_clock_ready = guest.clock_ready
+    view.guest_streaming = guest.streaming
+    view.guest_stream_progress = guest.stream_progress.clone()
+    view.guest_web = guest.web_guest
+    view.guest_outdated = h.core.guest_outdated()
+    view.waiting_buffer = state.waiting_buffer
+    view.matched = presence.media.is_some() && presence.media == guest.media
+    view.mismatch = presence.media.is_some() && guest.media.is_some() && presence.media != guest.media
+    view.ready = view.matched
+        && presence.ready
+        && guest.ready
+        && presence.clock_ready
+        && guest.clock_ready
+        && state.transition.is_none()
+        && !presence.blocked
+        && !guest.blocked
+        && !presence.buffering
+        && !guest.buffering
+    if h.core.clock.host_now(h.now) is .Some(now) {
+        view.playing = state.playing_at(now)
+        view.position = state.position_at(now)
+        if guest.playback is .Some(playback) {
+            let age = now - playback.host_ms
+            if age >= 0.0 && age <= FRESH_PLAYBACK_MS {
+                let at = playback.position_at(now)
+                view.guest_position = .Some(at)
+                if view.matched { view.drift_ms = .Some((h.player.position_at(h.now) - at) * 1000.0) }
+            }
+        }
+    }
+    view
+}

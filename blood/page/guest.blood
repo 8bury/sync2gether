@@ -1,0 +1,427 @@
+namespace page
+
+@derive(std.Json)
+pub struct GuestView {
+    pub code: str
+    pub connected: bool
+    pub reconnecting: bool
+    pub ended: bool
+    pub peer: Option<str>
+    pub error: Option<str>
+    pub notice: Option<str>
+    pub clock_ready: bool
+    pub rtt_ms: f64
+    pub host_media: Option<room.Media> = .None
+    pub host_file_name: Option<str> = .None
+    pub host_duration: f64 = 0.0
+    pub host_ready: bool = false
+    pub host_loading: bool = false
+    pub host_buffering: bool = false
+    pub host_blocked: bool = false
+    pub host_web_stream: bool = false
+    pub host_web_remux: bool = false
+    pub stream_invite: bool = false
+    pub host_position: Option<f64> = .None
+    pub guest_media: Option<room.Media>
+    pub guest_file_name: Option<str>
+    pub matched: bool = false
+    pub mismatch: bool = false
+    pub paused: bool = true
+    pub paused_by: Option<room.Side> = .None
+    pub playing: bool = false
+    pub position: f64
+    pub buffered_until: f64
+    pub loaded: bool
+    pub watching: bool
+    pub ready: bool
+    pub blocked: bool
+    pub buffering: bool
+    pub waiting_buffer: bool = false
+    pub preparing: bool = false
+    pub scheduled: bool = false
+    pub starting: bool = false
+    pub peer_left: bool
+    pub scheduled_start_ms: Option<f64> = .None
+    pub drift_ms: Option<f64> = .None
+    pub generation: u64
+}
+
+priv struct Streaming {
+    id: u64
+    media: Option<room.Media>
+}
+
+pub struct Guest {
+    priv link: link.GuestLink
+    priv core: room.Guest
+    priv reconnecting: bool
+    priv peer: Option<str>
+    priv notice: Option<str>
+    priv error: Option<str>
+    priv last_heartbeat: f64
+    priv last_correct: f64
+    priv now: f64
+    priv orders: Vec<Order>
+    priv stream: Option<Streaming>
+    priv subtitles: room.subtitle.Assembler
+}
+
+pub fn Guest.new(code: str, name: str) -> Option<Guest> {
+    let parsed = room.Code.parse(code)?
+    .Some(Guest {
+        link: link.GuestLink.new(move parsed, name),
+        core: room.Guest.new(true),
+        reconnecting: false,
+        peer: .None,
+        notice: .None,
+        error: .None,
+        last_heartbeat: NEVER,
+        last_correct: NEVER,
+        now: 0.0,
+        orders: [],
+        stream: .None,
+        subtitles: room.subtitle.Assembler.new(),
+    })
+}
+
+pub fn Guest.start(mut g: Guest, now: f64) {
+    g.now = now
+    g.orders.push(.Connect { at: now })
+}
+
+pub fn Guest.resume_key(g: Guest) -> Option<[u8; 32]> { g.link.key() }
+
+pub fn Guest.resume_with(mut g: Guest, key: [u8; 32]) { g.link.resume_with(key) }
+
+pub fn Guest.take_output(mut g: Guest) -> Vec<u8> { g.link.take_output() }
+
+pub fn Guest.take_orders(mut g: Guest) -> Vec<Order> { std.mem.take(mut g.orders) }
+
+pub fn Guest.generation(g: Guest) -> u64 { g.core.generation() }
+
+pub fn Guest.presence(g: Guest) -> room.Presence { g.core.presence.clone() }
+
+pub fn Guest.is_connected(g: Guest) -> bool { g.core.is_connected() }
+
+pub fn Guest.socket_open(mut g: Guest, now: f64) {
+    g.now = now
+    if g.link.ended() { g.orders.push(.Close) } else { g.link.open(now) }
+}
+
+pub fn Guest.socket_data(mut g: Guest, bytes: [u8], now: f64) needs { secure.Sodium } {
+    g.now = now
+    for event in move g.link.receive(bytes, now) { g.on_event(move event) }
+    g.tick(now)
+}
+
+pub fn Guest.socket_closed(mut g: Guest, now: f64) needs { secure.Sodium } {
+    g.now = now
+    if move g.link.closed(now) is .Some(event) { g.on_event(move event) }
+}
+
+pub fn Guest.tick(mut g: Guest, now: f64) needs { secure.Sodium } {
+    g.now = now
+    if move g.link.tick(now) is .Some(event) { g.on_event(move event) }
+    if g.core.is_connected() && now - g.last_heartbeat >= HEARTBEAT_MS {
+        g.last_heartbeat = now
+        g.core.heartbeat(now)
+        g.flush()
+    }
+    g.core.progress(now)
+    g.flush()
+    if now - g.last_correct >= CORRECT_MS {
+        g.last_correct = now
+        g.core.correct(now)
+        g.flush()
+    }
+}
+
+pub fn Guest.leave(mut g: Guest, now: f64) needs { secure.Sodium } {
+    g.now = now
+    if g.link.is_open() { g.send(.Bye) }
+    g.link.leave()
+    g.core.on_disconnected(now)
+    let _ = g.core.take_outputs()
+    g.orders.push(.Pause { paused: true })
+    g.orders.push(.Close)
+}
+
+pub fn Guest.control(mut g: Guest, control: room.Control, now: f64) needs { secure.Sodium } {
+    g.now = now
+    g.core.control(control, now)
+    g.flush()
+}
+
+pub fn Guest.set_media(mut g: Guest, media: Option<room.Media>, file_name: Option<str>) -> u64 {
+    let next = g.core.generation() + 1
+    g.core.set_generation(next)
+    g.core.presence.media = known_media(media)
+    g.core.presence.file_name = known_name(file_name)
+    g.core.presence.loading = false
+    g.core.presence.verification = .None
+    g.core.reset_player()
+    next
+}
+
+pub fn Guest.set_loading(mut g: Guest, file_name: Option<str>, check: Option<room.Verification>) {
+    let same = g.core.generation()
+    g.core.set_generation(same + 1)
+    g.core.set_generation(same)
+    g.core.presence.loading = true
+    g.core.presence.media = .None
+    g.core.presence.file_name = known_name(file_name)
+    g.core.presence.verification = known_check(check)
+}
+
+pub fn Guest.player_status(mut g: Guest, status: room.PlayerStatus, now: f64) needs { secure.Sodium } {
+    g.now = now
+    g.core.player_status(status, now)
+    g.flush()
+}
+
+pub fn Guest.player_prepared(mut g: Guest, token: u64, now: f64) needs { secure.Sodium } {
+    g.now = now
+    g.core.player_prepared(token, now)
+    g.flush()
+}
+
+pub fn Guest.player_started(mut g: Guest, token: u64, at: f64, now: f64) needs { secure.Sodium } {
+    g.now = now
+    g.core.player_started(token, at, now)
+    g.flush()
+}
+
+pub fn Guest.player_missed(mut g: Guest, token: u64, now: f64) needs { secure.Sodium } {
+    g.now = now
+    g.core.player_missed(token, now)
+    g.flush()
+}
+
+pub fn Guest.player_error(mut g: Guest, error: str, now: f64) needs { secure.Sodium } {
+    g.now = now
+    g.error = .Some(error.clone())
+    g.core.player_error(now)
+    g.flush()
+}
+
+pub fn Guest.stream_offer(mut g: Guest, id: u64, sdp: str, now: f64) -> bool needs { secure.Sodium } {
+    g.now = now
+    let offer = room.WebStreamOffer { id, sdp: sdp.clone() }
+    let streams = match g.core.snapshot {
+        .Some(state) => state.host.web_stream && state.host.media.is_some(),
+        .None => false,
+    }
+    if !g.core.is_connected() || !streams || !offer.valid() { return false }
+    g.stream = .Some(Streaming { id, media: .None })
+    g.send(.WebStreamOffer(move offer))
+    true
+}
+
+pub fn Guest.stream_started(mut g: Guest, media: room.Media, file_name: str) -> u64 {
+    if !media.valid() { return g.core.generation() }
+    let generation = g.set_media(.Some(media.clone()), .Some(file_name.clone()))
+    let id: Option<u64> = .None
+    if g.stream is .Some(stream) { id = .Some(stream.id) }
+    if id is .Some(known) { g.stream = .Some(Streaming { id: known, media: .Some(media.clone()) }) }
+    g.core.presence.streaming = true
+    generation
+}
+
+pub fn Guest.stream_progress(mut g: Guest, progress: room.StreamProgress) {
+    if g.stream.is_some() && progress.valid() { g.core.presence.stream_progress = .Some(progress.clone()) }
+}
+
+pub fn Guest.stop_stream(mut g: Guest, now: f64) needs { secure.Sodium } {
+    g.now = now
+    let taken: Option<Streaming> = std.mem.replace(mut g.stream, .None)
+    if taken is .Some(stream) {
+        g.send(.StreamStop { id: stream.id, ended: true })
+        g.end_stream()
+    }
+}
+
+pub fn Guest.request_subtitle(mut g: Guest, track: u8, now: f64) needs { secure.Sodium } {
+    g.now = now
+    if g.core.is_connected() { g.send(.SubtitleRequest { track }) }
+}
+
+priv fn Guest.end_stream(mut g: Guest) {
+    let was = g.core.presence.streaming
+    g.core.presence.streaming = false
+    g.core.presence.stream_progress = .None
+    if was { let _ = g.set_media(.None, .None) }
+}
+
+priv fn Guest.stream_id(g: Guest) -> Option<u64> {
+    match g.stream {
+        .Some(stream) => .Some(stream.id),
+        .None => .None,
+    }
+}
+
+priv fn Guest.swapped_film(g: Guest, message: room.Message) -> Option<u64> {
+    let .State(state) = message else { return .None }
+    if !state.valid() { return .None }
+    let .Some(stream) = g.stream else { return .None }
+    if stream.media.is_some() && state.host.media.is_some() && state.host.media != stream.media {
+        return .Some(stream.id)
+    }
+    .None
+}
+
+priv fn Guest.on_event(mut g: Guest, move event: link.GuestEvent) needs { secure.Sodium } {
+    match move event {
+        .Connected { peer } => {
+            g.reconnecting = false
+            g.error = .None
+            g.peer = .Some(peer)
+            g.last_heartbeat = NEVER
+            g.subtitles.clear()
+            g.core.on_connected(g.now)
+            g.flush()
+        },
+        .Message(message) => {
+            if g.swapped_film(message) is .Some(id) {
+                g.stop_stream(g.now)
+                g.orders.push(.StreamStopped { id, ended: false })
+            }
+            g.core.receive_message(move message, g.now, g.now)
+            g.flush()
+        },
+        .Lost => {
+            g.disconnected()
+            g.reconnecting = true
+            g.orders.push(.Close)
+            g.orders.push(.Connect { at: g.now + link.RETRY_MS })
+        },
+        .Retry { at } => {
+            if g.core.is_connected() { g.disconnected() }
+            g.orders.push(.Close)
+            g.orders.push(.Connect { at })
+        },
+        .PeerLeft => {
+            g.subtitles.clear()
+            g.core.on_peer_left(g.now)
+            g.flush()
+            g.orders.push(.Pause { paused: true })
+            g.orders.push(.Close)
+            g.notice = .Some("${g.peer ?? "O anfitrião"} encerrou a sala.")
+        },
+        .Fatal(error) => {
+            g.disconnected()
+            g.reconnecting = false
+            g.error = .Some(error.pt_br_web())
+            g.orders.push(.Pause { paused: true })
+            g.orders.push(.Close)
+        },
+        .Closed => g.disconnected(),
+    }
+}
+
+priv fn Guest.flush(mut g: Guest) needs { secure.Sodium } {
+    for output in move g.core.take_outputs() {
+        match move output {
+            .Send(message) => g.send(move message),
+            .Player(command) => g.orders.push(player_order(command)),
+            .Notice(notice) => g.notice = .Some(match notice {
+                .Reconnected => RECONNECTED,
+                .StartCancelled => START_CANCELLED,
+            }),
+            .ClearNotice => g.notice = .None,
+            .Disconnect => g.on_event(.Lost),
+            .WebStreamAnswer(answer) => {
+                if g.stream_id() == .Some(answer.id) {
+                    g.orders.push(.StreamAnswer { answer: move answer })
+                } else if g.stream.is_none() {
+                    g.send(.StreamStop { id: answer.id, ended: true })
+                }
+            },
+            .StreamStop { id, ended } => {
+                if g.stream_id() is .Some(current) && (ended || current == id) {
+                    g.stream = .None
+                    g.end_stream()
+                    g.orders.push(.StreamStopped { id, ended })
+                }
+            },
+            .SubtitleChunk(chunk) => {
+                if move g.subtitles.push(move chunk) is .Some(done) {
+                    g.orders.push(.SubtitleReceived { name: done.name.clone(), vtt: done.vtt.clone(), track: done.track })
+                }
+            },
+            .SubtitleClear => {
+                g.subtitles.clear()
+                g.orders.push(.SubtitleCleared)
+            },
+            .SubtitleFailed { track } => g.orders.push(.SubtitleFailed { track }),
+        }
+    }
+}
+
+priv fn Guest.send(mut g: Guest, move message: room.Message) needs { secure.Sodium } {
+    if g.core.is_connected() && (try g.link.send(message)).is_err() { g.on_event(.Lost) }
+}
+
+priv fn Guest.disconnected(mut g: Guest) needs { secure.Sodium } {
+    g.subtitles.clear()
+    g.core.on_disconnected(g.now)
+    g.flush()
+}
+
+pub fn Guest.view(g: Guest) -> GuestView {
+    let presence = g.core.presence
+    let player = g.core.player
+    let clock = g.core.clock
+    let host_now = clock.host_now(g.now)
+    let code = g.link.code()
+    let view = GuestView {
+        code: code.text(),
+        connected: g.core.is_connected(),
+        reconnecting: g.reconnecting,
+        ended: g.link.ended(),
+        peer: g.peer.clone(),
+        error: g.error.clone(),
+        notice: g.notice.clone(),
+        clock_ready: clock.ready(g.now),
+        rtt_ms: clock.rtt_ms,
+        guest_media: presence.media.clone(),
+        guest_file_name: presence.file_name.clone(),
+        position: player.position,
+        buffered_until: player.cache_time,
+        loaded: player.loaded,
+        watching: g.core.watching.watching,
+        ready: presence.ready,
+        blocked: presence.blocked,
+        buffering: presence.buffering,
+        peer_left: g.core.peer_left,
+        generation: g.core.generation(),
+    }
+    let .Some(state) = g.core.snapshot else { return view }
+    let host = state.host
+    view.host_media = host.media.clone()
+    view.host_file_name = host.file_name.clone()
+    view.host_duration = host.duration
+    view.host_ready = host.ready
+    view.host_loading = host.loading
+    view.host_buffering = host.buffering
+    view.host_blocked = host.blocked
+    view.host_web_stream = host.web_stream
+    view.host_web_remux = host.web_remux
+    view.stream_invite = host.stream_invite
+    view.matched = state.same_media()
+    view.mismatch = host.media.is_some() && presence.media.is_some() && host.media != presence.media
+    view.paused = state.paused
+    view.paused_by = state.paused_by
+    view.waiting_buffer = state.waiting_buffer
+    let steps = moving(state)
+    view.preparing = steps.preparing
+    view.scheduled = steps.scheduled
+    view.starting = steps.starting
+    if steps.scheduled { view.scheduled_start_ms = g.core.driver.scheduled_start_ms }
+    if host_now is .Some(now) {
+        if host.playback is .Some(playback) { view.host_position = .Some(playback.position_at(now)) }
+        view.playing = state.playing_at(now)
+        view.position = state.position_at(now)
+        if view.matched { view.drift_ms = .Some((player.position_at(g.now) - state.position_at(now)) * 1000.0) }
+    }
+    view
+}

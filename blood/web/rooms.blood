@@ -1,0 +1,276 @@
+namespace web
+
+@std.Json(tag: "kind", rename_all: "snake_case")
+@derive(std.Json)
+priv enum GuestCall {
+    Start { now: f64 }
+    SocketOpen { now: f64 }
+    SocketData { now: f64 }
+    SocketClosed { now: f64 }
+    Tick { now: f64 }
+    Leave { now: f64 }
+    Play { now: f64 }
+    Pause { now: f64 }
+    Seek { position: f64, now: f64 }
+    SetMedia { hash: Option<str>, bytes: u64, file_name: Option<str> }
+    SetLoading { file_name: Option<str>, done: u64, total: u64 }
+    Generation
+    PlayerStatus { now: f64 }
+    PlayerPrepared { token: u64, now: f64 }
+    PlayerStarted { token: u64, at: f64, now: f64 }
+    PlayerMissed { token: u64, now: f64 }
+    PlayerError { error: str, now: f64 }
+    TakeOutput
+    TakeCommands
+    View
+    StreamOffer { id: u64, sdp: str, now: f64 }
+    StreamStarted { hash: str, bytes: u64, file_name: str }
+    StreamProgress
+    StopStream { now: f64 }
+    RequestSubtitle { track: u8, now: f64 }
+    ResumeKey
+    ResumeWith
+}
+
+@std.Json(tag: "kind", rename_all: "snake_case")
+@derive(std.Json)
+priv enum HostCall {
+    Start { now: f64 }
+    ControlOpen { now: f64 }
+    ControlData { now: f64 }
+    ControlClosed { now: f64 }
+    AcceptOpen { id: u64, now: f64 }
+    AcceptData { id: u64, now: f64 }
+    AcceptClosed { id: u64, now: f64 }
+    Tick { now: f64 }
+    Leave { now: f64 }
+    Play { now: f64 }
+    Pause { now: f64 }
+    Seek { position: f64, now: f64 }
+    SetMedia { hash: Option<str>, bytes: u64, file_name: Option<str>, now: f64 }
+    SetLoading { file_name: Option<str>, done: u64, total: u64, now: f64 }
+    Generation
+    PlayerStatus { now: f64 }
+    PlayerPrepared { token: u64, now: f64 }
+    PlayerStarted { token: u64, at: f64, now: f64 }
+    PlayerMissed { token: u64, now: f64 }
+    PlayerError { error: str, now: f64 }
+    TakeControlOutput
+    TakeAcceptOutput { id: u64 }
+    TakeCommands
+    View
+    Room
+    Secret
+    Words
+    ResumeKey
+    SetStreamCapability { web_stream: bool, web_remux: bool, now: f64 }
+    StreamAnswer { now: f64 }
+    SetStreamActive { active: bool, now: f64 }
+    StopStream { id: u64, now: f64 }
+    EndStream { now: f64 }
+    InviteStream { invited: bool, now: f64 }
+}
+
+@derive(std.Json)
+priv struct GuestStart {
+    code: str
+    name: str
+}
+
+@derive(std.Json)
+priv struct HostStart {
+    name: str
+    secret: Option<str>
+    words: Vec<u8>
+    room: Option<str>
+    resume_key: Option<Vec<u8>>
+}
+
+priv const BAD_CALL: str = "Chamada inválida."
+priv const NO_CRYPTO: str = "A criptografia não está disponível."
+priv const BAD_LINK: str = "Link inválido. Peça um link novo para quem criou a sala."
+
+priv fn film(hash: Option<str>, bytes: u64) -> Option<room.Media> {
+    match hash {
+        .Some(text) => .Some(room.Media { hash: text.clone(), bytes }),
+        .None => .None,
+    }
+}
+
+priv fn key_from(bytes: [u8]) -> Option<[u8; 32]> {
+    if bytes.len() != 32 { return .None }
+    let key: [u8; 32] = [0; 32]
+    for i in 0..32u64 { key[i] = bytes[i] }
+    .Some(key)
+}
+
+priv fn key_reply(key: Option<[u8; 32]>) -> Reply {
+    match key {
+        .Some(bytes) => {
+            let out: Vec<u8> = []
+            out.push_bytes(bytes)
+            .Data(move out)
+        },
+        .None => .Nothing,
+    }
+}
+
+priv fn on_guest(mut g: page.Guest, move call: GuestCall, data: [u8]) -> Reply needs { secure.Sodium } {
+    match move call {
+        .Start { now } => g.start(now),
+        .SocketOpen { now } => g.socket_open(now),
+        .SocketData { now } => g.socket_data(data, now),
+        .SocketClosed { now } => g.socket_closed(now),
+        .Tick { now } => g.tick(now),
+        .Leave { now } => g.leave(now),
+        .Play { now } => g.control(.Play, now),
+        .Pause { now } => g.control(.Pause, now),
+        .Seek { position, now } => g.control(.Seek(position), now),
+        .SetMedia { hash, bytes, file_name } => return .Number(g.set_media(film(hash, bytes), file_name)),
+        .SetLoading { file_name, done, total } => g.set_loading(file_name, .Some(room.Verification { bytes: done, total })),
+        .Generation => return .Number(g.generation()),
+        .PlayerStatus { now } => {
+            if (try std.json.decode_bytes<room.PlayerStatus>(data)) is .Ok(status) { g.player_status(status, now) }
+        },
+        .PlayerPrepared { token, now } => g.player_prepared(token, now),
+        .PlayerStarted { token, at, now } => g.player_started(token, at, now),
+        .PlayerMissed { token, now } => g.player_missed(token, now),
+        .PlayerError { error, now } => g.player_error(error, now),
+        .TakeOutput => return .Data(g.take_output()),
+        .TakeCommands => return .Text(std.json.encode(g.take_orders())),
+        .View => return .Text(std.json.encode(g.view())),
+        .StreamOffer { id, sdp, now } => return .Flag(g.stream_offer(id, sdp, now)),
+        .StreamStarted { hash, bytes, file_name } => return .Number(g.stream_started(room.Media { hash, bytes }, file_name)),
+        .StreamProgress => {
+            if (try std.json.decode_bytes<room.StreamProgress>(data)) is .Ok(progress) { g.stream_progress(progress) }
+        },
+        .StopStream { now } => g.stop_stream(now),
+        .RequestSubtitle { track, now } => g.request_subtitle(track, now),
+        .ResumeKey => return key_reply(g.resume_key()),
+        .ResumeWith => if key_from(data) is .Some(key) { g.resume_with(key) },
+    }
+    .Nothing
+}
+
+priv fn on_host(mut h: page.Host, move call: HostCall, data: [u8]) -> Reply needs { secure.Sodium } {
+    match move call {
+        .Start { now } => h.start(now),
+        .ControlOpen { now } => h.control_open(now),
+        .ControlData { now } => h.control_data(data, now),
+        .ControlClosed { now } => h.control_closed(now),
+        .AcceptOpen { id, now } => h.accept_open(id, now),
+        .AcceptData { id, now } => h.accept_data(id, data, now),
+        .AcceptClosed { id, now } => h.accept_closed(id, now),
+        .Tick { now } => h.tick(now),
+        .Leave { now } => h.leave(now),
+        .Play { now } => h.control(.Play, now),
+        .Pause { now } => h.control(.Pause, now),
+        .Seek { position, now } => h.control(.Seek(position), now),
+        .SetMedia { hash, bytes, file_name, now } => return .Number(h.set_media(film(hash, bytes), file_name, now)),
+        .SetLoading { file_name, done, total, now } => {
+            h.set_loading(file_name, .Some(room.Verification { bytes: done, total }), now)
+        },
+        .Generation => return .Number(h.generation()),
+        .PlayerStatus { now } => {
+            if (try std.json.decode_bytes<room.PlayerStatus>(data)) is .Ok(status) { h.player_status(status, now) }
+        },
+        .PlayerPrepared { token, now } => h.player_prepared(token, now),
+        .PlayerStarted { token, at, now } => h.player_started(token, at, now),
+        .PlayerMissed { token, now } => h.player_missed(token, now),
+        .PlayerError { error, now } => h.player_error(error, now),
+        .TakeControlOutput => return .Data(h.take_control_output()),
+        .TakeAcceptOutput { id } => return .Data(h.take_accept_output(id)),
+        .TakeCommands => return .Text(std.json.encode(h.take_orders())),
+        .View => return .Text(std.json.encode(h.view())),
+        .Room => return match h.identity().room {
+            .Some(number) => .Text(number.clone()),
+            .None => .Nothing,
+        },
+        .Secret => return .Text(h.identity().secret),
+        .Words => {
+            let words = h.identity().words
+            return .Data([words[0], words[1]])
+        },
+        .ResumeKey => return key_reply(h.resume_key()),
+        .SetStreamCapability { web_stream, web_remux, now } => h.set_stream_capability(web_stream, web_remux, now),
+        .StreamAnswer { now } => {
+            let answer = std.json.decode_bytes<room.WebStreamAnswer>(data) catch { _ => return .Flag(false) }
+            return .Flag(h.stream_answer(move answer, now))
+        },
+        .SetStreamActive { active, now } => h.set_stream_active(active, now),
+        .StopStream { id, now } => h.stop_stream(id, now),
+        .EndStream { now } => h.end_stream(now),
+        .InviteStream { invited, now } => h.invite_stream(invited, now),
+    }
+    .Nothing
+}
+
+priv fn open_guest(spec: [u8]) -> Option<page.Guest> needs { secure.Sodium } {
+    let start = (try std.json.decode_bytes<GuestStart>(spec)).ok()?
+    if (try secure.ready()).is_err() { return .None }
+    page.Guest.new(start.code, start.name)
+}
+
+priv fn open_host(spec: [u8]) -> Option<page.Host> needs { secure.Sodium } {
+    let start = (try std.json.decode_bytes<HostStart>(spec)).ok()?
+    let fresh = (try link.Identity.random()).ok()?
+    let identity = match start.secret {
+        .Some(secret) if start.words.len() == 2 => link.Identity {
+            secret: secret.clone(),
+            words: [start.words[0], start.words[1]],
+            room: start.room.clone(),
+            resume_key: match start.resume_key {
+                .Some(key) => key_from(key),
+                .None => .None,
+            },
+        },
+        _ => move fresh,
+    }
+    (try page.Host.new(start.name, move identity)).ok()
+}
+
+@export("web_guest_new")
+pub fn web_guest_new(spec: [u8], stash: u64) -> u64 {
+    provide { secure.Sodium } {
+        if move open_guest(spec) is .Some(guest) { return std.hot.box_new<page.Guest>(move guest) }
+        let _ = give(stash, .Refused(BAD_LINK))
+        0
+    }
+}
+
+@export("web_guest_free")
+pub fn web_guest_free(handle: u64) -> bool { std.hot.try_box_drop<page.Guest>(handle) }
+
+@export("web_guest")
+pub fn web_guest(handle: u64, stash: u64, call: [u8], data: [u8]) -> i32 {
+    let asked = std.json.decode_bytes<GuestCall>(call) catch { _ => return give(stash, .Refused(BAD_CALL)) }
+    let .Some(guest) = std.hot.try_box_take<page.Guest>(handle) else { return give(stash, .Refused(BAD_CALL)) }
+    provide { secure.Sodium } {
+        let reply = on_guest(mut guest, move asked, data)
+        std.hot.box_put<page.Guest>(handle, move guest)
+        give(stash, move reply)
+    }
+}
+
+@export("web_host_new")
+pub fn web_host_new(spec: [u8], stash: u64) -> u64 {
+    provide { secure.Sodium } {
+        if move open_host(spec) is .Some(host) { return std.hot.box_new<page.Host>(move host) }
+        let _ = give(stash, .Refused(NO_CRYPTO))
+        0
+    }
+}
+
+@export("web_host_free")
+pub fn web_host_free(handle: u64) -> bool { std.hot.try_box_drop<page.Host>(handle) }
+
+@export("web_host")
+pub fn web_host(handle: u64, stash: u64, call: [u8], data: [u8]) -> i32 {
+    let asked = std.json.decode_bytes<HostCall>(call) catch { _ => return give(stash, .Refused(BAD_CALL)) }
+    let .Some(host) = std.hot.try_box_take<page.Host>(handle) else { return give(stash, .Refused(BAD_CALL)) }
+    provide { secure.Sodium } {
+        let reply = on_host(mut host, move asked, data)
+        std.hot.box_put<page.Host>(handle, move host)
+        give(stash, move reply)
+    }
+}

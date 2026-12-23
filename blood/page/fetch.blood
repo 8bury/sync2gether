@@ -1,0 +1,409 @@
+namespace page
+
+pub const READ_WINDOW: u64 = 2 * 1024 * 1024
+priv const MAX_RETRIES: u64 = 3
+priv const MIN_CHUNKS: u64 = 8
+
+@derive(Copy, Eq, Show)
+pub enum FetchError {
+    BadData
+    NoTable
+    WrongTable
+    Unreadable
+    Corrupted
+}
+
+pub fn FetchError.pt_br(e: FetchError) -> str {
+    match e {
+        .BadData => "O anfitrião enviou dados de streaming inválidos.",
+        .NoTable => "O anfitrião não enviou a tabela de blocos.",
+        .WrongTable => "A tabela de blocos não confere com a do anfitrião.",
+        .Unreadable => "O anfitrião não conseguiu ler um trecho do filme.",
+        .Corrupted => "Os dados recebidos do anfitrião estão corrompidos.",
+    }
+}
+
+priv struct Slot {
+    data: Option<Vec<u8>> = .None
+    used: u64 = 0
+    seen: bool = false
+    on_disk: bool = false
+    failures: u64 = 0
+}
+
+pub struct Fetcher {
+    priv file_size: u64
+    priv chunk_size: u64
+    priv digest: str
+    priv hashes: Option<Vec<[u8; 32]>>
+    priv table: Vec<u8>
+    priv assembly: Option<room.data.Assembly>
+    priv slots: Vec<Slot>
+    priv held: u64
+    priv seen: u64
+    priv uses: u64
+    priv budget: u64
+    priv ahead: u64
+    priv in_flight: Vec<u64>
+    priv needed: Vec<u64>
+    priv verified: Vec<u32>
+    priv table_failures: u64
+    priv playhead: u64
+    priv outgoing: Vec<room.data.Request>
+    priv received: u64
+    priv error: Option<FetchError>
+}
+
+pub fn Fetcher.new(file_size: u64, chunk_size: u32, digest: str, budget_bytes: u64) -> Fetcher {
+    let size = std.num.max(chunk_size, 1)
+    let budget = std.num.max(budget_bytes / size.to_u64(), MIN_CHUNKS)
+    Fetcher {
+        file_size,
+        chunk_size: size.to_u64(),
+        digest: digest.clone(),
+        hashes: .None,
+        table: [],
+        assembly: .None,
+        slots: Vec.filled(room.chunk_count(file_size, size), Slot {}),
+        held: 0,
+        seen: 0,
+        uses: 0,
+        budget,
+        ahead: std.num.max(budget / 2, 4),
+        in_flight: [],
+        needed: [],
+        verified: [],
+        table_failures: 0,
+        playhead: 0,
+        outgoing: [.HashTable],
+        received: 0,
+        error: .None,
+    }
+}
+
+pub fn Fetcher.ready(f: Fetcher) -> bool { f.hashes.is_some() }
+
+pub fn Fetcher.error(f: Fetcher) -> Option<FetchError> { f.error }
+
+pub fn Fetcher.file_size(f: Fetcher) -> u64 { f.file_size }
+
+pub fn Fetcher.received_bytes(f: Fetcher) -> u64 { f.received }
+
+pub fn Fetcher.take_requests(mut f: Fetcher) -> Vec<room.data.Request> { std.mem.take(mut f.outgoing) }
+
+pub fn Fetcher.table(f: Fetcher) -> Option<Vec<u8>> { if f.ready() { .Some(f.table.clone()) } else { .None } }
+
+pub fn Fetcher.set_table(mut f: Fetcher, table: [u8]) -> bool {
+    let hashes = room.verify_table(table, f.digest, f.file_size, f.chunk_size.to_u32()) catch { _ => return false }
+    f.hashes = .Some(move hashes)
+    f.table = []
+    f.table.push_bytes(table)
+    f.outgoing.retain { each => each != room.data.Request.HashTable }
+    f.schedule()
+    true
+}
+
+priv fn Fetcher.saw(mut f: Fetcher, index: u64) {
+    if !f.slots[index].seen {
+        f.slots[index].seen = true
+        f.seen += 1
+    }
+}
+
+priv fn Fetcher.settle(mut f: Fetcher, index: u64) {
+    f.in_flight.retain { each => each != index }
+    f.drop_assembly(index)
+}
+
+priv fn Fetcher.drop_assembly(mut f: Fetcher, index: u64) {
+    if f.is_assembling(index) { f.assembly = .None }
+}
+
+priv fn Fetcher.is_assembling(f: Fetcher, index: u64) -> bool {
+    match f.assembly {
+        .Some(a) => a.item() == room.data.Item.Chunk(index.to_u32()),
+        .None => false,
+    }
+}
+
+pub fn Fetcher.mark_on_disk(mut f: Fetcher, indices: Vec<u32>) {
+    for each in indices {
+        let index = each.to_u64()
+        if index >= f.slots.len() { continue }
+        f.slots[index].on_disk = true
+        f.saw(index)
+        f.settle(index)
+        f.needed.retain { other => other != index }
+    }
+    f.schedule()
+}
+
+pub fn Fetcher.is_on_disk(f: Fetcher, index: u64) -> bool { index < f.slots.len() && f.slots[index].on_disk }
+
+pub fn Fetcher.unmark_on_disk(mut f: Fetcher, index: u64) {
+    if !f.is_on_disk(index) { return }
+    f.slots[index].on_disk = false
+    if f.slots[index].data.is_none() { f.need(index) }
+}
+
+pub fn Fetcher.chunk(f: Fetcher, index: u64) -> Option<Vec<u8>> {
+    if index >= f.slots.len() { return .None }
+    f.slots[index].data.clone()
+}
+
+pub fn Fetcher.take_verified(mut f: Fetcher) -> Vec<u32> { std.mem.take(mut f.verified) }
+
+pub fn Fetcher.in_flight(f: Fetcher) -> Vec<u32> { f.in_flight.map { each => each.to_u32() } }
+
+pub fn Fetcher.fail_in_flight(mut f: Fetcher, index: u64) {
+    f.settle(index)
+    if index < f.slots.len() { f.need(index) }
+}
+
+priv fn Fetcher.matches(f: Fetcher, index: u64, data: Vec<u8>) -> Option<bool> {
+    match f.hashes {
+        .Some(hashes) => .Some(room.chunk_matches(hashes[index], data)),
+        .None => .None,
+    }
+}
+
+pub fn Fetcher.hydrate(mut f: Fetcher, index: u64, move data: Vec<u8>) -> bool {
+    if index >= f.slots.len() || data.len() != f.chunk_len(index) { return false }
+    if f.matches(index, data) == .Some(false) { return false }
+    f.settle(index)
+    f.store(index, move data)
+    f.schedule()
+    true
+}
+
+pub fn Fetcher.missing_on_disk(f: Fetcher, start: u64, end_inclusive: u64) -> Option<u64> {
+    if start >= f.file_size || f.slots.is_empty() { return .None }
+    let end = std.num.max(std.num.min(end_inclusive.saturating_add(1), f.file_size), start + 1)
+    let last = std.num.min((end - 1) / f.chunk_size, f.slots.len() - 1)
+    for i in start / f.chunk_size..last + 1 {
+        if f.slots[i].on_disk && f.slots[i].data.is_none() { return .Some(i) }
+    }
+    .None
+}
+
+pub fn Fetcher.reset_transport(mut f: Fetcher) {
+    f.assembly = .None
+    f.in_flight.clear()
+    f.outgoing.clear()
+    if f.hashes.is_none() { f.outgoing.push(.HashTable) }
+    f.schedule()
+}
+
+pub fn Fetcher.on_message(mut f: Fetcher, bytes: [u8]) {
+    let fragment = room.data.decode(bytes) catch {
+        _ => {
+            f.error = .Some(.BadData)
+            return
+        }
+    }
+    match fragment.item {
+        .HashTable => f.table_fragment(fragment),
+        .Chunk(index) => f.chunk_fragment(index.to_u64(), fragment),
+        _ => {},
+    }
+}
+
+priv enum Pushed {
+    Done(Vec<u8>)
+    More
+    Broken
+}
+
+priv fn Fetcher.push(mut f: Fetcher, fragment: room.data.Fragment, max: u64) -> Pushed {
+    let taken: Option<room.data.Assembly> = std.mem.replace(mut f.assembly, .None)
+    let .Some(assembly) = move taken else { return .More }
+    match move (try assembly.push(fragment, max)) {
+        .Ok(.Some(data)) => .Done(move data),
+        .Ok(.None) => {
+            f.assembly = .Some(move assembly)
+            .More
+        },
+        .Err(_) => .Broken,
+    }
+}
+
+priv fn Fetcher.table_fragment(mut f: Fetcher, fragment: room.data.Fragment) {
+    if f.ready() { return }
+    if !fragment.ok {
+        f.error = .Some(.NoTable)
+        return
+    }
+    let going = match f.assembly {
+        .Some(a) => a.item() == room.data.Item.HashTable,
+        .None => false,
+    }
+    if fragment.offset == 0 || !going { f.assembly = .Some(room.data.Assembly.new(.HashTable)) }
+    match f.push(fragment, f.slots.len() * 32) {
+        .Done(table) => if !f.set_table(table) { f.error = .Some(.WrongTable) },
+        .More => {},
+        .Broken => {
+            f.table_failures += 1
+            if f.table_failures >= MAX_RETRIES { f.error = .Some(.WrongTable) } else { f.outgoing.push(.HashTable) }
+        },
+    }
+}
+
+priv fn Fetcher.chunk_fragment(mut f: Fetcher, index: u64, fragment: room.data.Fragment) {
+    if !f.in_flight.contains(index) { return }
+    if !fragment.ok {
+        f.in_flight.retain { each => each != index }
+        f.error = .Some(.Unreadable)
+        return
+    }
+    if fragment.offset == 0 {
+        f.assembly = .Some(room.data.Assembly.new(.Chunk(index.to_u32())))
+    } else if !f.is_assembling(index) {
+        return
+    }
+    match move f.push(fragment, f.chunk_len(index)) {
+        .Done(data) => {
+            f.in_flight.retain { each => each != index }
+            f.received += data.len()
+            if data.len() == f.chunk_len(index) && f.matches(index, data) == .Some(true) {
+                f.slots[index].failures = 0
+                if !f.verified.contains(index.to_u32()) { f.verified.push(index.to_u32()) }
+                f.store(index, data.clone())
+            } else {
+                f.retry(index)
+            }
+        },
+        .More => return,
+        .Broken => f.retry(index),
+    }
+    f.schedule()
+}
+
+priv fn Fetcher.retry(mut f: Fetcher, index: u64) {
+    f.in_flight.retain { each => each != index }
+    f.slots[index].failures += 1
+    if f.slots[index].failures >= MAX_RETRIES { f.error = .Some(.Corrupted) } else { f.need(index) }
+}
+
+priv fn Fetcher.chunk_len(f: Fetcher, index: u64) -> u64 {
+    std.num.min(f.file_size.saturating_sub(index * f.chunk_size), f.chunk_size)
+}
+
+priv fn Fetcher.touch(mut f: Fetcher, index: u64) {
+    f.uses += 1
+    f.slots[index].used = f.uses
+}
+
+priv fn Fetcher.store(mut f: Fetcher, index: u64, move data: Vec<u8>) {
+    f.saw(index)
+    f.needed.retain { each => each != index }
+    if f.slots[index].data.is_none() { f.held += 1 }
+    f.slots[index].data = .Some(move data)
+    f.touch(index)
+    let keep_from = f.playhead.saturating_sub(2)
+    let keep_to = f.playhead + f.ahead
+    while f.held > f.budget {
+        let oldest: Option<u64> = .None
+        let used = std.u64.MAX
+        for i in 0..f.slots.len() {
+            if i >= keep_from && i <= keep_to { continue }
+            if f.slots[i].data.is_some() && f.slots[i].used < used {
+                used = f.slots[i].used
+                oldest = .Some(i)
+            }
+        }
+        let .Some(victim) = oldest else { break }
+        f.slots[victim].data = .None
+        f.held -= 1
+    }
+}
+
+pub fn Fetcher.read(mut f: Fetcher, start: u64, end_inclusive: u64) -> Option<Vec<u8>> {
+    if start >= f.file_size { return .Some([]) }
+    let end = std.num.min(std.num.min(end_inclusive.saturating_add(1), f.file_size), start + READ_WINDOW)
+    let first = start / f.chunk_size
+    let last = (std.num.max(end, start + 1) - 1) / f.chunk_size
+    if first != last || first + 2 < f.slots.len() { f.playhead = first }
+    if f.slots[first].data.is_none() {
+        if !f.slots[first].on_disk { f.need(first) }
+        return .None
+    }
+    let out: Vec<u8> = []
+    out.reserve(end.saturating_sub(start))
+    for i in first..last + 1 {
+        let base = i * f.chunk_size
+        if f.slots[i].data is .Some(data) {
+            let from = start.saturating_sub(base)
+            let to = std.num.min(end.saturating_sub(base), data.len())
+            if from < to { out.push_bytes(data.view_range(from, to)) }
+        } else {
+            break
+        }
+        f.touch(i)
+    }
+    f.schedule()
+    .Some(out)
+}
+
+priv fn Fetcher.need(mut f: Fetcher, index: u64) {
+    if !f.needed.contains(index) { let _ = try f.needed.insert(0, index) }
+    let useful = f.in_flight.any { each => each >= index && each <= index + MAX_IN_FLIGHT }
+    if !f.in_flight.is_empty() && !useful {
+        f.outgoing.push(.Cancel)
+        f.in_flight.clear()
+        f.assembly = .None
+    }
+    f.schedule()
+}
+
+priv fn Fetcher.wants(f: Fetcher, index: u64) -> bool {
+    let slot = f.slots[index]
+    slot.data.is_none() && !slot.on_disk && slot.failures < MAX_RETRIES && !f.in_flight.contains(index)
+}
+
+priv fn Fetcher.next(f: Fetcher) -> Option<u64> {
+    for index in f.needed {
+        if f.wants(index) { return .Some(index) }
+    }
+    for i in f.playhead..std.num.min(f.playhead + f.ahead, f.slots.len()) {
+        if f.wants(i) { return .Some(i) }
+    }
+    .None
+}
+
+priv fn Fetcher.schedule(mut f: Fetcher) {
+    if !f.ready() { return }
+    while f.in_flight.len() < MAX_IN_FLIGHT {
+        let .Some(index) = f.next() else { break }
+        f.needed.retain { each => each != index }
+        f.in_flight.push(index)
+        f.outgoing.push(.Chunk(index.to_u32()))
+    }
+}
+
+pub fn Fetcher.progress(f: Fetcher, transfer_bps: u64, reconnecting: bool) -> room.StreamProgress {
+    let total = std.num.max(f.file_size, 1)
+    let cached: u64 = 0
+    let ranges: Vec<room.CachedRange> = []
+    for i in 0..f.slots.len() {
+        if f.slots[i].data.is_none() && !f.slots[i].on_disk { continue }
+        cached += f.chunk_len(i)
+        let start = i * f.chunk_size * RANGE_BUCKETS / total
+        let end = std.num.min((i + 1) * f.chunk_size, f.file_size) * RANGE_BUCKETS / total
+        add_range(mut ranges, start, std.num.min(std.num.max(end, start + 1), RANGE_BUCKETS))
+    }
+    let ahead: u64 = 0
+    for i in f.playhead..f.slots.len() {
+        if f.slots[i].data.is_none() && !f.slots[i].on_disk { break }
+        ahead += f.chunk_len(i)
+    }
+    room.StreamProgress {
+        cached_bytes: std.num.min(cached, f.file_size),
+        total_bytes: f.file_size,
+        transfer_bps,
+        link_bps: .None,
+        buffered_ahead_bytes: std.num.min(ahead, f.file_size),
+        reconnecting,
+        complete: !f.slots.is_empty() && f.seen >= f.slots.len(),
+        cached_ranges: move ranges,
+    }
+}

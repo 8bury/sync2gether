@@ -1,0 +1,70 @@
+namespace web
+
+priv const NOTHING: i32 = -1
+priv const REFUSED: i32 = -2
+
+priv enum Reply {
+    Nothing
+    Number(u64)
+    Flag(bool)
+    Data(Vec<u8>)
+    Text(str)
+    Refused(str)
+}
+
+priv fn bytes_of(text: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push_str(text)
+    out
+}
+
+priv fn words_of(list: Vec<u32>) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(list.len() * 4)
+    for each in list { out.push_u32_le(each) }
+    out
+}
+
+priv fn maybe(data: Option<Vec<u8>>) -> Reply {
+    match data {
+        .Some(bytes) => .Data(bytes.clone()),
+        .None => .Nothing,
+    }
+}
+
+priv fn keep(stash: u64, move bytes: Vec<u8>) -> i32 {
+    let len = bytes.len().to_i32()
+    let .Some(_) = std.hot.try_box_take<Vec<u8>>(stash) else { return NOTHING }
+    std.hot.box_put<Vec<u8>>(stash, move bytes)
+    len
+}
+
+priv fn give(stash: u64, move reply: Reply) -> i32 {
+    match move reply {
+        .Nothing => NOTHING,
+        .Number(n) => std.num.min(n, 0x7fff_ffff).to_i32(),
+        .Flag(yes) => if yes { 1 } else { 0 },
+        .Data(bytes) => keep(stash, move bytes),
+        .Text(text) => keep(stash, bytes_of(text)),
+        .Refused(text) => REFUSED - keep(stash, bytes_of(text)),
+    }
+}
+
+@export("web_stash_new")
+pub fn web_stash_new() -> u64 { std.hot.box_new<Vec<u8>>([]) }
+
+@export("web_stash_read")
+pub fn web_stash_read(stash: u64, mut out: [u8]) -> u32 {
+    let .Some(bytes) = std.hot.try_box_take<Vec<u8>>(stash) else { return 0 }
+    let len = std.num.min(bytes.len(), out.len())
+    for i in 0..len { out[i] = bytes[i] }
+    std.hot.box_put<Vec<u8>>(stash, [])
+    len.to_u32()
+}
+
+@export("web_stash_len")
+pub fn web_stash_len(stash: u64) -> u32 {
+    let .Some(bytes) = std.hot.try_box_take<Vec<u8>>(stash) else { return 0 }
+    let len = bytes.len().to_u32()
+    std.hot.box_put<Vec<u8>>(stash, move bytes)
+    len
+}

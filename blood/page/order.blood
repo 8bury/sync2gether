@@ -1,0 +1,77 @@
+namespace page
+
+pub const HEARTBEAT_MS: f64 = 200.0
+pub const CORRECT_MS: f64 = 20.0
+priv const NEVER: f64 = -1.0e300
+
+priv const RECONNECTED: str = "Conexão restabelecida. Aperte reproduzir para continuar."
+priv const START_CANCELLED: str = "Início cancelado. A sessão está pausada; tente reproduzir novamente."
+priv const START_TIMEOUT: str = "Não foi possível começar juntos. A sessão está pausada; tente novamente."
+
+@std.Json(tag: "kind", rename_all: "snake_case")
+@derive(std.Json)
+pub enum Order {
+    Connect { at: f64 }
+    Close
+    ConnectControl { at: f64 }
+    CloseControl
+    OpenAccept { id: u64 }
+    CloseAccept { id: u64 }
+    Prepare { token: u64, position: f64 }
+    Schedule { token: u64, at: f64 }
+    Pause { paused: bool }
+    Seek { position: f64 }
+    Speed { speed: f64 }
+    StreamAnswer { answer: room.WebStreamAnswer }
+    StreamStopped { id: u64, ended: bool }
+    SubtitleReceived { name: str, vtt: str, @std.Json(omit_empty: true) track: Option<u8> }
+    SubtitleCleared
+    SubtitleFailed { track: u8 }
+    WebStreamOffer { id: u64, sdp: str }
+    StreamStop { id: u64 }
+}
+
+priv fn player_order(command: room.PlayerCommand) -> Order {
+    match command {
+        .Prepare { token, position } => .Prepare { token, position },
+        .Schedule { token, at_ms } => .Schedule { token, at: at_ms },
+        .Pause { paused } => .Pause { paused },
+        .Seek { position } => .Seek { position },
+        .Speed { speed } => .Speed { speed },
+    }
+}
+
+priv fn known_name(name: Option<str>) -> Option<str> {
+    match name {
+        .Some(text) if room.valid_file_name(text) => .Some(text.clone()),
+        _ => .None,
+    }
+}
+
+priv fn known_media(media: Option<room.Media>) -> Option<room.Media> {
+    match media {
+        .Some(film) if film.valid() => .Some(film.clone()),
+        _ => .None,
+    }
+}
+
+priv fn known_check(check: Option<room.Verification>) -> Option<room.Verification> {
+    match check {
+        .Some(seen) if seen.valid() => .Some(seen),
+        _ => .None,
+    }
+}
+
+@derive(Copy)
+priv struct Moving {
+    preparing: bool = false
+    scheduled: bool = false
+    starting: bool = false
+}
+
+priv fn moving(state: room.Snapshot) -> Moving {
+    match state.transition {
+        .Some(t) => Moving { preparing: t.start_at_ms.is_none(), scheduled: t.start_at_ms.is_some(), starting: t.resume },
+        .None => Moving {},
+    }
+}

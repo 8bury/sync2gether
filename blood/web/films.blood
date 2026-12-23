@@ -1,0 +1,385 @@
+namespace web
+
+pub shareable extern service Browser {
+    fn film_read(slot: u32, at: f64, mut out: [u8]) -> u32 = "web_film_read"
+}
+
+priv layer FromPage(slot: u32, bytes: u64): remux.Film needs { Browser } {
+    fn size() -> u64 { bytes }
+    fn read(at: u64, len: u64) -> Vec<u8> {
+        if at >= bytes { return [] }
+        let want = std.num.min(len, bytes - at)
+        let out: Vec<u8> = Vec.zeroed_u8(want)
+        let got = Browser.film_read(slot, at.to_f64(), mut out.slice_mut(0, want))
+        out.truncate(got.to_u64())
+        out
+    }
+}
+
+@std.Json(tag: "kind", rename_all: "snake_case")
+@derive(std.Json)
+priv enum FetchCall {
+    OnMessage
+    TakeRequests
+    Read { start: u64, end: u64 }
+    Ready
+    Error
+    ResetTransport
+    Progress { transfer_bps: u64, reconnecting: bool }
+    SetHashTable
+    HashTableBytes
+    MarkDiskCached { indices: Vec<u32> }
+    IsDiskCached { index: u64 }
+    UnmarkDiskCached { index: u64 }
+    HydrateChunk { index: u64 }
+    TakeVerifiedIndices
+    GetChunk { index: u64 }
+    MissingDiskChunk { start: u64, end: u64 }
+    InFlightIndices
+    FailInFlight { index: u64 }
+    FileSize
+    ReceivedBytes
+}
+
+@std.Json(tag: "kind", rename_all: "snake_case")
+@derive(std.Json)
+priv enum ServeCall {
+    OnRequest
+    NextAction
+    ProvideChunk { index: u32 }
+    FailChunk { index: u32 }
+    ProvideMseIndex
+    FailMseIndex
+    ProvideMseInit { track: u8 }
+    FailMseInit { track: u8 }
+    ProvideMseSegment { track: u8, segment: u32 }
+    FailMseSegment { track: u8, segment: u32 }
+    TakeFragment
+    HasOutgoing
+    SentBytes
+    UniqueChunks
+    TotalChunks
+}
+
+@std.Json(tag: "kind", rename_all: "snake_case")
+@derive(std.Json)
+priv enum PlanCall {
+    Len
+    Playhead
+    SegmentAt { seconds: f64 }
+    SetPrefetch { enabled: bool }
+    SetPlayhead { seconds: f64 }
+    Seek { seconds: f64 }
+    NextRequests
+    InFlight
+    IsInFlight { segment: u64 }
+    IsStored { segment: u64 }
+    Received { segment: u64, bytes: u64 }
+    Forget { segment: u64 }
+    Failed { segment: u64 }
+    Cancel
+    SwitchTrack
+    SetBudget { budget: u64 }
+    Complete
+    WaitSeconds { position: f64, transfer_bps: u64 }
+    Progress { total_bytes: u64, transfer_bps: u64, reconnecting: bool }
+}
+
+@derive(std.Json)
+priv struct FetchStart {
+    file_size: u64
+    chunk_size: u32
+    digest: str
+    budget: u64
+}
+
+priv struct Hashing {
+    work: Option<room.Identifier>
+    digest: str
+    table: Vec<u8>
+}
+
+priv struct Remuxing {
+    slot: u32
+    bytes: u64
+    remuxer: remux.Remuxer
+}
+
+priv fn owned(data: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push_bytes(data)
+    out
+}
+
+priv fn float(value: f64) -> Reply {
+    let out: Vec<u8> = []
+    out.push_u64_le(value.to_bits())
+    .Data(move out)
+}
+
+priv fn on_fetcher(mut f: page.Fetcher, call: FetchCall, data: [u8]) -> Reply {
+    match call {
+        .OnMessage => f.on_message(data),
+        .TakeRequests => {
+            let out: Vec<u8> = []
+            for request in f.take_requests() { out.push_bytes(request.encode()) }
+            return .Data(move out)
+        },
+        .Read { start, end } => return maybe(f.read(start, end)),
+        .Ready => return .Flag(f.ready()),
+        .Error => return match f.error() {
+            .Some(error) => .Text(error.pt_br()),
+            .None => .Nothing,
+        },
+        .ResetTransport => f.reset_transport(),
+        .Progress { transfer_bps, reconnecting } => return .Text(std.json.encode(f.progress(transfer_bps, reconnecting))),
+        .SetHashTable => return .Flag(f.set_table(data)),
+        .HashTableBytes => return maybe(f.table()),
+        .MarkDiskCached { indices } => f.mark_on_disk(indices),
+        .IsDiskCached { index } => return .Flag(f.is_on_disk(index)),
+        .UnmarkDiskCached { index } => f.unmark_on_disk(index),
+        .HydrateChunk { index } => return .Flag(f.hydrate(index, owned(data))),
+        .TakeVerifiedIndices => return .Data(words_of(f.take_verified())),
+        .GetChunk { index } => return maybe(f.chunk(index)),
+        .MissingDiskChunk { start, end } => return match f.missing_on_disk(start, end) {
+            .Some(index) => .Number(index),
+            .None => .Nothing,
+        },
+        .InFlightIndices => return .Data(words_of(f.in_flight())),
+        .FailInFlight { index } => f.fail_in_flight(index),
+        .FileSize => return float(f.file_size().to_f64()),
+        .ReceivedBytes => return float(f.received_bytes().to_f64()),
+    }
+    .Nothing
+}
+
+priv fn on_server(mut s: page.Server, call: ServeCall, data: [u8]) -> Reply {
+    match call {
+        .OnRequest => { s.on_request(data) catch { error => return .Refused(error.pt_br()) } },
+        .NextAction => return match s.next_task() {
+            .Some(task) => .Text(std.json.encode(task)),
+            .None => .Text("null"),
+        },
+        .ProvideChunk { index } => s.provide(.Chunk(index), owned(data)),
+        .FailChunk { index } => s.refuse(.Chunk(index)),
+        .ProvideMseIndex => s.provide(.MseIndex, owned(data)),
+        .FailMseIndex => s.refuse(.MseIndex),
+        .ProvideMseInit { track } => s.provide(.MseInit(track), owned(data)),
+        .FailMseInit { track } => s.refuse(.MseInit(track)),
+        .ProvideMseSegment { track, segment } => s.provide(.MseSegment { track, segment }, owned(data)),
+        .FailMseSegment { track, segment } => s.refuse(.MseSegment { track, segment }),
+        .TakeFragment => return maybe(s.take_fragment()),
+        .HasOutgoing => return .Flag(s.has_outgoing()),
+        .SentBytes => return float(s.sent_bytes().to_f64()),
+        .UniqueChunks => return .Number(s.unique_chunks()),
+        .TotalChunks => return .Number(s.total_chunks()),
+    }
+    .Nothing
+}
+
+priv fn on_plan(mut p: page.Plan, call: PlanCall) -> Reply {
+    match call {
+        .Len => return .Number(p.len()),
+        .Playhead => return .Number(p.playhead()),
+        .SegmentAt { seconds } => return .Number(p.segment_at(seconds)),
+        .SetPrefetch { enabled } => p.set_prefetch(enabled),
+        .SetPlayhead { seconds } => p.set_playhead(seconds),
+        .Seek { seconds } => return .Flag(p.seek(seconds)),
+        .NextRequests => return .Data(words_of(p.next_requests())),
+        .InFlight => return .Number(p.in_flight()),
+        .IsInFlight { segment } => return .Flag(p.is_in_flight(segment)),
+        .IsStored { segment } => return .Flag(p.is_stored(segment)),
+        .Received { segment, bytes } => return .Data(words_of(p.received(segment, bytes))),
+        .Forget { segment } => p.forget(segment),
+        .Failed { segment } => p.failed(segment),
+        .Cancel => p.cancel(),
+        .SwitchTrack => p.switch_track(),
+        .SetBudget { budget } => return .Data(words_of(p.set_budget(budget))),
+        .Complete => return .Flag(p.complete()),
+        .WaitSeconds { position, transfer_bps } => return match p.wait_seconds(position, transfer_bps) {
+            .Some(seconds) => float(seconds),
+            .None => .Nothing,
+        },
+        .Progress { total_bytes, transfer_bps, reconnecting } => {
+            return .Text(std.json.encode(p.progress(total_bytes, transfer_bps, reconnecting)))
+        },
+    }
+    .Nothing
+}
+
+@export("web_fetcher_new")
+pub fn web_fetcher_new(spec: [u8], stash: u64) -> u64 {
+    let s = std.json.decode_bytes<FetchStart>(spec) catch {
+        _ => {
+            let _ = give(stash, .Refused(BAD_CALL))
+            return 0
+        }
+    }
+    std.hot.box_new<page.Fetcher>(page.Fetcher.new(s.file_size, s.chunk_size, s.digest, s.budget))
+}
+
+@export("web_fetcher_free")
+pub fn web_fetcher_free(handle: u64) -> bool { std.hot.try_box_drop<page.Fetcher>(handle) }
+
+@export("web_fetcher")
+pub fn web_fetcher(handle: u64, stash: u64, call: [u8], data: [u8]) -> i32 {
+    let asked = std.json.decode_bytes<FetchCall>(call) catch { _ => return give(stash, .Refused(BAD_CALL)) }
+    let .Some(fetcher) = std.hot.try_box_take<page.Fetcher>(handle) else { return give(stash, .Refused(BAD_CALL)) }
+    let reply = on_fetcher(mut fetcher, asked, data)
+    std.hot.box_put<page.Fetcher>(handle, move fetcher)
+    give(stash, move reply)
+}
+
+@export("web_server_new")
+pub fn web_server_new(file_size: f64, chunk_size: u32, table: [u8], remuxes: bool) -> u64 {
+    std.hot.box_new<page.Server>(page.Server.new(file_size.to_u64(), chunk_size, owned(table), remuxes))
+}
+
+@export("web_server_free")
+pub fn web_server_free(handle: u64) -> bool { std.hot.try_box_drop<page.Server>(handle) }
+
+@export("web_server")
+pub fn web_server(handle: u64, stash: u64, call: [u8], data: [u8]) -> i32 {
+    let asked = std.json.decode_bytes<ServeCall>(call) catch { _ => return give(stash, .Refused(BAD_CALL)) }
+    let .Some(server) = std.hot.try_box_take<page.Server>(handle) else { return give(stash, .Refused(BAD_CALL)) }
+    let reply = on_server(mut server, asked, data)
+    std.hot.box_put<page.Server>(handle, move server)
+    give(stash, move reply)
+}
+
+@export("web_plan_new")
+pub fn web_plan_new(index: [u8], budget: f64, stash: u64) -> u64 {
+    let plan = page.Plan.from_index(index, budget.to_u64()) catch {
+        error => {
+            let _ = give(stash, .Refused(error.pt_br()))
+            return 0
+        }
+    }
+    std.hot.box_new<page.Plan>(move plan)
+}
+
+@export("web_plan_free")
+pub fn web_plan_free(handle: u64) -> bool { std.hot.try_box_drop<page.Plan>(handle) }
+
+@export("web_plan")
+pub fn web_plan(handle: u64, stash: u64, call: [u8]) -> i32 {
+    let asked = std.json.decode_bytes<PlanCall>(call) catch { _ => return give(stash, .Refused(BAD_CALL)) }
+    let .Some(plan) = std.hot.try_box_take<page.Plan>(handle) else { return give(stash, .Refused(BAD_CALL)) }
+    let reply = on_plan(mut plan, asked)
+    std.hot.box_put<page.Plan>(handle, move plan)
+    give(stash, move reply)
+}
+
+@export("web_hasher_new")
+pub fn web_hasher_new() -> u64 {
+    std.hot.box_new<Hashing>(Hashing { work: .Some(room.Identifier.new(room.CHUNK_SIZE)), digest: "", table: [] })
+}
+
+@export("web_hasher_free")
+pub fn web_hasher_free(handle: u64) -> bool { std.hot.try_box_drop<Hashing>(handle) }
+
+@export("web_chunk_size")
+pub fn web_chunk_size() -> u32 { room.CHUNK_SIZE }
+
+@export("web_hasher_update")
+pub fn web_hasher_update(handle: u64, data: [u8]) {
+    let .Some(h) = std.hot.try_box_take<Hashing>(handle) else { return }
+    let taken: Option<room.Identifier> = std.mem.replace(mut h.work, .None)
+    if move taken is .Some(work) {
+        work.update(data)
+        h.work = .Some(move work)
+    }
+    std.hot.box_put<Hashing>(handle, move h)
+}
+
+@export("web_hasher_finish")
+pub fn web_hasher_finish(handle: u64, stash: u64) -> i32 {
+    let .Some(h) = std.hot.try_box_take<Hashing>(handle) else { return NOTHING }
+    let reply: Reply = .Text("null")
+    let taken: Option<room.Identifier> = std.mem.replace(mut h.work, .None)
+    if move taken is .Some(work) {
+        let (media, hashes) = room.Identifier.finish(move work)
+        h.digest = room.table_digest(hashes)
+        for hash in hashes { h.table.push_bytes(hash) }
+        reply = .Text(std.json.encode(media))
+    }
+    std.hot.box_put<Hashing>(handle, move h)
+    give(stash, move reply)
+}
+
+@export("web_hasher_take")
+pub fn web_hasher_take(handle: u64, stash: u64, digest: bool) -> i32 {
+    let .Some(h) = std.hot.try_box_take<Hashing>(handle) else { return NOTHING }
+    let reply: Reply = if digest { .Text(h.digest.clone()) } else { .Data(std.mem.take(mut h.table)) }
+    std.hot.box_put<Hashing>(handle, move h)
+    give(stash, move reply)
+}
+
+@export("web_remuxer_open")
+pub fn web_remuxer_open(slot: u32, size: f64, stash: u64) -> u64 {
+    let bytes = size.to_u64()
+    provide { Browser, FromPage(slot, bytes) } {
+        let remuxer = remux.Remuxer.open() catch {
+            error => {
+                let _ = give(stash, .Refused(std.json.encode(error)))
+                return 0
+            }
+        }
+        std.hot.box_new<Remuxing>(Remuxing { slot, bytes, remuxer: move remuxer })
+    }
+}
+
+@export("web_remuxer_free")
+pub fn web_remuxer_free(handle: u64) -> bool { std.hot.try_box_drop<Remuxing>(handle) }
+
+@export("web_remuxer_about")
+pub fn web_remuxer_about(handle: u64, stash: u64, what: u32) -> i32 {
+    let .Some(r) = std.hot.try_box_take<Remuxing>(handle) else { return NOTHING }
+    let reply: Reply = match what {
+        0 => .Text(std.json.encode(r.remuxer.mse())),
+        1 => .Text(std.json.encode(r.remuxer.skipped_audio())),
+        _ => .Data(r.remuxer.index()),
+    }
+    std.hot.box_put<Remuxing>(handle, move r)
+    give(stash, move reply)
+}
+
+priv fn cooked(made: Result<Vec<u8>, remux.Failure>) -> Reply {
+    match made {
+        .Ok(bytes) => .Data(bytes.clone()),
+        .Err(error) => .Refused(error.pt_br()),
+    }
+}
+
+@export("web_remuxer_init")
+pub fn web_remuxer_init(handle: u64, stash: u64, track: u32) -> i32 {
+    let .Some(r) = std.hot.try_box_take<Remuxing>(handle) else { return NOTHING }
+    let reply = cooked(try r.remuxer.init(track.to_u8()))
+    std.hot.box_put<Remuxing>(handle, move r)
+    give(stash, move reply)
+}
+
+@export("web_remuxer_segment")
+pub fn web_remuxer_segment(handle: u64, stash: u64, track: u32, segment: u32) -> i32 {
+    let .Some(r) = std.hot.try_box_take<Remuxing>(handle) else { return NOTHING }
+    provide { Browser, FromPage(r.slot, r.bytes) } {
+        let reply = cooked(try r.remuxer.segment(track.to_u8(), segment))
+        std.hot.box_put<Remuxing>(handle, move r)
+        give(stash, move reply)
+    }
+}
+
+@export("web_subtitle_parse")
+pub fn web_subtitle_parse(bytes: [u8], stash: u64) -> i32 {
+    match (try room.subtitle.from_bytes(bytes)) {
+        .Ok(vtt) => give(stash, .Text(vtt.clone())),
+        .Err(.TooLarge) => give(stash, .Refused("A legenda é grande demais (limite de 1 MiB).")),
+        .Err(_) => give(stash, .Refused("Não foi possível ler esta legenda. Escolha um arquivo .srt ou .vtt válido.")),
+    }
+}
+
+@export("web_subtitle_shift")
+pub fn web_subtitle_shift(vtt: [u8], delay_ms: i32, stash: u64) -> i32 {
+    let text = std.bytes.to_str(vtt) catch { _ => return give(stash, .Refused(BAD_CALL)) }
+    give(stash, .Text(room.subtitle.shift(text, delay_ms.to_i64())))
+}

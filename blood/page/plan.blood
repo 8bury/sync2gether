@@ -1,0 +1,292 @@
+namespace page
+
+pub const MAX_IN_FLIGHT: u64 = 3
+pub const NEED_AHEAD: u64 = 8
+pub const KEEP_BEHIND: u64 = 2
+pub const MIN_BUDGET: u64 = 32 * 1024 * 1024
+priv const WAIT_MARGIN: f64 = 1.15
+priv const RANGE_BUCKETS: u64 = 1000
+priv const MAX_RANGES: u64 = 64
+
+@derive(Copy, Eq, Show)
+pub enum PlanError {
+    Empty
+    Invalid
+}
+
+pub fn PlanError.pt_br(e: PlanError) -> str {
+    match e {
+        .Empty => "O índice de busca do filme está vazio.",
+        .Invalid => "O índice de busca do filme é inválido.",
+    }
+}
+
+pub struct Plan {
+    priv segments: Vec<room.data.MseSegmentInfo>
+    priv total_ms: u64
+    priv stored: Vec<Option<u64>>
+    priv count: u64
+    priv bytes: u64
+    priv budget: u64
+    priv in_flight: Vec<u64>
+    priv playhead: u64
+    priv prefetch: bool
+    priv sampled_bytes: u64
+    priv sampled_ms: u64
+}
+
+priv fn add_range(mut out: Vec<room.CachedRange>, start: u64, end: u64) {
+    let n = out.len()
+    if n > 0 && (start <= out[n - 1].end || n >= MAX_RANGES) {
+        out[n - 1].end = std.num.max(out[n - 1].end.to_u64(), end).to_u16()
+    } else {
+        out.push(room.CachedRange { start: start.to_u16(), end: end.to_u16() })
+    }
+}
+
+pub fn Plan.new(move segments: Vec<room.data.MseSegmentInfo>, budget: u64) -> Plan fails { PlanError } {
+    if segments.is_empty() { fail .Empty }
+    let last = segments[segments.len() - 1]
+    let count = segments.len()
+    Plan {
+        segments: move segments,
+        total_ms: std.num.max(last.start_ms.saturating_add(last.duration_ms.to_u64()), 1),
+        stored: Vec.filled(count, .None),
+        count: 0,
+        bytes: 0,
+        budget: std.num.max(budget, MIN_BUDGET),
+        in_flight: [],
+        playhead: 0,
+        prefetch: true,
+        sampled_bytes: 0,
+        sampled_ms: 0,
+    }
+}
+
+pub fn Plan.from_index(index: [u8], budget: u64) -> Plan fails { PlanError } {
+    let segments = room.data.decode_mse_index(index) catch { _ => fail PlanError.Invalid }
+    Plan.new(move segments, budget)?
+}
+
+pub fn Plan.len(p: Plan) -> u64 { p.segments.len() }
+
+pub fn Plan.playhead(p: Plan) -> u64 { p.playhead }
+
+pub fn Plan.budget(p: Plan) -> u64 { p.budget }
+
+pub fn Plan.stored_bytes(p: Plan) -> u64 { p.bytes }
+
+pub fn Plan.stored_count(p: Plan) -> u64 { p.count }
+
+pub fn Plan.segment_at(p: Plan, seconds: f64) -> u64 {
+    let ms = seconds.max(0.0) * 1000.0
+    let low: u64 = 0
+    let high = p.segments.len()
+    while low < high {
+        let middle = (low + high) / 2
+        if p.segments[middle].start_ms.to_f64() <= ms { low = middle + 1 } else { high = middle }
+    }
+    low.saturating_sub(1)
+}
+
+pub fn Plan.set_prefetch(mut p: Plan, enabled: bool) { p.prefetch = enabled }
+
+pub fn Plan.set_playhead(mut p: Plan, seconds: f64) { p.playhead = p.segment_at(seconds) }
+
+pub fn Plan.is_in_flight(p: Plan, segment: u64) -> bool { p.in_flight.contains(segment) }
+
+pub fn Plan.is_stored(p: Plan, segment: u64) -> bool { segment < p.stored.len() && p.stored[segment].is_some() }
+
+pub fn Plan.in_flight(p: Plan) -> u64 { p.in_flight.len() }
+
+pub fn Plan.seek(mut p: Plan, seconds: f64) -> bool {
+    p.set_playhead(seconds)
+    let target = p.playhead
+    if p.is_stored(target) || p.in_flight.is_empty() { return false }
+    if p.in_flight[0] == target || (p.in_flight.len() > 1 && p.in_flight[1] == target) { return false }
+    p.in_flight.clear()
+    true
+}
+
+pub fn Plan.next_requests(mut p: Plan) -> Vec<u32> {
+    let out: Vec<u32> = []
+    while p.in_flight.len() < MAX_IN_FLIGHT {
+        let .Some(segment) = p.candidate() else { break }
+        p.in_flight.push(segment)
+        out.push(segment.to_u32())
+    }
+    out
+}
+
+pub fn Plan.failed(mut p: Plan, segment: u64) { p.in_flight.retain { each => each != segment } }
+
+pub fn Plan.cancel(mut p: Plan) { p.in_flight.clear() }
+
+pub fn Plan.received(mut p: Plan, segment: u64, bytes: u64) -> Vec<u32> {
+    if segment >= p.len() { return [] }
+    p.failed(segment)
+    p.forget(segment)
+    p.stored[segment] = .Some(bytes)
+    p.count += 1
+    p.bytes = p.bytes.saturating_add(bytes)
+    p.sampled_bytes = p.sampled_bytes.saturating_add(bytes)
+    p.sampled_ms += p.length(segment)
+    p.evict()
+}
+
+pub fn Plan.forget(mut p: Plan, segment: u64) {
+    if segment >= p.len() { return }
+    if p.stored[segment] is .Some(bytes) {
+        p.bytes = p.bytes.saturating_sub(bytes)
+        p.count -= 1
+        p.stored[segment] = .None
+    }
+}
+
+pub fn Plan.switch_track(mut p: Plan) {
+    p.stored = Vec.filled(p.len(), .None)
+    p.count = 0
+    p.bytes = 0
+    p.in_flight.clear()
+}
+
+pub fn Plan.set_budget(mut p: Plan, budget: u64) -> Vec<u32> {
+    p.budget = std.num.max(budget, MIN_BUDGET)
+    p.evict()
+}
+
+pub fn Plan.complete(p: Plan) -> bool { p.count == p.len() }
+
+pub fn Plan.wait_seconds(p: Plan, position: f64, transfer_bps: u64) -> Option<f64> {
+    let missing: u64 = 0
+    let bytes: u64 = 0
+    let ahead: u64 = 0
+    for i in p.segment_at(position)..p.len() {
+        match p.stored[i] {
+            .Some(size) => ahead += size,
+            .None => {
+                missing += 1
+                bytes += p.estimate(i) ?? 0
+            },
+        }
+    }
+    if missing == 0 { return .Some(0.0) }
+    if transfer_bps == 0 || p.sampled_ms == 0 { return .None }
+    let needed = bytes.to_f64() * WAIT_MARGIN
+    let remaining = (p.total_ms.to_f64() / 1000.0 - position.max(0.0)).max(0.0)
+    let during = transfer_bps.to_f64() / 8.0 * remaining
+    if ahead.to_f64() + needed - during > p.budget.to_f64() { return .Some(std.f64.INFINITY) }
+    .Some((needed * 8.0 / transfer_bps.to_f64() - remaining).max(0.0))
+}
+
+priv fn scale(value: u64, part: u64, whole: u64) -> u64 {
+    let divided: Option<(u64, u64)> = try std.u64.div_rem_wide(std.u64.mul_wide(value, part), whole)
+    let .Some((quotient, _)) = divided else { return std.u64.MAX }
+    quotient
+}
+
+priv fn share(total: u64, part: u64, whole: u64) -> u64 {
+    std.num.min(scale(total, part, whole), total)
+}
+
+pub fn Plan.progress(p: Plan, total_bytes: u64, transfer_bps: u64, reconnecting: bool) -> room.StreamProgress {
+    let stored_ms: u64 = 0
+    let ranges: Vec<room.CachedRange> = []
+    for i in 0..p.len() {
+        if p.stored[i].is_none() { continue }
+        let info = p.segments[i]
+        let length = info.duration_ms.to_u64()
+        stored_ms += length
+        let start = std.num.min(info.start_ms * RANGE_BUCKETS / p.total_ms, 999)
+        let end = ((info.start_ms + length) * RANGE_BUCKETS + p.total_ms - 1) / p.total_ms
+        add_range(mut ranges, start, std.num.min(std.num.max(end, start + 1), RANGE_BUCKETS))
+    }
+    let ahead_ms: u64 = 0
+    let next = p.playhead
+    while p.is_stored(next) {
+        ahead_ms += p.length(next)
+        next += 1
+    }
+    room.StreamProgress {
+        cached_bytes: share(total_bytes, stored_ms, p.total_ms),
+        total_bytes,
+        transfer_bps,
+        link_bps: .None,
+        buffered_ahead_bytes: share(total_bytes, ahead_ms, p.total_ms),
+        reconnecting,
+        complete: p.complete(),
+        cached_ranges: move ranges,
+    }
+}
+
+priv fn Plan.length(p: Plan, segment: u64) -> u64 { p.segments[segment].duration_ms.to_u64() }
+
+priv fn Plan.estimate(p: Plan, segment: u64) -> Option<u64> {
+    if p.sampled_ms == 0 { return .None }
+    .Some(std.num.max(scale(p.sampled_bytes, p.length(segment), p.sampled_ms), 1))
+}
+
+priv fn Plan.is_missing(p: Plan, segment: u64) -> bool { p.stored[segment].is_none() && !p.in_flight.contains(segment) }
+
+priv fn Plan.need_end(p: Plan) -> u64 { std.num.min(p.playhead + NEED_AHEAD, p.len()) }
+
+priv fn Plan.floor(p: Plan) -> u64 { p.playhead.saturating_sub(KEEP_BEHIND) }
+
+priv fn Plan.fits(p: Plan, held: u64, segment: u64) -> Option<u64> {
+    let total = held.saturating_add(p.estimate(segment)?)
+    for each in p.in_flight { total = total.saturating_add(p.estimate(each) ?? 0) }
+    if total <= p.budget { .Some(segment) } else { .None }
+}
+
+priv fn Plan.candidate(p: Plan) -> Option<u64> {
+    let need_end = p.need_end()
+    for i in p.playhead..need_end {
+        if p.is_missing(i) { return .Some(i) }
+    }
+    if !p.prefetch { return .None }
+    for i in need_end..p.len() {
+        if !p.is_missing(i) { continue }
+        let kept: u64 = 0
+        for j in p.floor()..p.len() { kept += p.stored[j] ?? 0 }
+        return p.fits(kept, i)
+    }
+    let i = p.playhead
+    while i > 0 {
+        i -= 1
+        if p.is_missing(i) { return p.fits(p.bytes, i) }
+    }
+    .None
+}
+
+priv fn Plan.evict(mut p: Plan) -> Vec<u32> {
+    let out: Vec<u32> = []
+    while p.bytes > p.budget {
+        let .Some(victim) = p.victim() else { break }
+        p.forget(victim)
+        out.push(victim.to_u32())
+    }
+    out
+}
+
+priv fn Plan.victim(p: Plan) -> Option<u64> {
+    for i in 0..p.floor() {
+        if p.stored[i].is_some() { return .Some(i) }
+    }
+    let i = p.len()
+    while i > p.need_end() {
+        i -= 1
+        if p.stored[i].is_some() { return .Some(i) }
+    }
+    if p.count <= 2 { return .None }
+    let best: Option<u64> = .None
+    let far: u64 = 0
+    for i in p.floor()..p.need_end() {
+        if p.stored[i].is_none() || i == p.playhead || i == p.playhead + 1 { continue }
+        let distance = if i > p.playhead { i - p.playhead } else { p.playhead - i }
+        if distance >= far {
+            far = distance
+            best = .Some(i)
+        }
+    }
+    best
+}

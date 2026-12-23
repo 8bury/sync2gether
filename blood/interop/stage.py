@@ -73,9 +73,9 @@ def until(name, seen, limit=8.0):
     return None
 
 
-def start_relay():
+def start_relay(*more):
     os.makedirs(out, exist_ok=True)
-    return subprocess.Popen([f"{root}/.cache/out/relay", "--listen", f"127.0.0.1:{port}"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return subprocess.Popen([f"{root}/.cache/out/relay", "--listen", f"127.0.0.1:{port}", *more], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 def copied():

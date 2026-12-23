@@ -252,7 +252,7 @@ priv fn Guest.end_stream(mut g: Guest) {
     if was { let _ = g.set_media(.None, .None) }
 }
 
-priv fn Guest.stream_id(g: Guest) -> Option<u64> {
+fn Guest.stream_id(g: Guest) -> Option<u64> {
     match g.stream {
         .Some(stream) => .Some(stream.id),
         .None => .None,
@@ -269,7 +269,7 @@ priv fn Guest.swapped_film(g: Guest, message: room.Message) -> Option<u64> {
     .None
 }
 
-priv fn Guest.on_event(mut g: Guest, move event: link.GuestEvent) needs { secure.Sodium } {
+fn Guest.on_event(mut g: Guest, move event: link.GuestEvent) needs { secure.Sodium } {
     match move event {
         .Connected { peer } => {
             g.reconnecting = false

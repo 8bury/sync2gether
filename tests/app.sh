@@ -11,18 +11,27 @@ if [ -z "${SKIP_BUILD:-}" ]; then
   (cd "$root/blood" && blood build relay.main -o "$root/.cache/out/relay" </dev/null &&
     blood build app.main -o "$root/.cache/out/app" </dev/null)
 fi
+episodes=$root/.cache/episodes
+bash "$here/episodes-films.sh" "$episodes"
+mkdir -p "$root/.cache/app-tests"
 status=0
-pids=()
 port=47391
-for script in app stream; do
-  mkdir -p "$root/.cache/app-tests"
-  timeout 50 bash "$root/scripts/headless.sh" python3 "$here/$script.py" "$root" "$work/clip.mkv" "$port" >"$root/.cache/app-tests/$script.log" 2>&1 &
-  pids+=($!)
-  port=$((port + 1))
-done
-for pid in "${pids[@]}"; do wait "$pid" || status=1; done
-for script in app stream; do
-  echo "== $script"
-  cat "$root/.cache/app-tests/$script.log"
-done
+turn() {
+  local pids=() names=()
+  while [ $# -gt 0 ]; do
+    local name=$1 script=$2 film=$3 more=$4
+    shift 4
+    timeout 80 bash "$root/scripts/headless.sh" python3 "$here/$script.py" "$root" "$film" "$port" $more >"$root/.cache/app-tests/$name.log" 2>&1 &
+    pids+=($!)
+    names+=("$name")
+    port=$((port + 1))
+  done
+  for pid in "${pids[@]}"; do wait "$pid" || status=1; done
+  for name in "${names[@]}"; do
+    echo "== $name"
+    cat "$root/.cache/app-tests/$name.log"
+  done
+}
+turn app app "$work/clip.mkv" "" stream stream "$work/clip.mkv" ""
+turn episodes episodes "$episodes/Show E1.mkv" "" episodes-stream episodes "$episodes/Show E1.mkv" stream
 exit $status

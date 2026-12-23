@@ -15,19 +15,24 @@ if [ ! -f "$film" ]; then
     -c:a ac3 -metadata:s:a:0 language=por -metadata:s:a:1 language=eng -disposition:a:1 0 \
     -c:s:0 subrip -metadata:s:s:0 language=por -c:s:1 ass -metadata:s:s:1 language=eng "$film"
 fi
+bash "$here/episodes-films.sh" "$root/.cache/episodes"
 [ -n "${SKIP_BUILD:-}" ] || bash "$root/scripts/build-web.sh" "$out/page"
 status=0
-pids=()
 port=47431
-for browser in firefox chrome; do
-  timeout 100 bash "$root/scripts/headless.sh" python3 "$here/web.py" "$root" "$film" "$port" "$browser" \
-    >"$root/.cache/app-tests/web-$browser.log" 2>&1 &
-  pids+=($!)
-  port=$((port + 1))
-done
-for pid in "${pids[@]}"; do wait "$pid" || status=1; done
-for browser in firefox chrome; do
-  echo "== $browser"
-  cat "$root/.cache/app-tests/web-$browser.log"
+for steps in web queue; do
+  films=("$film")
+  [ "$steps" = web ] || films=("$root/.cache/episodes/Show E1.mkv" "$root/.cache/episodes/Show E2.mkv")
+  pids=()
+  for browser in firefox chrome; do
+    timeout 100 bash "$root/scripts/headless.sh" python3 "$here/web.py" "$root" "${films[0]}" "$port" "$browser" "$steps" "${films[@]:1}" \
+      >"$root/.cache/app-tests/$steps-$browser.log" 2>&1 &
+    pids+=($!)
+    port=$((port + 1))
+  done
+  for pid in "${pids[@]}"; do wait "$pid" || status=1; done
+  for browser in firefox chrome; do
+    echo "== $steps $browser"
+    cat "$root/.cache/app-tests/$steps-$browser.log"
+  done
 done
 exit $status

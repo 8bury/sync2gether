@@ -24,6 +24,7 @@ pub fn control(w: Wires, origin: u64) needs { player.Mpv, std.sys.Clock } {
             let order = w.orders.try_recv() catch { _ => break }
             p.obey(order, net.clock_ms(origin))
         }
+        w.pulse.beat(.Player)
         p.turn(net.clock_ms(origin))
         for news in move p.take_news() { let _ = w.played.try_send(news) }
         std.sys.Clock.sleep(std.time.millis(TURN_MS))
@@ -47,6 +48,7 @@ priv fn paint(w: Wires, raw: u64) needs { player.Mpv, std.sys.Clock } {
     let made: u64 = 0
     let drawn: u64 = 0
     while !w.is_stopped() {
+        w.pulse.beat(.Picture)
         let wanted = w.size.load(.Acquire)
         if wanted != 0 && (player.has_frame(raw) || wanted != drawn) {
             if canvas(w, mut made) is .Some(picture) {

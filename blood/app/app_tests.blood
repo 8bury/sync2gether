@@ -31,3 +31,11 @@ test "the picture follows the window up to what the processor can draw" {
     assert fit_pixels(0, 0) == (16, 16)
     assert pack_size(3, 4) >> 32 == 3
 }
+
+test "a diagnostic line tells which part stopped and nothing about the session" {
+    let p = Pulse.new()
+    p.engine.store(5_000_000, .Relaxed)
+    let line = sample(p, true, 1_000_000, 9_000_000)
+    p.release()
+    assert line == "elapsed_ms=8 window_age_ms=never engine_age_ms=4 player_age_ms=never picture_age_ms=never media_loaded=true\n"
+}

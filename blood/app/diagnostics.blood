@@ -1,0 +1,69 @@
+namespace app
+
+priv const SAMPLES: u64 = 3600
+priv const NAP_MS: i64 = 100
+
+@derive(Copy)
+pub enum Part { Window, Engine, Player, Picture }
+
+pub struct Pulse {
+    window: std.sync.Atomic<u64>
+    engine: std.sync.Atomic<u64>
+    player: std.sync.Atomic<u64>
+    picture: std.sync.Atomic<u64>
+}
+
+pub fn Pulse.new() -> Pulse {
+    Pulse { window: std.sync.Atomic.new(0u64), engine: std.sync.Atomic.new(0u64), player: std.sync.Atomic.new(0u64), picture: std.sync.Atomic.new(0u64) }
+}
+
+pub fn Pulse.beat(p: Pulse, part: Part) needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    match part {
+        .Window => p.window.store(now, .Relaxed),
+        .Engine => p.engine.store(now, .Relaxed),
+        .Player => p.player.store(now, .Relaxed),
+        .Picture => p.picture.store(now, .Relaxed),
+    }
+}
+
+pub fn Pulse.release(move p: Pulse) {
+    let Pulse { window, engine, player, picture } = p
+    for each in [window.into_inner(), engine.into_inner(), player.into_inner(), picture.into_inner()] { let _ = each }
+}
+
+priv fn age(beat: u64, now: u64) -> str {
+    if beat == 0 { return "never" }
+    "${(if now > beat { now - beat } else { 0 }) / 1_000_000}"
+}
+
+pub fn sample(p: Pulse, media_loaded: bool, origin: u64, now: u64) -> str {
+    "elapsed_ms=${(now - origin) / 1_000_000} window_age_ms=${age(p.window.load(.Relaxed), now)} engine_age_ms=${age(p.engine.load(.Relaxed), now)} player_age_ms=${age(p.player.load(.Relaxed), now)} picture_age_ms=${age(p.picture.load(.Relaxed), now)} media_loaded=${media_loaded}\n"
+}
+
+priv fn open_log(name: str) -> (std.os.Fd, str) needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    for dir in [".cache", jobs.cache_dir()] {
+        if (try std.sys.Fs.make_dir_all(dir)) is .Err(_) { continue }
+        if (try std.sys.Fs.open("${dir}/${name}", .Truncate)) is .Ok(fd) { return (fd, "${dir}/${name}") }
+    }
+    (std.sys.Fs.open(name, .Truncate)?, name.clone())
+}
+
+pub fn log_header() -> str needs { std.sys.Env } {
+    let wayland = std.sys.Env.var("WAYLAND_DISPLAY").is_some()
+    let x11 = std.sys.Env.var("DISPLAY").is_some()
+    "sync2gether=${VERSION} pid=${std.os.current_pid()} wayland_env=${wayland} x11_env=${x11} sample_interval_ms=1000\n"
+}
+
+pub fn record(w: Wires, fd: std.os.Fd, header: str, origin: u64) needs { std.sys.Fs, std.sys.Clock } {
+    if (try std.sys.Fs.write_all(fd, std.bytes.of_str(header))) is .Err(_) { return }
+    for _ in 0..SAMPLES {
+        let line = sample(w.pulse, w.size.load(.Relaxed) != 0, origin, std.sys.Clock.now())
+        if (try std.sys.Fs.write_all(fd, std.bytes.of_str(line))) is .Err(_) { return }
+        for _ in 0..10 {
+            if w.is_stopped() { return }
+            std.sys.Clock.sleep(std.time.millis(NAP_MS))
+        }
+    }
+    let _ = try std.sys.Fs.write_all(fd, std.bytes.of_str("diagnostics-limit-reached\n"))
+}

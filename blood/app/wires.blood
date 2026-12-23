@@ -30,6 +30,7 @@ pub struct Wires {
     pub replies: std.sync.Channel<Reply>
     pub pictures: std.sync.Channel<Picture>
     pub spares: std.sync.Channel<Picture>
+    pub pulse: Pulse
     pub stop: std.sync.Atomic<bool>
     pub drawing: std.sync.Atomic<bool>
     pub mpv: std.sync.Atomic<u64>
@@ -50,6 +51,7 @@ pub fn Wires.new() -> Wires {
         replies: std.sync.Channel.unbounded(),
         pictures: std.sync.Channel.unbounded(),
         spares: std.sync.Channel.unbounded(),
+        pulse: Pulse.new(),
         stop: std.sync.Atomic.new(false),
         drawing: std.sync.Atomic.new(false),
         mpv: std.sync.Atomic.new(0u64),
@@ -72,7 +74,7 @@ pub fn Wires.finish(w: Wires) needs { dialog.Portal } {
 priv const ALL: u64 = 18_446_744_073_709_551_615
 
 pub fn Wires.release(move w: Wires) {
-    let Wires { commands, views, orders, played, films, papers, filed, asks, replies, pictures, spares, stop, drawing, mpv, size, dismissed } = w
+    let Wires { commands, views, orders, played, films, papers, filed, asks, replies, pictures, spares, pulse, stop, drawing, mpv, size, dismissed } = w
     std.sync.Channel.release(move commands)
     std.sync.Channel.release(move views)
     std.sync.Channel.release(move orders)
@@ -84,6 +86,7 @@ pub fn Wires.release(move w: Wires) {
     std.sync.Channel.release(move replies)
     std.sync.Channel.release(move pictures)
     std.sync.Channel.release(move spares)
+    pulse.release()
     let _ = std.sync.Atomic.into_inner(move stop)
     let _ = std.sync.Atomic.into_inner(move drawing)
     let _ = std.sync.Atomic.into_inner(move mpv)

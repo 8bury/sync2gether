@@ -27,3 +27,9 @@ pub fn save_language(dir: str, language: words.Language) needs { std.sys.Fs } fa
     let text = "{\n  \"language\": \"${language.tag()}\"\n}"
     std.sys.Fs.write_atomic("${dir}/preferences.json", std.bytes.of_str(text))?
 }
+
+pub fn cache_dir() -> str needs { std.sys.Env } {
+    if std.sys.Env.var_non_empty("XDG_CACHE_HOME") is .Some(dir) { return "${dir}/sync2gether" }
+    if std.sys.Env.var_non_empty("HOME") is .Some(home) { return "${home}/.cache/sync2gether" }
+    "/tmp/sync2gether"
+}

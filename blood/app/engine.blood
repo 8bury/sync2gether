@@ -236,6 +236,7 @@ pub fn engine(w: Wires, language: words.Language, origin: u64) needs { net.LanSy
     }
     let (step_at, beat_at): (f64, f64) = (0.0, 0.0)
     while !w.is_stopped() {
+        w.pulse.beat(.Engine)
         listen(w, mut e)
         take_news(w, mut e)
         step_search(mut e)

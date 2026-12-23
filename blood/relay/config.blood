@@ -13,6 +13,7 @@ pub struct Config {
     pub listen: std.sys.SocketAddr
     pub tls: Option<TlsFiles>
     pub web: Option<WebListen>
+    pub proxied: bool = false
 }
 
 @derive(Eq)
@@ -25,6 +26,7 @@ pub struct Environment {
     pub listen: Option<str> = .None
     pub tls_cert: Option<str> = .None
     pub tls_key: Option<str> = .None
+    pub proxy_protocol: Option<str> = .None
     pub ws_listen: Option<str> = .None
     pub ws_origins: Option<str> = .None
     pub ws_client_ip_header: Option<str> = .None
@@ -35,6 +37,7 @@ pub fn Environment.read() -> Environment needs { std.sys.Env } {
         listen: std.sys.Env.var("RELAY_LISTEN"),
         tls_cert: std.sys.Env.var("RELAY_TLS_CERT"),
         tls_key: std.sys.Env.var("RELAY_TLS_KEY"),
+        proxy_protocol: std.sys.Env.var("RELAY_PROXY_PROTOCOL"),
         ws_listen: std.sys.Env.var("RELAY_WS_LISTEN"),
         ws_origins: std.sys.Env.var("RELAY_WS_ORIGINS"),
         ws_client_ip_header: std.sys.Env.var("RELAY_WS_CLIENT_IP_HEADER"),
@@ -53,9 +56,9 @@ priv fn address(value: str) -> std.sys.SocketAddr fails { BadConfig } {
 
 priv fn usage() -> str {
     std.text.join([
-        "Uso: sync2gether-relay [--listen ENDEREÇO:PORTA] [--tls-cert ARQUIVO --tls-key ARQUIVO]",
+        "Uso: sync2gether-relay [--listen ENDEREÇO:PORTA] [--tls-cert ARQUIVO --tls-key ARQUIVO | --proxy-protocol]",
         "                         [--ws-listen ENDEREÇO:PORTA] [--ws-origin ORIGEM]... [--ws-client-ip-header NOME]",
-        "Padrão: 0.0.0.0:${room.relay.PORT}. Também aceita RELAY_LISTEN, RELAY_TLS_CERT, RELAY_TLS_KEY,",
+        "Padrão: 0.0.0.0:${room.relay.PORT}. Também aceita RELAY_LISTEN, RELAY_TLS_CERT, RELAY_TLS_KEY, RELAY_PROXY_PROTOCOL=1,",
         "RELAY_WS_LISTEN, RELAY_WS_ORIGINS (separadas por vírgula) e RELAY_WS_CLIENT_IP_HEADER.",
     ], "\n")
 }
@@ -69,6 +72,11 @@ pub fn parse_config(args: Vec<str>, env: Environment) -> Action fails { BadConfi
     let listen = present(env.listen)
     let cert = present(env.tls_cert)
     let key = present(env.tls_key)
+    let proxied = match present(env.proxy_protocol) {
+        .None | .Some("0") => false,
+        .Some("1") => true,
+        .Some(_) => fail BadConfig { message: "RELAY_PROXY_PROTOCOL aceita 0 ou 1" },
+    }
     let ws_listen = present(env.ws_listen)
     let header = present(env.ws_client_ip_header)
     let origins: Vec<str> = []
@@ -81,6 +89,7 @@ pub fn parse_config(args: Vec<str>, env: Environment) -> Action fails { BadConfi
             "--listen" => listen = .Some(value_after(args, mut at, "--listen requer um endereço")?),
             "--tls-cert" => cert = .Some(value_after(args, mut at, "--tls-cert requer um caminho")?),
             "--tls-key" => key = .Some(value_after(args, mut at, "--tls-key requer um caminho")?),
+            "--proxy-protocol" => proxied = true,
             "--ws-listen" => ws_listen = .Some(value_after(args, mut at, "--ws-listen requer um endereço")?),
             "--ws-origin" => origins.push(value_after(args, mut at, "--ws-origin requer uma origem")?),
             "--ws-client-ip-header" => header = .Some(value_after(args, mut at, "--ws-client-ip-header requer um nome")?),
@@ -98,6 +107,9 @@ pub fn parse_config(args: Vec<str>, env: Environment) -> Action fails { BadConfi
     } else {
         fail BadConfig { message: "Informe --tls-cert e --tls-key juntos (ou RELAY_TLS_CERT e RELAY_TLS_KEY)." }
     }
+    if proxied && tls is .Some(_) {
+        fail BadConfig { message: "Com --proxy-protocol quem termina o TLS é o proxy; retire --tls-cert e --tls-key." }
+    }
     let web: Option<WebListen> = if ws_listen is .Some(text) {
         let lowered: Option<str> = if header is .Some(name) { .Some(std.text.ascii_lower_str(name)) } else { .None }
         .Some(WebListen { address: address(text)?, config: WebConfig { origins, client_ip_header: lowered } })
@@ -106,5 +118,5 @@ pub fn parse_config(args: Vec<str>, env: Environment) -> Action fails { BadConfi
     } else {
         .None
     }
-    .Run(Config { listen: bound, tls, web })
+    .Run(Config { listen: bound, tls, web, proxied })
 }

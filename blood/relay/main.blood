@@ -44,7 +44,7 @@ priv fn open_listeners(config: Config) -> Listeners needs { std.sys.Net, std.sys
     errdefer close_web(move web)
     let secure: Option<tls.TlsServer> = if config.tls is .Some(files) { .Some(load_tls(files)?) } else { .None }
     let web_config = if config.web is .Some(given) { given.config.clone() } else { WebConfig {} }
-    Listeners { plain, web, web_config, tls: secure }
+    Listeners { plain, web, web_config, proxied: config.proxied, tls: secure }
 }
 
 priv fn close_web(move web: Option<std.os.Fd>) needs { std.sys.Net } {
@@ -54,7 +54,7 @@ priv fn close_web(move web: Option<std.os.Fd>) needs { std.sys.Net } {
 priv fn run(config: Config, limits: Limits) -> u8 needs { std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Clock, std.sys.Signals, std.sys.Stdio, std.sys.Fs, peer.PeerName } {
     try {
         let listeners = open_listeners(config)?
-        let mode = if config.tls is .Some(_) { "TLS" } else { "TCP" }
+        let mode = if config.tls is .Some(_) { "TLS" } else if config.proxied { "TCP atrás de proxy" } else { "TCP" }
         complain("sync2gether-relay $RELEASE escutando em ${config.listen.text()} ($mode), protocolo ${room.relay.VERSION}")
         if config.web is .Some(shown) { complain("WebSocket para navegadores em ${shown.address.text()}$PATH") }
         serve(move listeners, limits) { stats =>

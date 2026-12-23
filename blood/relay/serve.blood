@@ -4,7 +4,7 @@ priv const LISTENER: u64 = 0xffff_fff0
 priv const WEB_LISTENER: u64 = 0xffff_fff1
 priv const SIGNALS: u64 = 0xffff_fff2
 priv const RECV_CHUNK: u64 = 16_384
-priv const PENDING_UPGRADES: u64 = 256
+priv const PENDING_NEWCOMERS: u64 = 256
 priv const TICK_MS: u64 = 250
 priv const REPORT_MS: u64 = 3_600_000
 priv const ACCEPT_BATCH: u64 = 64
@@ -18,6 +18,7 @@ priv enum Shield {
 
 priv enum Shape {
     Raw
+    Introducing { until: u64 }
     Upgrading { until: u64 }
     Web { socket: Socket }
 }
@@ -34,6 +35,13 @@ priv struct Line {
     priv watching: Option<std.sys.Interest>
 }
 
+priv fn Line.waits(line: Line) -> Option<u64> {
+    match line.shape {
+        .Introducing { until } | .Upgrading { until } => .Some(until),
+        .Raw | .Web { .. } => .None,
+    }
+}
+
 priv enum Seat { Empty, Taken { line: Line } }
 
 priv struct Hub {
@@ -44,7 +52,8 @@ priv struct Hub {
     priv sleepers: Vec<u64>
     priv poller: std.sys.Poller
     priv web: WebConfig
-    priv upgrades: u64
+    priv proxied: bool
+    priv newcomers: u64
     priv serial: u64
     priv listening: bool
 }
@@ -53,6 +62,7 @@ pub struct Listeners {
     pub plain: std.os.Fd
     pub web: Option<std.os.Fd>
     pub web_config: WebConfig
+    pub proxied: bool
     pub tls: Option<tls.TlsServer>
 }
 
@@ -157,7 +167,7 @@ priv fn put(mut h: Hub, seat: u64, move line: Line) needs { std.sys.Net } {
 
 priv fn close(mut h: Hub, seat: u64, move line: Line) needs { std.sys.Net, std.sys.Poll } {
     if line.watching is .Some(_) { let _ = try std.sys.Poll.deregister_fd(mut h.poller, std.os.Fd.borrow(line.fd)) }
-    if line.shape is .Upgrading { .. } { h.upgrades -= 1 }
+    if line.waits() is .Some(_) { h.newcomers -= 1 }
     if line.peer is .Some(slot) { h.server.release(slot) }
     hang_up(move line)
     h.free.push(seat)
@@ -252,17 +262,32 @@ priv fn settle(mut h: Hub, now: u64) needs { std.sys.Net, std.sys.Poll } {
     }
 }
 
+priv fn introduced(mut h: Hub, mut line: Line, now: u64) -> bool {
+    match introduction(line.rx, line.address) {
+        .Pending => true,
+        .Refused => false,
+        .Ready { address, consumed } => {
+            h.newcomers -= 1
+            line.shape = Shape.Raw
+            let .Some(slot) = h.server.admit(address, now) else { return false }
+            line.rx.consume(consumed)
+            line.peer = .Some(slot)
+            true
+        },
+    }
+}
+
 priv fn upgraded(mut h: Hub, mut line: Line, now: u64) -> bool {
     match upgrade(line.rx, h.web, line.address) {
         .Pending => true,
         .Refused { status } => {
             line.tx.push_str(refusal(status))
             line.shape = Shape.Raw
-            h.upgrades -= 1
+            h.newcomers -= 1
             true
         },
         .Ready { address, response, consumed } => {
-            h.upgrades -= 1
+            h.newcomers -= 1
             line.shape = Shape.Raw
             let .Some(slot) = h.server.admit(address, now) else { return false }
             line.rx.consume(consumed)
@@ -301,8 +326,10 @@ priv fn readable(mut h: Hub, seat: u64, now: u64) needs { std.sys.Net, std.sys.P
         .Ok(_) => .None,
         .Err(error) => if error.kind is .WouldBlock { .None } else { .Some(End.Lost) },
     }
-    if line.shape is .Upgrading { .. } {
-        if ended is .Some(_) || !upgraded(mut h, mut line, now) { return close(mut h, seat, move line) }
+    if line.waits() is .Some(_) {
+        if ended is .Some(_) { return close(mut h, seat, move line) }
+        let welcome = if line.shape is .Introducing { .. } { introduced(mut h, mut line, now) } else { upgraded(mut h, mut line, now) }
+        if !welcome { return close(mut h, seat, move line) }
         if line.peer is .Some(slot) { seat_line(mut h, slot, seat) }
     }
     let .Some(slot) = line.peer else {
@@ -340,14 +367,16 @@ priv fn first_shield(web: bool, secure: Option<tls.TlsServer>) -> Option<Shield>
 
 priv fn arrive(mut h: Hub, move fd: std.os.Fd, web: bool, secure: Option<tls.TlsServer>, now: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Random, peer.PeerName } {
     let .Some(address) = peer.address_of(fd) else { return std.sys.Net.close_quiet(move fd) }
-    if web && h.upgrades >= PENDING_UPGRADES { return std.sys.Net.close_quiet(move fd) }
-    let peer: Option<u64> = if web { .None } else { h.server.admit(address, now) }
-    if !web && peer is .None { return std.sys.Net.close_quiet(move fd) }
+    let waits = web || h.proxied
+    if waits && h.newcomers >= PENDING_NEWCOMERS { return std.sys.Net.close_quiet(move fd) }
+    let peer: Option<u64> = if waits { .None } else { h.server.admit(address, now) }
+    if !waits && peer is .None { return std.sys.Net.close_quiet(move fd) }
     let .Some(shield) = first_shield(web, secure) else {
         if peer is .Some(slot) { h.server.release(slot) }
         return std.sys.Net.close_quiet(move fd)
     }
-    if web { h.upgrades += 1 }
+    if waits { h.newcomers += 1 }
+    let until = now + h.server.limits.first_request_ms
     h.serial = (h.serial + 1) & 0x3fff_ffff
     let line = Line {
         fd,
@@ -355,7 +384,7 @@ priv fn arrive(mut h: Hub, move fd: std.os.Fd, web: bool, secure: Option<tls.Tls
         address,
         peer,
         shield,
-        shape: if web { Shape.Upgrading { until: now + h.server.limits.first_request_ms } } else { Shape.Raw },
+        shape: if web { Shape.Upgrading { until } } else if waits { Shape.Introducing { until } } else { Shape.Raw },
         rx: std.bytes.Bytes.new(),
         tx: std.bytes.Bytes.new(),
         watching: .None,
@@ -395,7 +424,7 @@ priv fn tick(mut h: Hub, now: u64) needs { std.sys.Net, std.sys.Poll } {
     h.server.tick(now)
     for seat in 0..h.seats.len_linear() {
         let .Some(line) = take(mut h, seat) else { continue }
-        if line.shape is .Upgrading { until } && now >= until {
+        if line.waits() is .Some(until) && now >= until {
             close(mut h, seat, move line)
             continue
         }
@@ -460,7 +489,8 @@ pub fn serve(move l: Listeners, limits: Limits, report: |Stats| -> ()) needs { s
         sleepers: [],
         poller,
         web: l.web_config.clone(),
-        upgrades: 0,
+        proxied: l.proxied,
+        newcomers: 0,
         serial: 0,
         listening: true,
     }

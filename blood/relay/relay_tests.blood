@@ -360,6 +360,19 @@ test "quiet websockets are pinged and dropped after 45 seconds" {
     assert w.tick(61_000, mut reply) == .Closed
 }
 
+priv fn said(line: str) -> Introduction { introduction(std.bytes.of_str(line), local()) }
+
+test "a proxy introduces the client it speaks for" {
+    assert said("PROXY TCP4 203.0.113.7 10.0.0.2 51000 7843\r\nxyz") == .Ready { address: other(7), consumed: 44 }
+    assert said("PROXY TCP6 ::ffff:203.0.113.7 ::1 51000 7843\r\n") == .Ready { address: other(7), consumed: 46 }
+    assert said("PROXY UNKNOWN\r\n") == .Ready { address: local(), consumed: 15 }
+    assert said("") == .Pending && said("PROXY TCP4 203.0.113.7 10.0") == .Pending && said("PROXY UNKNOWN\r") == .Pending
+    for bad in ["\r\n", "GET / HTTP/1.1\r\n", "PROXY\r\n", "PROXY TCP4 x 10.0.0.2 1 2\r\n", "PROXY TCP4 203.0.113.7 10.0.0.2 1\r\n", "PROXY UDP4 203.0.113.7 10.0.0.2 1 2\r\n", "PROXY TCP4 ${"9".repeat(120)}"] {
+        assert said(bad) == .Refused
+    }
+    assert introduction(std.bytes.of_str("PROXY TCP4 203.0.113.7 10.0.0.2 51000 7843\r\n"), other(1)) == .Refused
+}
+
 test "options come from flags and the environment" {
     let env = Environment { listen: .Some("127.0.0.1:8000"), tls_cert: .Some("e-c.pem"), tls_key: .Some("e-k.pem") }
     let .Run(config) = parse_config(["--tls-cert", "c.pem"], env)? else { assert false; return }
@@ -371,12 +384,16 @@ test "options come from flags and the environment" {
     assert listen.config == WebConfig { origins: ["https://a.example", "https://b.example", "https://c.example"], client_ip_header: .Some("cf-connecting-ip") }
     let blank = Environment { tls_cert: .Some(""), tls_key: .Some(" ") }
     let .Run(plain) = parse_config([], blank)? else { assert false; return }
-    assert plain.tls is .None && plain.listen.text() == "0.0.0.0:7843"
+    assert plain.tls is .None && plain.listen.text() == "0.0.0.0:7843" && !plain.proxied
+    let .Run(flagged) = parse_config(["--proxy-protocol"], Environment { proxy_protocol: .Some("0") })? else { assert false; return }
+    let .Run(told) = parse_config([], Environment { proxy_protocol: .Some("1") })? else { assert false; return }
+    assert flagged.proxied && told.proxied
 }
 
 test "incomplete options are refused" {
-    let bad: Vec<Vec<str>> = [["--tls-cert", "c.pem"], ["--tls-key", "k.pem"], ["--tls-cert"], ["--ws-listen"], ["--ws-listen", "nope"], ["--ws-origin", "https://a.example"], ["--nada"]]
+    let bad: Vec<Vec<str>> = [["--tls-cert", "c.pem"], ["--tls-key", "k.pem"], ["--tls-cert"], ["--ws-listen"], ["--ws-listen", "nope"], ["--ws-origin", "https://a.example"], ["--nada"], ["--proxy-protocol", "--tls-cert", "c.pem", "--tls-key", "k.pem"]]
     for args in bad { assert (try parse_config(args, Environment {})).is_err() }
+    assert (try parse_config([], Environment { proxy_protocol: .Some("sim") })).is_err()
 }
 
 priv fn many(byte: u8, count: u64) -> Vec<u8> {

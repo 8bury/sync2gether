@@ -1,0 +1,32 @@
+namespace relay
+
+priv const MAX_INTRODUCTION: u64 = 107
+
+@derive(Eq)
+pub enum Introduction {
+    Pending
+    Ready { address: std.sys.IpAddr, consumed: u64 }
+    Refused
+}
+
+priv fn line_end(bytes: [u8]) -> Option<u64> {
+    for i in 1..std.num.min(bytes.len(), MAX_INTRODUCTION) {
+        if bytes[i - 1] == '\r' && bytes[i] == '\n' { return .Some(i - 1) }
+    }
+    .None
+}
+
+pub fn introduction(bytes: [u8], direct: std.sys.IpAddr) -> Introduction {
+    let near = peer.canonical(direct)
+    if !trusted_proxy(near) { return .Refused }
+    let .Some(end) = line_end(bytes) else {
+        return if bytes.len() >= MAX_INTRODUCTION { Introduction.Refused } else { Introduction.Pending }
+    }
+    let text = std.bytes.to_str(bytes[0..end]) catch { std.Malformed { .. } => return .Refused }
+    let words = text.split(" ")
+    if words[0] != "PROXY" || words.len() < 2 { return .Refused }
+    if words[1] == "UNKNOWN" { return .Ready { address: near, consumed: end + 2 } }
+    if (words[1] != "TCP4" && words[1] != "TCP6") || words.len() != 6 { return .Refused }
+    let .Ok(source) = (try std.sys.IpAddr.parse(words[2])) else { return .Refused }
+    .Ready { address: peer.canonical(source), consumed: end + 2 }
+}

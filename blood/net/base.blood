@@ -90,7 +90,7 @@ pub fn Talk.listen(mut t: Talk, mut b: Base, now: f64) -> Outcome {
 
 pub fn Talk.is_silent(t: Talk, b: Base, now: f64) -> bool { now - t.heard > SILENCE_MS || b.socks.stalled(t.id, now) > SILENCE_MS }
 
-priv fn random_hex() -> str needs { secure.Sodium } {
+pub fn random_hex() -> str needs { secure.Sodium } {
     let bytes: [u8; 16] = [0; 16]
     secure.Sodium.random(mut bytes)
     std.enc.hex_str(bytes)

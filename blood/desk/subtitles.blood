@@ -1,0 +1,86 @@
+namespace desk
+
+pub struct Embedded {
+    pub track: u8
+    pub chunks: Vec<room.SubtitleChunk>
+}
+
+pub fn Desk.share_subtitle(mut d: Desk, path: Option<str>) {
+    if !(d.view.role is .Host) { return }
+    d.subtitle_id += 1
+    d.files.push(FileJob.LoadSubtitle { path: path.clone(), id: d.subtitle_id })
+}
+
+priv fn subtitle_fault(fault: FileFault, move text: words.Errors) -> str {
+    match fault {
+        .Unreadable | .Changed => text.subtitle_read_failed,
+        .NotRegular => text.not_regular_file,
+        .TooLarge => text.subtitle_too_large,
+        .BadSubtitle => text.subtitle_invalid,
+    }
+}
+
+pub fn Desk.subtitled(mut d: Desk, news: FileNews) {
+    if !(d.view.role is .Host) { return }
+    match news {
+        .Subtitle { id, file } if id == d.subtitle_id => {
+            d.view.error = .None
+            d.view.shared_subtitle = .Some(file.name.clone())
+            d.shared = file.chunks.clone()
+            d.player.push(PlayerOrder.AddSubtitle(file.path.clone()))
+            d.queue_shared()
+        },
+        .BadSubtitle { id, fault } if id == d.subtitle_id => d.view.error = .Some(subtitle_fault(fault, d.text().errors.clone())),
+        .Extracted { id, track, chunks } if id == d.subtitle_id && serves_web(d) => {
+            d.embedded.push(Embedded { track, chunks: chunks.clone() })
+            queue_embedded(mut d, chunks)
+        },
+        .NotExtracted { id, track } if id == d.subtitle_id && serves_web(d) => d.outbox.push(room.Message.SubtitleFailed(track)),
+        _ => {},
+    }
+}
+
+priv fn serves_web(d: Desk) -> bool { d.view.role is .Host && d.view.connected && d.host.guest_is_web() }
+
+pub fn Desk.wants_embedded(mut d: Desk, track: u8) {
+    if !serves_web(d) { return }
+    for each in d.embedded.clone() { if each.track == track { return queue_embedded(mut d, each.chunks) } }
+    if !d.has_embedded {
+        d.outbox.push(room.Message.SubtitleFailed(track))
+        return
+    }
+    d.subtitle_id += 1
+    d.files.push(FileJob.ExtractSubtitle { track, id: d.subtitle_id })
+}
+
+priv fn queue_embedded(mut d: Desk, chunks: Vec<room.SubtitleChunk>) {
+    d.outbox.retain { m => !(m is .SubtitleChunk(chunk) && chunk.track.is_some()) }
+    for chunk in chunks { d.outbox.push(room.Message.SubtitleChunk(chunk.clone())) }
+}
+
+pub fn Desk.clear_embedded(mut d: Desk) {
+    d.has_embedded = false
+    d.embedded.clear()
+}
+
+pub fn Desk.clear_shared_subtitle(mut d: Desk, notify: bool) {
+    let had = !d.shared.is_empty()
+    d.shared.clear()
+    d.view.shared_subtitle = .None
+    d.outbox.clear()
+    if notify && had && d.host.can_send(room.Message.SubtitleClear) { d.outbox.push(room.Message.SubtitleClear) }
+}
+
+pub fn Desk.queue_shared(mut d: Desk) {
+    d.outbox.clear()
+    if !serves_web(d) { return }
+    for chunk in d.shared { d.outbox.push(room.Message.SubtitleChunk(chunk.clone())) }
+}
+
+pub fn Desk.drain_outbox(mut d: Desk) {
+    if d.outbox.is_empty() { return }
+    if !serves_web(d) { return d.outbox.clear() }
+    let next = d.outbox[0].clone()
+    d.outbox.drop_front(1)
+    d.send(next)
+}

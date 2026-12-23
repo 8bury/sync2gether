@@ -1,0 +1,292 @@
+namespace desk
+
+pub fn Desk.stop_search(mut d: Desk) {
+    if d.view.searching { d.lines.push(RoomOrder.StopSearch) }
+    d.view.searching = false
+    d.view.hosting = false
+}
+
+pub fn Desk.discover(mut d: Desk) {
+    d.view.error = .None
+    d.view.discovery_error = .None
+    d.view.rooms.clear()
+    d.view.searching = true
+    d.lines.push(RoomOrder.Search)
+}
+
+pub fn Desk.found(mut d: Desk, rooms: Option<Vec<net.Found>>) {
+    d.view.searching = false
+    if rooms is .Some(found) { d.view.rooms = found.clone() } else { d.view.discovery_error = .Some(d.text().errors.discovery_failed) }
+}
+
+pub fn Desk.return_home(mut d: Desk) {
+    d.leave()
+    d.leftover = d.view.file.is_some()
+}
+
+priv fn drop_leftover(mut d: Desk) {
+    if d.leftover {
+        d.unload_movie()
+        d.local_media = .None
+    }
+    d.leftover = false
+}
+
+pub fn Desk.leave(mut d: Desk) {
+    d.stop_search()
+    d.cancel_open()
+    d.view.join_request = .None
+    d.view.waiting_approval = false
+    d.view.peer_name = .None
+    d.view.room_address = .None
+    d.view.room_addresses.clear()
+    d.stop_stream(false)
+    d.clear_shared_subtitle(false)
+    d.clear_embedded()
+    if !(d.view.role is .Local) || !(d.opening is .Nothing) { d.lines.push(RoomOrder.Leave) }
+    d.opening = .Nothing
+    d.disconnected()
+    d.host = room.Host.new(0.0, 0.0)
+    d.guest = room.Guest.new(false)
+    d.set_generation(d.generation)
+    d.view.watching = false
+    d.view.role = .Local
+    d.view.room_key = ""
+    d.view.internet = false
+    d.view.room_code = .None
+    d.view.relay_offline = false
+    d.view.error = .None
+    d.view.notice = .None
+    d.view.peer_left = false
+}
+
+priv fn peer_left(mut d: Desk) {
+    if !(d.view.role is .Guest) {
+        d.stream.invited = false
+        d.disconnected()
+        d.feed_host()
+        d.host.on_peer_left(d.now)
+        return d.flush_host()
+    }
+    let text = d.text().room
+    let notice = match d.view.peer_name {
+        .Some(name) => words.fill(text.closed_by, name),
+        .None => text.closed_by_host,
+    }
+    d.player.push(PlayerOrder.Pause(true))
+    d.return_home()
+    d.view.notice = .Some(notice)
+}
+
+pub fn Desk.approve(mut d: Desk, id: u64, accept: bool) {
+    let .Some(decision) = d.host.approve(id, accept) else { return }
+    if decision.accepted {
+        d.view.peer_name = .Some(decision.name.clone())
+        d.view.watching = false
+    }
+    d.lines.push(RoomOrder.Approve { id: decision.id, accept: decision.accepted })
+}
+
+pub fn Desk.begin_host(mut d: Desk) {
+    drop_leftover(mut d)
+    d.view.role = .Host
+    d.host = room.Host.new(d.view.player.status.position, d.now)
+    d.feed_host()
+    if d.view.player.status.loaded {
+        d.host.player_status(d.view.player.status, d.now)
+        d.flush_host()
+    }
+}
+
+pub fn Desk.host_auto(mut d: Desk, port: u16) {
+    d.leave()
+    if port == 0 {
+        d.view.error = .Some(d.text().errors.port_range)
+        return
+    }
+    d.view.hosting = true
+    d.opening = .Approval
+    d.lines.push(RoomOrder.Start(net.Start.Approval { address: std.sys.SocketAddr.unspecified(port), name: "" }))
+}
+
+priv fn given_address(mut d: Desk, input: str) -> Option<std.sys.SocketAddr> {
+    let text = d.text().errors
+    let address = net.parse_address(input) catch {
+        _ => {
+            d.view.error = .Some(text.address_format)
+            return .None
+        },
+    }
+    if net.allowed_address(address) { return .Some(address) }
+    d.view.error = .Some(text.invalid_address)
+    .None
+}
+
+pub fn Desk.host_room(mut d: Desk, input: str) {
+    d.leave()
+    let .Some(address) = given_address(mut d, input) else { return }
+    d.opening = .Approval
+    d.lines.push(RoomOrder.Start(net.Start.Approval { address, name: "" }))
+}
+
+pub fn Desk.host_direct(mut d: Desk, input: str, key: str) {
+    d.leave()
+    let .Some(address) = given_address(mut d, input) else { return }
+    d.opening = .Direct
+    d.view.room_key = key.clone()
+    d.lines.push(RoomOrder.Start(net.Start.Direct { address, key: key.clone() }))
+}
+
+pub fn Desk.host_internet(mut d: Desk, input: str) {
+    d.leave()
+    let relay = net.Endpoint.parse(input) catch {
+        _ => {
+            d.view.error = .Some(d.text().errors.relay_format)
+            return
+        },
+    }
+    d.view.internet = true
+    d.begin_host()
+    d.opening = .Internet
+    d.lines.push(RoomOrder.Start(net.Start.Internet { relay, name: "" }))
+}
+
+pub fn Desk.opened(mut d: Desk, port: u16, addresses: Vec<std.sys.SocketAddr>) {
+    d.view.hosting = false
+    let opening = std.mem.replace(mut d.opening, Opening.Nothing)
+    if opening is .Approval {
+        d.view.room_address = .Some(std.sys.SocketAddr.unspecified(port))
+        d.view.room_addresses = addresses.clone()
+    }
+    if opening is .Approval | .Direct { d.begin_host() }
+}
+
+pub fn Desk.not_opened(mut d: Desk) {
+    d.leave()
+    d.view.error = .Some(d.text().errors.open_room_failed)
+}
+
+pub fn Desk.request_join(mut d: Desk, input: str) {
+    d.leave()
+    let .Some(address) = given_address(mut d, input) else { return }
+    d.view.role = .Guest
+    d.view.room_address = .Some(address)
+    for each in d.view.rooms { if each.address == address { d.view.peer_name = .Some(each.name.clone()) } }
+    d.lines.push(RoomOrder.Start(net.Start.Request { address }))
+}
+
+pub fn Desk.join_direct(mut d: Desk, input: str, key: str) {
+    d.leave()
+    let .Some(address) = given_address(mut d, input) else { return }
+    if !room.is_hex_token(key) {
+        d.view.error = .Some(d.text().errors.room_key_format)
+        return
+    }
+    d.view.role = .Guest
+    d.lines.push(RoomOrder.Start(net.Start.Join { address, key: key.clone() }))
+}
+
+pub fn Desk.join_code(mut d: Desk, input: str, typed: str) {
+    d.leave()
+    let text = d.text().errors
+    let relay = net.Endpoint.parse(input) catch {
+        _ => {
+            d.view.error = .Some(text.relay_format)
+            return
+        },
+    }
+    let .Some(code) = room.Code.parse(typed) else {
+        d.view.error = .Some(text.code_hint)
+        return
+    }
+    d.view.role = .Guest
+    d.view.internet = true
+    d.view.room_code = .Some(code.text())
+    d.lines.push(RoomOrder.Start(net.Start.Code { relay, code, name: "" }))
+}
+
+pub fn refusal(why: net.Refusal, move text: words.Errors) -> str {
+    match why {
+        .Guest(fatal) => match fatal {
+            .NoRoom => text.no_room,
+            .WrongCode => text.wrong_code,
+            .Outdated => text.outdated,
+            .RelayBusy => text.relay_busy,
+            .HostUnreachable => text.host_unreachable,
+            .ConnectionNotAccepted => text.connection_not_accepted,
+            .RoomClosedByHost => text.room_closed_by_host,
+        },
+        .Host(fatal) => match fatal {
+            .Outdated => text.outdated,
+            .TooManyAttempts => text.too_many_attempts,
+        },
+        .Tls => text.tls_error,
+        .RoomRefused => text.room_refused,
+        .RequestRefused => text.request_refused,
+        .JoinFailed => text.join_failed,
+        .ClosedOrBusy => text.room_closed_or_busy,
+    }
+}
+
+priv fn connected(mut d: Desk) {
+    d.view.waiting_approval = false
+    let hosting = d.view.role is .Host
+    if !hosting { drop_leftover(mut d) }
+    d.control_lost()
+    d.outbox.clear()
+    d.view.connected = true
+    d.view.error = .None
+    if hosting {
+        d.feed_host()
+        d.host.on_connected(d.now)
+        return d.flush_host()
+    }
+    d.control_back()
+    d.feed_guest()
+    d.guest.on_connected(d.now)
+    d.flush_guest()
+}
+
+pub fn Desk.heard(mut d: Desk, move news: net.News) {
+    let text = d.text().errors
+    match move news {
+        .ApprovalRequested { id, name, address } => {
+            d.host.request_approval(id, name.clone())
+            d.view.join_request = .Some(JoinRequest { id, name, address })
+        },
+        .ApprovalFinished { id } => {
+            let _ = d.host.approval_finished(id)
+            if d.view.join_request is .Some(request) && request.id == id { d.view.join_request = .None }
+        },
+        .WaitingApproval => d.view.waiting_approval = true,
+        .RoomCode(code) => {
+            d.view.room_code = .Some(code)
+            d.view.relay_offline = false
+        },
+        .RelayOffline => d.view.relay_offline = true,
+        .WrongCode => d.view.notice = .Some(text.wrong_code_attempt),
+        .PeerName(name) => d.view.peer_name = .Some(name),
+        .Rejected(why) => {
+            d.return_home()
+            d.view.error = .Some(refusal(why, text))
+        },
+        .Connected => connected(mut d),
+        .Disconnected => d.disconnected(),
+        .PeerLeft => peer_left(mut d),
+        .Error(why) => d.view.error = .Some(refusal(why, text)),
+        .DiscoveryUnavailable => d.view.discovery_error = .Some(text.discovery_unavailable),
+        .Message { message, at } => match d.view.role {
+            .Host => {
+                d.feed_host()
+                d.host.receive_message(move message, at, d.now)
+                d.flush_host()
+            },
+            .Guest => {
+                d.feed_guest()
+                d.guest.receive_message(move message, at, d.now)
+                d.flush_guest()
+            },
+            .Local => {},
+        },
+    }
+}

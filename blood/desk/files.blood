@@ -1,0 +1,110 @@
+namespace desk
+
+priv fn restore(mut d: Desk) {
+    d.set_generation(d.view.player.status.generation)
+    if std.mem.take(mut d.kept) is .Some(kept) {
+        d.presence = kept.presence.clone()
+        d.set_watching(kept.watching, kept.media)
+    } else {
+        d.presence = room.Presence.empty()
+    }
+}
+
+priv fn stop_loading(mut d: Desk) {
+    d.view.loading = false
+    d.view.pending_file = .None
+    d.view.verification = .None
+}
+
+pub fn Desk.cancel_open(mut d: Desk) {
+    if d.view.loading {
+        d.files.push(FileJob.CancelIdentify)
+        restore(mut d)
+    }
+    stop_loading(mut d)
+}
+
+pub fn Desk.open(mut d: Desk, path: Option<str>) {
+    if d.view.loading { return }
+    d.kept = .Some(Kept { presence: d.presence.clone(), watching: d.view.watching, media: d.watched() })
+    d.new_generation()
+    d.view.loading = true
+    d.set_watching(false, .None)
+    d.host.reset_buffer_latch()
+    d.guest.reset_buffer_latch()
+    d.view.error = .None
+    d.view.pending_file = .None
+    d.view.verification = .None
+    d.files.push(FileJob.Identify { path: path.clone(), generation: d.generation })
+    if d.view.role is .Host {
+        d.feed_host()
+        d.host.begin_loading(d.generation, d.now)
+        return d.flush_host()
+    }
+    d.control(.Pause)
+    d.reset_operation()
+    d.presence.ready = false
+    d.presence.media = .None
+    d.presence.file_name = .None
+    d.presence.loading = true
+    d.presence.verification = .None
+}
+
+priv fn load(mut d: Desk, file: Identified) {
+    d.kept = .None
+    d.leftover = false
+    d.stop_stream(true)
+    d.clear_shared_subtitle(d.view.role is .Host)
+    d.clear_embedded()
+    d.local_media = .Some(LocalMedia { path: file.path.clone(), hashes: file.hashes.clone() })
+    if d.view.role is .Host {
+        d.feed_host()
+        d.host.set_media_loaded(file.media.clone(), d.now)
+        d.flush_host()
+    } else {
+        d.reset_operation()
+        d.presence.media = .Some(file.media.clone())
+        d.presence.ready = false
+        d.presence.streaming = false
+    }
+    d.view.file = std.mem.take(mut d.view.pending_file)
+    d.view.player = Playing {}
+    d.player.push(PlayerOrder.Load { path: file.path.clone(), generation: d.generation })
+}
+
+priv fn file_generation(news: FileNews) -> Option<u64> {
+    match news {
+        .Selected { generation, .. } => .Some(generation),
+        .Progress { generation, .. } => .Some(generation),
+        .Identified { generation, .. } => .Some(generation),
+        .NothingPicked { generation } => .Some(generation),
+        .Unidentified { generation, .. } => .Some(generation),
+        _ => .None,
+    }
+}
+
+pub fn Desk.filed(mut d: Desk, news: FileNews) {
+    let .Some(generation) = file_generation(news) else { return d.subtitled(news) }
+    if !d.view.loading || generation != d.generation { return }
+    match news {
+        .Selected { name, .. } => {
+            d.view.pending_file = .Some(name.clone())
+            d.presence.file_name = .Some(name.clone())
+            return
+        },
+        .Progress { verification, .. } => {
+            d.view.verification = .Some(verification)
+            d.presence.verification = .Some(verification)
+            return
+        },
+        .Identified { file, .. } => load(mut d, file),
+        .Unidentified { .. } => {
+            d.view.error = .Some(d.text().errors.verify_failed)
+            restore(mut d)
+        },
+        _ => restore(mut d),
+    }
+    stop_loading(mut d)
+    d.presence.loading = false
+    d.presence.verification = .None
+}

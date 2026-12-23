@@ -1,0 +1,219 @@
+namespace desk
+
+pub struct Kept {
+    pub presence: room.Presence
+    pub watching: bool
+    pub media: Option<room.Media>
+}
+
+pub struct LocalMedia {
+    pub path: str
+    pub hashes: Vec<[u8; 32]>
+}
+
+@derive(Eq)
+pub enum Opening { Nothing, Approval, Direct, Internet }
+
+pub struct Desk {
+    pub view: View
+    pub now: f64
+    pub player: Vec<PlayerOrder>
+    pub lines: Vec<RoomOrder>
+    pub files: Vec<FileJob>
+    pub streams: Vec<StreamOrder>
+    pub host: room.Host
+    pub guest: room.Guest
+    pub presence: room.Presence
+    priv snapshot: Option<room.Snapshot>
+    priv opening: Opening
+    priv generation: u64
+    priv next_generation: u64
+    priv kept: Option<Kept>
+    priv fatal_error: Option<str>
+    priv local_media: Option<LocalMedia>
+    priv leftover: bool
+    priv next_id: u64
+    priv stream: StreamDesk
+    priv subtitle_id: u64
+    priv shared: Vec<room.SubtitleChunk>
+    priv embedded: Vec<Embedded>
+    priv has_embedded: bool
+    priv can_remux: bool
+    priv outbox: Vec<room.Message>
+}
+
+pub fn Desk.new(language: words.Language, seed: u64) -> Desk {
+    Desk {
+        view: View { language, status: language.text().common.local_playback },
+        now: 0.0,
+        player: [],
+        lines: [],
+        files: [],
+        streams: [],
+        host: room.Host.new(0.0, 0.0),
+        guest: room.Guest.new(false),
+        presence: room.Presence.empty(),
+        snapshot: .None,
+        opening: .Nothing,
+        generation: 0,
+        next_generation: 0,
+        kept: .None,
+        fatal_error: .None,
+        local_media: .None,
+        leftover: false,
+        next_id: seed | 1,
+        stream: StreamDesk {},
+        subtitle_id: 0,
+        shared: [],
+        embedded: [],
+        has_embedded: false,
+        can_remux: false,
+        outbox: [],
+    }
+}
+
+pub fn Desk.text(d: Desk) -> words.Strings { d.view.language.text() }
+
+pub fn Desk.allow_remux(mut d: Desk, allowed: bool) { d.can_remux = allowed }
+
+pub fn Desk.fresh_id(mut d: Desk) -> u64 {
+    d.next_id = d.next_id.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+    std.num.max(d.next_id >> 1, 1)
+}
+
+pub fn Desk.set_generation(mut d: Desk, generation: u64) {
+    d.generation = generation
+    d.host.set_generation(generation)
+    d.guest.set_generation(generation)
+}
+
+pub fn Desk.new_generation(mut d: Desk) {
+    d.next_generation += 1
+    d.set_generation(d.next_generation)
+}
+
+pub fn Desk.watched(d: Desk) -> Option<room.Media> {
+    if d.view.role is .Host { d.host.watching.media.clone() } else { d.guest.watching.media.clone() }
+}
+
+pub fn Desk.set_watching(mut d: Desk, watching: bool, media: Option<room.Media>) {
+    d.view.watching = watching
+    d.host.watching = room.WatchingTracker { watching, media: media.clone() }
+    d.guest.watching = room.WatchingTracker { watching, media: media.clone() }
+}
+
+pub fn Desk.send(mut d: Desk, move message: room.Message) {
+    if d.view.connected { d.lines.push(RoomOrder.Send(message)) }
+}
+
+pub fn Desk.reset_operation(mut d: Desk) {
+    match d.view.role {
+        .Host => {
+            d.feed_host()
+            d.host.reset_operation(d.now)
+            d.flush_host()
+        },
+        .Guest => {
+            d.feed_guest()
+            d.guest.reset_operation(d.now)
+            d.flush_guest()
+        },
+        .Local => {
+            d.player.push(PlayerOrder.Pause(true))
+            d.player.push(PlayerOrder.Speed(1.0))
+        },
+    }
+}
+
+pub fn Desk.disconnected(mut d: Desk) {
+    d.control_lost()
+    d.outbox.clear()
+    d.view.connected = false
+    match d.view.role {
+        .Host => {
+            d.feed_host()
+            d.host.on_disconnected(d.now)
+            d.flush_host()
+        },
+        .Guest => {
+            d.feed_guest()
+            d.guest.on_disconnected(d.now)
+            d.flush_guest()
+        },
+        .Local => {},
+    }
+    d.snapshot = .None
+}
+
+pub fn Desk.command(mut d: Desk, command: Command) {
+    match command {
+        .Open => d.open(.None),
+        .OpenPath(path) => d.open(.Some(path.clone())),
+        .CancelOpen => d.cancel_open(),
+        .ShareSubtitle => d.share_subtitle(.None),
+        .ShareSubtitlePath(path) => d.share_subtitle(.Some(path.clone())),
+        .ClearSharedSubtitle => d.clear_shared_subtitle(true),
+        .StartStream => d.ask_for_stream(),
+        .StopStream => d.stop_stream(true),
+        .HostAuto(port) => d.host_auto(port),
+        .Discover => d.discover(),
+        .CancelDiscovery => d.stop_search(),
+        .Approve { id, accept } => d.approve(id, accept),
+        .HostRoom(address) => d.host_room(address),
+        .RequestJoin(address) => d.request_join(address),
+        .Host { address, key } => d.host_direct(address, key),
+        .Join { address, key } => d.join_direct(address, key),
+        .HostInternet(relay) => d.host_internet(relay),
+        .JoinCode { relay, code } => d.join_code(relay, code),
+        .Leave => d.return_home(),
+        .Control(control) => d.control(control),
+        .Volume(volume) => d.player.push(PlayerOrder.Volume(volume.clamp(0.0, 100.0))),
+        .NextAudio => d.player.push(PlayerOrder.NextAudio),
+        .NextSubtitle => d.player.push(PlayerOrder.NextSubtitle),
+        .AudioTrack(id) => d.player.push(PlayerOrder.AudioTrack(id)),
+        .SubtitleTrack(id) => d.player.push(PlayerOrder.SubtitleTrack(id)),
+        .SetLanguage(language) => {
+            d.view.language = language
+            d.files.push(FileJob.SaveLanguage(language))
+            d.refresh()
+        },
+    }
+}
+
+pub fn Desk.tick(mut d: Desk, roomy: bool) {
+    if roomy { d.drain_outbox() }
+    match d.view.role {
+        .Host => {
+            d.check_stream()
+            d.feed_host()
+            d.host.progress(d.now)
+            d.host.correct(d.now)
+            d.flush_host()
+        },
+        .Guest => {
+            d.check_stream()
+            d.feed_guest()
+            d.guest.progress(d.now)
+            d.guest.correct(d.now)
+            d.flush_guest()
+        },
+        .Local => {},
+    }
+}
+
+pub fn Desk.heartbeat(mut d: Desk) {
+    match d.view.role {
+        .Host => {
+            d.feed_host()
+            d.host.heartbeat(d.now)
+            d.flush_host()
+        },
+        .Guest => {
+            d.feed_guest()
+            d.guest.heartbeat(d.now)
+            d.flush_guest()
+        },
+        .Local => {},
+    }
+    d.refresh()
+}

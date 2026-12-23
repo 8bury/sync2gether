@@ -1,0 +1,278 @@
+namespace desk
+
+priv fn film() -> room.Media { room.Media { hash: "a".repeat(64), bytes: 4096 } }
+
+priv fn other_film() -> room.Media { room.Media { hash: "b".repeat(64), bytes: 8192 } }
+
+priv fn with_film() -> Desk {
+    let d = Desk.new(.En, 7)
+    d.view.file = .Some("filme.mkv")
+    d.view.player.status.loaded = true
+    d.view.player.status.position = 900.0
+    d.presence.file_name = .Some("filme.mkv")
+    d.presence.media = .Some(film())
+    d
+}
+
+priv fn in_room(role: Role) -> Desk {
+    let d = Desk.new(.En, 7)
+    d.view.role = role
+    d.view.connected = true
+    d
+}
+
+priv fn sent(d: Desk) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in d.lines { if line is .Send(message) { out.push(message.encode()) } }
+    out
+}
+
+test "ending the room while watching returns to the home screen" {
+    let d = with_film()
+    d.begin_host()
+    d.control(.Play)
+    d.view.watching = true
+    d.return_home()
+    d.refresh()
+    assert d.view.role is .Local
+    assert !d.view.watching
+    assert d.view.file == .Some("filme.mkv")
+}
+
+test "a film left over from another room is not carried into the next one" {
+    let d = with_film()
+    d.begin_host()
+    d.return_home()
+    d.player.clear()
+    d.begin_host()
+    assert d.view.file.is_none()
+    assert d.presence.media.is_none()
+    assert d.view.player.status.position == 0.0
+    assert d.player.any { o => o is .Stop }
+}
+
+test "a film opened before creating or joining a room is kept" {
+    let d = with_film()
+    d.leave()
+    assert d.presence.media.is_some()
+    d.begin_host()
+    assert d.view.file == .Some("filme.mkv")
+    assert d.host.presence.media.is_some()
+}
+
+priv fn guest_with_film() -> Desk {
+    let d = in_room(.Guest)
+    d.set_generation(1)
+    d.presence.media = .Some(film())
+    d.view.player.status = room.PlayerStatus { generation: 1, duration: 60.0, loaded: true }
+    d
+}
+
+priv fn guest_ready(mut d: Desk) -> bool {
+    d.feed_guest()
+    d.guest.refresh_presence(d.now)
+    d.presence = d.guest.presence.clone()
+    d.presence.ready
+}
+
+test "a guest player error lasts until the player is healthy" {
+    let d = guest_with_film()
+    assert guest_ready(mut d)
+    d.played(.Fault(.CannotPlay))
+    assert !d.presence.ready
+    assert d.presence.blocked
+    d.played(.Status { playing: Playing { status: room.PlayerStatus { generation: 1, duration: 60.0, loaded: true } } })
+    assert d.presence.ready
+    assert !d.presence.blocked
+    d.played(.Fault(.CannotPlay))
+    assert d.guest.is_player_failed()
+    d.set_generation(2)
+    assert !d.guest.is_player_failed()
+}
+
+priv fn opening(watching: bool) -> Desk {
+    let d = Desk.new(.En, 7)
+    d.view.file = .Some("original.mkv")
+    d.view.player.status.generation = 4
+    d.view.player.status.loaded = true
+    d.set_generation(4)
+    d.next_generation = 4
+    d.presence.media = .Some(film())
+    d.presence.file_name = .Some("original.mkv")
+    d.presence.ready = true
+    d.set_watching(watching, .Some(film()))
+    d.open(.Some("/tmp/new.mkv"))
+    d
+}
+
+test "cancelling restores the loaded file and ignores late events" {
+    let d = opening(false)
+    d.filed(.Selected { generation: 5, name: "new.mkv" })
+    d.filed(.Progress { generation: 5, verification: room.Verification { bytes: 50, total: 100 } })
+    assert d.view.pending_file == .Some("new.mkv")
+    assert d.presence.verification is .Some(v) && v.bytes == 50
+    d.player.clear()
+    d.cancel_open()
+    assert d.files.any { f => f is .CancelIdentify }
+    assert d.presence.file_name == .Some("original.mkv")
+    assert d.presence.media == .Some(film())
+    assert !d.view.loading && d.view.pending_file.is_none() && d.view.verification.is_none()
+    d.filed(.Identified { generation: 5, file: Identified { path: "unused.mkv", media: other_film(), hashes: [] } })
+    assert d.view.file == .Some("original.mkv")
+    assert d.player.is_empty()
+}
+
+test "a film that was not replaced keeps playing" {
+    let closed = opening(true)
+    closed.filed(.NothingPicked { generation: 5 })
+    let failed = opening(true)
+    failed.filed(.Unidentified { generation: 5, fault: .Unreadable })
+    assert failed.view.error.is_some()
+    let cancelled = opening(true)
+    cancelled.cancel_open()
+    for d in [closed, failed, cancelled] {
+        assert d.view.watching
+        assert d.watched() == .Some(film())
+        assert d.generation == 4
+        assert d.kept.is_none()
+    }
+}
+
+test "a verified film reaches the player" {
+    let d = opening(false)
+    d.filed(.Selected { generation: 5, name: "new.mkv" })
+    d.filed(.Identified { generation: 5, file: Identified { path: "/tmp/new.mkv", media: other_film(), hashes: [] } })
+    assert d.view.file == .Some("new.mkv")
+    assert !d.view.loading
+    assert d.presence.media == .Some(other_film())
+    assert d.player.any { o => o is .Load { path, generation } && path == "/tmp/new.mkv" && generation == 5 }
+}
+
+priv fn both_described() -> room.Snapshot {
+    let state = room.Session.new().state
+    state.host.file_name = .Some("host.mkv")
+    state.guest.file_name = .Some("guest.mp4")
+    state.host.loading = true
+    state.guest.loading = true
+    state.host.verification = .Some(room.Verification { bytes: 10, total: 100 })
+    state.guest.verification = .Some(room.Verification { bytes: 30, total: 100 })
+    state
+}
+
+test "both roles receive peer metadata and a disconnect clears it" {
+    for role in [Role.Host, Role.Guest] {
+        let d = in_room(role)
+        d.snapshot = .Some(both_described())
+        d.refresh()
+        assert d.view.peer_file == .Some(if role is .Host { "guest.mp4" } else { "host.mkv" })
+        assert d.view.peer_loading
+        assert d.view.peer_verification is .Some(v) && v.bytes == (if role is .Host { 30 } else { 10 })
+        d.disconnected()
+        d.refresh()
+        assert d.view.peer_file.is_none()
+        assert d.view.peer_verification.is_none()
+        assert !d.view.peer_loading
+    }
+}
+
+test "a peer that reached the end is shown as ended" {
+    let d = in_room(.Host)
+    let state = room.Session.new().state
+    state.guest.blocked = true
+    state.guest.ended = true
+    d.snapshot = .Some(state)
+    d.refresh()
+    assert d.view.peer_blocked && d.view.peer_ended
+    d.view.connected = false
+    d.refresh()
+    assert !d.view.peer_ended
+}
+
+test "an answer that arrives after the guest stopped is refused" {
+    let d = in_room(.Guest)
+    d.stream_answered(room.WebStreamAnswer {
+        id: 9,
+        sdp: "v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\na=fingerprint:sha-256 AA:BB\r\n",
+        media: film(),
+        file_name: "filme.mkv",
+        duration: 60.0,
+        chunk_size: 4096,
+        hash_table_digest: "b".repeat(64),
+    })
+    assert !d.view.stream.active
+    assert sent(d) == [room.Message.StreamStop { id: 9, ended: true }.encode()]
+}
+
+test "a final stop ends the stream even with another id" {
+    let d = in_room(.Host)
+    d.stream.id = 4
+    d.view.stream.active = true
+    d.stream_stopped(3, false)
+    assert d.view.stream.active
+    d.stream_stopped(3, true)
+    assert !d.view.stream.active
+}
+
+test "the host shortcut only invites and can be cancelled" {
+    let d = in_room(.Host)
+    d.view.can_stream = true
+    d.ask_for_stream()
+    assert d.stream.invited
+    assert !d.view.stream.active
+    d.stop_stream(true)
+    assert !d.stream.invited
+    assert sent(d).is_empty()
+}
+
+test "giving up on reconnects closes the guest cache" {
+    let d = in_room(.Guest)
+    d.stream.session = .Some(Holding { media: film(), digest: "d", stats: CacheStats {} })
+    d.stream.running = true
+    d.stream.attempts = 5
+    d.streamed(.Disconnected { id: d.stream.id, reason: "offline" })
+    assert d.streams.any { o => o is .CloseCache(reason) && reason == "offline" }
+    assert d.view.notice == .Some("offline")
+    assert d.view.stream.phase == .Error("offline")
+}
+
+test "a stream that drops tries again with the film it already has" {
+    let d = in_room(.Guest)
+    d.stream.session = .Some(Holding { media: film(), digest: "d", stats: CacheStats {} })
+    d.stream.running = true
+    d.streamed(.Disconnected { id: d.stream.id, reason: "offline" })
+    assert d.view.stream.phase is .Reconnecting
+    d.now = 999.0
+    d.check_stream()
+    assert !d.streams.any { o => o is .Offer { .. } }
+    d.now = 1000.0
+    d.check_stream()
+    assert d.streams.any { o => o is .Offer { reuse, .. } && reuse }
+}
+
+test "advice compares the link with the film" {
+    assert advise(.Some(50_000_000), .Some(10_000_000), 1_000_000) == .Ready
+    assert advise(.Some(10_000_000), .Some(10_000_000), 1_000_000) == .Tight
+    assert advise(.Some(5_000_000), .Some(20_000_000), 100_000_000) is .Prebuffer(secs) && secs > 10
+    assert advise(.None, .Some(1), 1) == .Unknown
+}
+
+test "a wrong code or address never starts a connection" {
+    let d = Desk.new(.En, 7)
+    d.command(.JoinCode { relay: "relay.example.com", code: "nope" })
+    assert d.view.error == .Some(d.text().errors.code_hint)
+    d.command(.RequestJoin("nope"))
+    assert d.view.error == .Some(d.text().errors.address_format)
+    d.command(.RequestJoin("0.0.0.0:7842"))
+    assert d.view.error == .Some(d.text().errors.invalid_address)
+    d.command(.HostAuto(0))
+    assert d.view.error == .Some(d.text().errors.port_range)
+    assert d.lines.is_empty()
+}
+
+test "the host closing the room brings the guest home with a notice" {
+    let d = in_room(.Guest)
+    d.view.peer_name = .Some("Ana")
+    d.heard(.PeerLeft)
+    assert d.view.role is .Local
+    assert d.view.notice == .Some(words.fill(d.text().room.closed_by, "Ana"))
+}

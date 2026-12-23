@@ -1,0 +1,290 @@
+namespace desk
+
+@derive(Copy, Eq)
+pub enum Role { Local, Host, Guest }
+
+@derive(Copy, Eq)
+pub enum TrackKind { Audio, Subtitle }
+
+@derive(Eq)
+pub struct Track {
+    pub id: i64
+    pub kind: TrackKind
+    pub title: Option<str> = .None
+    pub language: Option<str> = .None
+    pub selected: bool = false
+}
+
+pub fn Track.label(t: Track, untitled: str) -> str {
+    match (t.title.clone(), t.language.clone()) {
+        (.Some(title), .Some(language)) => "${title} · ${language}",
+        (.Some(title), .None) => title,
+        (.None, .Some(language)) => language,
+        (.None, .None) => words.fill(untitled, "${t.id}"),
+    }
+}
+
+pub struct Playing {
+    pub status: room.PlayerStatus = room.PlayerStatus {}
+    pub cached_until: f64 = 0.0
+    pub tracks: Vec<Track> = []
+}
+
+pub struct JoinRequest {
+    pub id: u64
+    pub name: str
+    pub address: std.sys.SocketAddr
+}
+
+@derive(Eq)
+pub enum StreamPhase { Idle, Offering, Connecting, Probing, Streaming, Reconnecting, Complete, Error(str) }
+
+@derive(Copy, Eq)
+pub enum Advice { Unknown, Ready, Tight, Prebuffer(u64) }
+
+pub struct Telemetry {
+    pub active: bool = false
+    pub is_sender: bool = false
+    pub phase: StreamPhase = .Idle
+    pub link_bps: Option<u64> = .None
+    pub file_bitrate_bps: Option<u64> = .None
+    pub transfer_bps: u64 = 0
+    pub cached_bytes: u64 = 0
+    pub total_bytes: u64 = 0
+    pub ahead_bytes: u64 = 0
+    pub chunks_cached: u64 = 0
+    pub chunks_total: u64 = 0
+    pub advice: Advice = .Unknown
+    pub cached_ranges: Vec<room.CachedRange> = []
+}
+
+pub fn Telemetry.cache_fraction(t: Telemetry) -> f64 {
+    if t.total_bytes == 0 { return 0.0 }
+    (t.cached_bytes.to_f64() / t.total_bytes.to_f64()).clamp(0.0, 1.0)
+}
+
+pub fn Telemetry.buffered_seconds(t: Telemetry) -> Option<f64> {
+    match t.file_bitrate_bps {
+        .Some(rate) if rate > 0 => .Some(t.ahead_bytes.to_f64() * 8.0 / rate.to_f64()),
+        _ => .None,
+    }
+}
+
+pub fn file_bitrate(bytes: u64, duration: f64) -> Option<u64> {
+    if bytes == 0 || !duration.is_finite() || duration <= 0.5 { return .None }
+    .Some((bytes.to_f64() * 8.0 / duration).round().to_u64())
+}
+
+pub fn advise(link_bps: Option<u64>, file_bps: Option<u64>, remaining: u64) -> Advice {
+    let link = (link_bps ?? 0).to_f64()
+    let bitrate = (file_bps ?? 0).to_f64()
+    if link == 0.0 || bitrate == 0.0 { return .Unknown }
+    let ratio = link / bitrate
+    if ratio >= 1.35 { return .Ready }
+    if ratio >= 0.85 { return .Tight }
+    let missing = remaining.to_f64() * (1.0 - ratio).clamp(0.05, 0.99)
+    .Prebuffer(std.num.max((missing * 8.0 / link).ceil().to_u64(), 1))
+}
+
+pub struct View {
+    pub role: Role = .Local
+    pub hosting: bool = false
+    pub searching: bool = false
+    pub rooms: Vec<net.Found> = []
+    pub discovery_error: Option<str> = .None
+    pub room_address: Option<std.sys.SocketAddr> = .None
+    pub room_addresses: Vec<std.sys.SocketAddr> = []
+    pub join_request: Option<JoinRequest> = .None
+    pub waiting_approval: bool = false
+    pub peer_name: Option<str> = .None
+    pub watching: bool = false
+    pub connected: bool = false
+    pub peer_left: bool = false
+    pub status: str = ""
+    pub error: Option<str> = .None
+    pub notice: Option<str> = .None
+    pub file: Option<str> = .None
+    pub pending_file: Option<str> = .None
+    pub verification: Option<room.Verification> = .None
+    pub verified: bool = false
+    pub peer_file: Option<str> = .None
+    pub peer_loading: bool = false
+    pub peer_verification: Option<room.Verification> = .None
+    pub peer_verified: bool = false
+    pub peer_blocked: bool = false
+    pub peer_ended: bool = false
+    pub buffering: bool = false
+    pub peer_buffering: bool = false
+    pub waiting_buffer: bool = false
+    pub paused_by: Option<room.Side> = .None
+    pub loading: bool = false
+    pub player: Playing = Playing {}
+    pub matched: bool = false
+    pub ready: bool = false
+    pub peer_ready: bool = false
+    pub rtt_ms: f64 = 0.0
+    pub drift: f64 = 0.0
+    pub peer_drift: Option<f64> = .None
+    pub room_key: str = ""
+    pub internet: bool = false
+    pub room_code: Option<str> = .None
+    pub relay_offline: bool = false
+    pub preparing: bool = false
+    pub scheduled: bool = false
+    pub last_start_ms: Option<f64> = .None
+    pub last_start_id: Option<u64> = .None
+    pub scheduled_start_ms: Option<f64> = .None
+    pub stream: Telemetry = Telemetry {}
+    pub peer_stream: Option<room.StreamProgress> = .None
+    pub can_stream: bool = false
+    pub peer_streaming: bool = false
+    pub peer_web: bool = false
+    pub stream_invite: bool = false
+    pub peer_outdated: bool = false
+    pub shared_subtitle: Option<str> = .None
+    pub language: words.Language = .En
+}
+
+pub enum Command {
+    Open
+    OpenPath(str)
+    CancelOpen
+    ShareSubtitle
+    ShareSubtitlePath(str)
+    ClearSharedSubtitle
+    StartStream
+    StopStream
+    Host { address: str, key: str }
+    HostAuto(u16)
+    HostRoom(str)
+    Discover
+    CancelDiscovery
+    RequestJoin(str)
+    Approve { id: u64, accept: bool }
+    Join { address: str, key: str }
+    HostInternet(str)
+    JoinCode { relay: str, code: str }
+    Leave
+    Control(room.Control)
+    Volume(f64)
+    NextAudio
+    NextSubtitle
+    AudioTrack(i64)
+    SubtitleTrack(Option<i64>)
+    SetLanguage(words.Language)
+}
+
+pub enum PlayerOrder {
+    Load { path: str, generation: u64 }
+    Stop
+    Pause(bool)
+    Seek(f64)
+    Prepare { id: u64, position: f64 }
+    Schedule { id: u64, at_ms: f64 }
+    Speed(f64)
+    Volume(f64)
+    NextAudio
+    NextSubtitle
+    AudioTrack(i64)
+    SubtitleTrack(Option<i64>)
+    AddSubtitle(str)
+}
+
+@derive(Copy, Eq)
+pub enum PlayerFault {
+    Missing
+    Incompatible
+    Start
+    Config
+    Init
+    Renderer
+    Draw
+    BadPath
+    Refused
+    CannotPlay
+}
+
+pub enum PlayerNews {
+    Status { playing: Playing }
+    Prepared { id: u64 }
+    Started { id: u64, at_ms: f64 }
+    Missed { id: u64 }
+    Fault(PlayerFault)
+    Gone(PlayerFault)
+}
+
+pub enum RoomOrder {
+    Start(net.Start)
+    Send(room.Message)
+    Approve { id: u64, accept: bool }
+    Leave
+    Search
+    StopSearch
+}
+
+pub enum FileJob {
+    Identify { path: Option<str>, generation: u64 }
+    CancelIdentify
+    LoadSubtitle { path: Option<str>, id: u64 }
+    ExtractSubtitle { track: u8, id: u64 }
+    SaveLanguage(words.Language)
+}
+
+@derive(Copy, Eq)
+pub enum FileFault { Unreadable, NotRegular, Changed, TooLarge, BadSubtitle }
+
+pub struct Identified {
+    pub path: str
+    pub media: room.Media
+    pub hashes: Vec<[u8; 32]>
+}
+
+pub struct SubtitleFile {
+    pub path: str
+    pub name: str
+    pub chunks: Vec<room.SubtitleChunk>
+}
+
+pub enum FileNews {
+    Selected { generation: u64, name: str }
+    Progress { generation: u64, verification: room.Verification }
+    Identified { generation: u64, file: Identified }
+    NothingPicked { generation: u64 }
+    Unidentified { generation: u64, fault: FileFault }
+    Subtitle { id: u64, file: SubtitleFile }
+    NoSubtitle { id: u64 }
+    BadSubtitle { id: u64, fault: FileFault }
+    Extracted { id: u64, track: u8, chunks: Vec<room.SubtitleChunk> }
+    NotExtracted { id: u64, track: u8 }
+}
+
+pub struct CacheStats {
+    pub cached_bytes: u64 = 0
+    pub total_bytes: u64 = 0
+    pub ahead_bytes: u64 = 0
+    pub chunks_cached: u64 = 0
+    pub chunks_total: u64 = 0
+    pub ranges: Vec<room.CachedRange> = []
+    pub complete: bool = false
+    pub closed: bool = false
+}
+
+pub enum StreamOrder {
+    Offer { id: u64, stun: bool, reuse: bool }
+    Answer { offer: room.WebStreamOffer, path: str, hashes: Vec<[u8; 32]>, media: room.Media, name: str, duration: f64, stun: bool, for_browser: bool }
+    Connect { answer: room.WebStreamAnswer, reuse: bool }
+    Halt
+    Forget
+    CloseCache(str)
+}
+
+pub enum StreamNews {
+    Answered { id: u64, answer: room.WebStreamAnswer, has_subtitles: bool }
+    Offered { offer: room.WebStreamOffer }
+    Telemetry { id: u64, telemetry: Telemetry }
+    Stats(CacheStats)
+    Ready { id: u64, url: str, media: room.Media, name: str, digest: str, telemetry: Telemetry }
+    Disconnected { id: u64, reason: str }
+    Ended { id: u64 }
+    Failed { id: u64, error: str }
+}

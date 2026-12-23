@@ -48,18 +48,18 @@ test "clock uncertainty stays inside the bound that presence accepts" {
 priv fn seeks_to(c: Correction, target: f64) -> bool { c is .Seek(p) && p == target }
 
 test "proportional speed has hysteresis and large errors need persistence" {
-    let c = Controller.new()
+    let c = Controller.new(false)
     assert c.update(10.0, 10.05, false, 0.0) is .None
     for n in 1..10u64 { let _ = c.update(10.0, 10.3, false, n.to_f64() * 50.0) }
     assert c.update(10.0, 10.3, false, 500.0) is .Speed(speed) && speed >= 1.0 && speed <= 1.02
-    let d = Controller.new()
+    let d = Controller.new(false)
     assert d.update(10.0, 12.0, false, 0.0) is .Speed(_)
     assert seeks_to(d.update(10.0, 12.0, false, 500.0), 12.0)
     assert d.update(10.0, 12.0, false, 550.0) is .None
 }
 
 test "brief spikes do not seek and reset gives the player time to settle" {
-    let c = Controller.new()
+    let c = Controller.new(false)
     let _ = c.update(0.0, 1.0, false, 0.0)
     for n in 1..20u64 { assert !(c.update(0.0, 0.0, false, n.to_f64() * 50.0) is .Seek(_)) }
     c.reset(1000.0)
@@ -67,11 +67,71 @@ test "brief spikes do not seek and reset gives the player time to settle" {
 }
 
 test "post start offset seeks once then returns to normal thresholds" {
-    let c = Controller.new()
+    let c = Controller.new(false)
     c.reset(1000.0)
     assert c.update(0.1, 0.5, false, 1400.0) is .None
     assert c.update(0.1, 0.5, false, 1500.0) is .Speed(_)
     assert seeks_to(c.update(0.4, 0.8, false, 1800.0), 0.8)
     assert c.update(0.8, 1.2, false, 2000.0) is .None
     for step in 0..20u64 { assert !(c.update(1.0, 1.3, false, 4000.0 + step.to_f64() * 50.0) is .Seek(_)) }
+}
+
+priv struct Chase {
+    seek_at: f64 = -1.0
+    fastest: f64 = 1.0
+}
+
+priv fn chase(web: bool, lag: f64) -> Chase {
+    let c = Controller.new(web)
+    c.reset(0.0)
+    let out = Chase {}
+    for step in 0..51u64 {
+        let t = 500.0 + step.to_f64() * 20.0
+        let actual = 10.0 + (t - 500.0) / 1000.0
+        match c.update(actual, actual + lag, false, t) {
+            .Seek(_) => if out.seek_at < 0.0 { out.seek_at = t },
+            .Speed(speed) => out.fastest = out.fastest.max(speed),
+            .None => {}
+        }
+    }
+    out
+}
+
+test "a web guest corrects a small post start offset with speed instead of seeking" {
+    let app = chase(false, 0.2)
+    assert app.seek_at > 0.0 && app.seek_at <= 900.0
+    let web = chase(true, 0.2)
+    assert web.seek_at < 0.0
+    assert web.fastest > 1.015 && web.fastest <= 1.0 + WEB_MAX_SPEED_DEVIATION
+    assert chase(true, 0.7).seek_at > 0.0
+}
+
+test "the browser speed range is wider than the app" {
+    let app = Controller.new(false)
+    let web = Controller.new(true)
+    let speeds: Vec<f64> = [1.0, 1.0]
+    for step in 0..10u64 {
+        let t = step.to_f64() * 20.0
+        if app.update(10.0, 10.5, false, t) is .Speed(s) { speeds[0] = s }
+        if web.update(10.0, 10.5, false, t) is .Speed(s) { speeds[1] = s }
+    }
+    assert (speeds[0] - 1.02).abs() < 1e-9
+    assert (speeds[1] - 1.05).abs() < 1e-9
+}
+
+test "the high round trip covers slow samples but skips a single outlier" {
+    let c = Clock.new()
+    for n in 0..16u64 {
+        let t = n.to_f64() * 200.0
+        let rtt = if n == 15 { 2000.0 } else if n == 14 { 300.0 } else { 20.0 }
+        c.sample(t, t + 5.0, t + 5.0, t + rtt)
+    }
+    assert c.rtt_ms == 20.0
+    assert c.rtt_high_ms == 300.0
+    let few = Clock.new()
+    for n in 0..3u64 {
+        let t = n.to_f64() * 1000.0
+        few.sample(t, t + 5.0, t + 5.0, t + (if n == 2 { 450.0 } else { 20.0 }))
+    }
+    assert few.rtt_high_ms == 450.0
 }

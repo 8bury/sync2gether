@@ -31,6 +31,7 @@ pub enum HostOutput {
     WebStreamOffer(WebStreamOffer)
     StreamStop { id: u64, ended: bool }
     SubtitleRequest { track: u8 }
+    LoadEpisode { id: u64 }
 }
 
 pub struct Host {
@@ -50,6 +51,8 @@ pub struct Host {
     priv peer_left: bool
     priv guest_announced: bool
     pub pending_approval: Option<PendingApproval>
+    pub episodes: EpisodeQueue
+    priv outbox: EpisodeOutbox
     priv outputs: Vec<HostOutput>
 }
 
@@ -60,20 +63,22 @@ pub fn Host.new(position: f64, now: f64) -> Host {
     Host {
         session: move session,
         clock: Clock.host(),
-        driver: PlayerDriver.new(),
+        driver: PlayerDriver.new(false),
         snapshot: .None,
-        presence: Presence { webrtc_stream: true, ..Presence.empty() },
+        presence: Presence { webrtc_stream: true, episodes: true, ..Presence.empty() },
         player: PlayerStatus {},
         generation: 0,
         recover: false,
         watching: WatchingTracker {},
-        buffer: .Idle,
+        buffer: BufferLatch {},
         fatal_error: false,
         player_failed: false,
         stream_errored: false,
         peer_left: false,
         guest_announced: false,
         pending_approval: .None,
+        episodes: EpisodeQueue {},
+        outbox: EpisodeOutbox {},
         outputs: [],
     }
 }
@@ -88,12 +93,15 @@ pub fn Host.guest_outdated(h: Host) -> bool {
     h.guest_announced && !h.session.state.guest.can_negotiate_stream()
 }
 
+pub fn Host.guest_lacks_episodes(h: Host) -> bool { h.guest_announced && !h.session.state.guest.episodes }
+
 pub fn Host.guest_is_web(h: Host) -> bool { h.session.state.guest.web_guest }
 
 pub fn Host.can_send(h: Host, message: Message) -> bool {
     if !h.session.connected { return false }
     match message {
-        .SubtitleChunk(_) | .SubtitleClear | .SubtitleFailed(_) => h.guest_is_web(),
+        .SubtitleChunk(_) | .SubtitleClear | .SubtitleFailed(_) => h.session.state.guest.accepts_subtitles(),
+        .Episodes(_) => h.session.state.guest.episodes,
         _ => true,
     }
 }
@@ -105,13 +113,13 @@ pub fn Host.set_generation(mut h: Host, generation: u64) {
     h.generation = generation
 }
 
-pub fn Host.reset_buffer_latch(mut h: Host) { h.buffer = .Idle }
+pub fn Host.reset_buffer_latch(mut h: Host) { h.buffer.reset() }
 
 pub fn Host.begin_loading(mut h: Host, generation: u64, now: f64) {
     h.generation = generation
     h.player_failed = false
-    h.watching.reset()
-    h.buffer = .Idle
+    if !h.episodes.is_switching() { h.watching.reset() }
+    h.buffer.reset()
     h.control(.Pause, .Host, now)
     h.reset_operation(now)
     h.presence.ready = false
@@ -151,7 +159,10 @@ pub fn Host.approval_finished(mut h: Host, id: u64) -> bool { take_approval(mut 
 
 pub fn Host.approve(mut h: Host, id: u64, accept: bool) -> Option<ApprovalDecision> {
     let pending = take_approval(mut h, id)?
-    if accept { h.watching.reset() }
+    if accept {
+        h.watching.reset()
+        h.session.forget_resume()
+    }
     .Some(ApprovalDecision { id: pending.id, name: pending.name.clone(), accepted: accept })
 }
 
@@ -164,8 +175,8 @@ priv fn host_send(mut h: Host, move message: Message) {
 }
 
 pub fn Host.on_connected(mut h: Host, now: f64) {
-    if h.watching.watching { h.outputs.push(.Notice(.Reconnected)) }
     h.on_disconnected(now)
+    if h.watching.watching && !h.session.resume_pending() { h.outputs.push(.Notice(.Reconnected)) }
     h.session.connected = true
     h.peer_left = false
     h.recover = true
@@ -176,6 +187,7 @@ pub fn Host.on_connected(mut h: Host, now: f64) {
 pub fn Host.on_disconnected(mut h: Host, now: f64) {
     h.snapshot = .None
     h.guest_announced = false
+    h.outbox = EpisodeOutbox {}
     h.session.disconnect(now)
     let commands: Vec<PlayerCommand> = []
     h.driver.on_disconnected(now, mut commands)
@@ -184,11 +196,13 @@ pub fn Host.on_disconnected(mut h: Host, now: f64) {
 
 pub fn Host.on_peer_left(mut h: Host, now: f64) {
     h.on_disconnected(now)
+    h.session.forget_resume()
     h.peer_left = true
 }
 
 priv fn receive_presence(mut h: Host, move presence: Presence, now: f64) {
-    let joined = !h.guest_is_web() && presence.web_guest
+    let joined = (!h.guest_is_web() && presence.web_guest)
+        || (!h.session.state.guest.accepts_subtitles() && presence.accepts_subtitles())
     h.session.state.guest = move presence
     h.guest_announced = true
     if joined { h.outputs.push(.WebGuestJoined) }
@@ -209,9 +223,10 @@ pub fn Host.receive_message(mut h: Host, move message: Message, received_ms: f64
             h.publish(now)
         }
         .Failed(id) => {
-            h.session.fail_operation(id, now)
+            let _ = h.session.fail_operation(id, now)
             h.publish(now)
         }
+        .EpisodeRequest(request) if request.valid() => episode_request(mut h, request, now),
         .Ping(sent_ms) if sent_ms.is_finite() => {
             host_send(mut h, .Pong { sent_ms, received_ms, sent_host_ms: now })
         }
@@ -229,7 +244,7 @@ pub fn Host.receive_message(mut h: Host, move message: Message, received_ms: f64
 }
 
 pub fn Host.control(mut h: Host, control: Control, by: Side, now: f64) {
-    if !control.valid() { return }
+    if !control.valid() || control_episodes(mut h, control, now) { return }
     h.outputs.push(.ClearNotice)
     if control is .Play { h.buffer.clear_on_play(h.player.buffering) }
     h.refresh_presence(now)
@@ -249,7 +264,8 @@ pub fn Host.player_status(mut h: Host, status: PlayerStatus, now: f64) {
     if status.loaded && !status.blocked && !status.ended { h.player_failed = false }
     h.player = status
     h.refresh_presence(now)
-    if h.presence.blocked && h.driver.starting is .Some(id) { host_failed(mut h, id, now) }
+    let broken = h.fatal_error || h.player_failed || (status.blocked && !status.buffering)
+    if broken && h.driver.starting is .Some(id) { host_failed(mut h, id, now) }
     h.progress(now)
 }
 
@@ -290,7 +306,7 @@ pub fn Host.heartbeat(mut h: Host, now: f64) {
 
 pub fn Host.refresh_presence(mut h: Host, now: f64) {
     let p = h.player
-    let buffering = h.buffer.update(p, BufferHint { stream_errored: h.stream_errored }, now)
+    let buffering = h.buffer.update(p, BufferHint { stream_errored: h.stream_errored }, h.session.state.wants_playback(), now)
     let broken = h.fatal_error || h.player_failed
     let blocked = p.blocked || buffering || broken
     h.presence.buffering = buffering
@@ -311,6 +327,7 @@ pub fn Host.refresh_presence(mut h: Host, now: f64) {
         .None => .None,
     }
     h.session.state.host = h.presence.clone()
+    h.session.state.episodes = h.episodes.cursor()
 }
 
 pub fn Host.publish(mut h: Host, now: f64) {
@@ -367,15 +384,16 @@ pub fn Host.progress(mut h: Host, now: f64) {
     let before = h.session.state.revision
     if h.recover && h.session.ready() {
         h.recover = false
-        let _ = h.session.apply(.Seek(h.session.position(now)), now)
+        if !h.session.state.waiting_buffer { let _ = h.session.apply(.Seek(h.session.position(now)), now) }
     }
     if h.session.advance(now) { h.outputs.push(.Notice(.StartTimeout)) }
     if h.session.state.revision != before { h.publish(now) }
+    advance_episodes(mut h, now)
 }
 
 pub fn Host.correct(mut h: Host, now: f64) {
     let commands: Vec<PlayerCommand> = []
-    h.driver.correct(h.snapshot, h.player, h.presence.ready, h.clock, now, mut commands)
+    h.driver.correct(h.snapshot, h.player, h.presence, h.clock, now, mut commands)
     host_commands(mut h, commands)
 }
 
@@ -390,8 +408,7 @@ priv fn host_failed(mut h: Host, id: u64, now: f64) {
     let failed = h.driver.fail_operation(id, now, mut commands)
     host_commands(mut h, commands)
     if failed {
-        h.outputs.push(.Notice(.StartCancelled))
-        h.session.fail_operation(id, now)
+        if h.session.fail_operation(id, now) { h.outputs.push(.Notice(.StartCancelled)) }
         h.publish(now)
     }
 }

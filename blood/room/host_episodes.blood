@@ -1,0 +1,137 @@
+namespace room
+
+priv fn refresh_cursor(mut h: Host, before: Option<EpisodeCursor>, now: f64) {
+    if h.episodes.cursor() != before { h.publish(now) }
+}
+
+pub fn Host.add_episodes(mut h: Host, move items: Vec<NewEpisode>, now: f64) -> Vec<u64> {
+    let before = h.episodes.cursor()
+    let ids = h.episodes.add(move items)
+    refresh_cursor(mut h, before, now)
+    ids
+}
+
+pub fn Host.insert_episode(mut h: Host, move item: NewEpisode, now: f64) -> Option<u64> {
+    let before = h.episodes.cursor()
+    let id = h.episodes.insert_after_current(move item)
+    refresh_cursor(mut h, before, now)
+    id
+}
+
+pub fn Host.remove_episode(mut h: Host, id: u64, now: f64) -> bool {
+    let before = h.episodes.cursor()
+    let done = h.episodes.remove(id)
+    refresh_cursor(mut h, before, now)
+    done
+}
+
+pub fn Host.move_episode(mut h: Host, id: u64, index: u64, now: f64) -> bool {
+    let before = h.episodes.cursor()
+    let done = h.episodes.move_to(id, index)
+    refresh_cursor(mut h, before, now)
+    done
+}
+
+pub fn Host.set_current_episode(mut h: Host, id: u64, now: f64) -> bool {
+    let before = h.episodes.cursor()
+    let done = h.episodes.set_current(id)
+    refresh_cursor(mut h, before, now)
+    done
+}
+
+pub fn Host.clear_episodes(mut h: Host, now: f64) {
+    let before = h.episodes.cursor()
+    h.episodes.clear()
+    refresh_cursor(mut h, before, now)
+}
+
+pub fn Host.episode_identified(mut h: Host, id: u64, media: Media, now: f64) -> bool {
+    let before = h.episodes.cursor()
+    let done = h.episodes.identified(id, media)
+    refresh_cursor(mut h, before, now)
+    done
+}
+
+pub fn Host.episode_unavailable(mut h: Host, id: u64, now: f64) -> bool {
+    let before = h.episodes.cursor()
+    let done = h.episodes.unavailable(id)
+    refresh_cursor(mut h, before, now)
+    done
+}
+
+pub fn Host.episode_switch_aborted(mut h: Host, now: f64) -> Option<u64> {
+    let before = h.episodes.cursor()
+    let target = h.episodes.abort_switch()
+    refresh_cursor(mut h, before, now)
+    target
+}
+
+pub fn Host.cancel_episode_countdown(mut h: Host, from: u64, now: f64) -> bool {
+    let before = h.episodes.cursor()
+    let done = h.episodes.cancel(from)
+    refresh_cursor(mut h, before, now)
+    done
+}
+
+pub fn Host.go_episode(mut h: Host, id: u64, now: f64) -> bool {
+    let before = h.episodes.cursor()
+    let target = h.episodes.go(id, h.watching.watching, now)
+    refresh_cursor(mut h, before, now)
+    if target is .Some(id) { h.outputs.push(.LoadEpisode(id)) }
+    target.is_some()
+}
+
+priv fn episode_request(mut h: Host, request: EpisodeControl, now: f64) {
+    match request {
+        .Go(id) => { let _ = h.go_episode(id, now) }
+        .CancelCountdown(from) => { let _ = h.cancel_episode_countdown(from, now) }
+    }
+}
+
+priv fn control_episodes(mut h: Host, control: Control, now: f64) -> bool {
+    match control {
+        .Play => match h.episodes.countdown_target() {
+            .Some(next) => h.go_episode(next, now),
+            .None => false,
+        },
+        .Seek(_) => {
+            let _ = h.episodes.dismiss()
+            false
+        }
+        .Pause => false,
+    }
+}
+
+priv fn episode_ended(h: Host, now: f64) -> bool {
+    let state = h.session.state
+    h.session.connected
+        && state.transition.is_none()
+        && state.same_media()
+        && (state.host.ended || ended_near_end(state.guest.ended, h.session.position(now), state.host.duration))
+}
+
+priv fn on_current_episode(h: Host) -> bool {
+    let .Some(id) = h.episodes.current else { return false }
+    let .Some(index) = h.episodes.index_of(id) else { return false }
+    let .Some(media) = h.presence.media else { return false }
+    h.episodes.entries[index].episode.bytes == media.bytes && same_text(h.episodes.entries[index].episode.hash, media.hash)
+}
+
+priv fn advance_episodes(mut h: Host, now: f64) {
+    if h.episodes.is_empty() { return }
+    let before = h.episodes.cursor()
+    let target = h.episodes.tick(episode_ended(h, now), now)
+    if h.episodes.is_switching() {
+        let on_target = h.session.ready() && on_current_episode(h)
+        let guest = h.session.state.guest
+        let checking = h.presence.loading || (guest.loading && guest.verification.is_some())
+        if h.episodes.autoplay(on_target, checking, now) { h.control(.Play, .Host, now) }
+    }
+    refresh_cursor(mut h, before, now)
+    if target is .Some(id) { h.outputs.push(.LoadEpisode(id)) }
+    if !h.session.connected || !h.session.state.guest.episodes {
+        h.outbox = EpisodeOutbox {}
+    } else if next_page(mut h.outbox, h.episodes) is .Some(page) {
+        host_send(mut h, .Episodes(move page))
+    }
+}

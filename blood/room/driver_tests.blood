@@ -1,0 +1,176 @@
+namespace room
+
+priv fn status_at(now: f64, position: f64, paused: bool) -> PlayerStatus {
+    PlayerStatus {
+        generation: 1,
+        measured_ms: now,
+        position,
+        duration: 7200.0,
+        paused,
+        loaded: true,
+        cache_time: position + 10.0,
+    }
+}
+
+priv fn settled() -> Presence {
+    Presence {
+        media: .Some(Media { hash: std.text.repeat("a", 64), bytes: 42 }),
+        ready: true,
+        duration: 7200.0,
+        clock_ready: true,
+        ..Presence.empty()
+    }
+}
+
+priv fn playing_room(position: f64) -> Snapshot {
+    Snapshot { revision: 3, position, paused: false, host_ms: 0.0, transition: .None, host: settled(), guest: settled() }
+}
+
+priv struct Timed {
+    at: f64
+    command: PlayerCommand
+}
+
+priv fn drive(mut d: PlayerDriver, state: Snapshot, presence: Presence, to: f64, player: |f64| -> PlayerStatus) -> Vec<Timed> {
+    let out: Vec<Timed> = []
+    let clock = Clock.host()
+    let now: f64 = 0.0
+    while now <= to {
+        let commands: Vec<PlayerCommand> = []
+        d.correct(.Some(state.clone()), player(now), presence, clock, now, mut commands)
+        for command in commands { out.push(Timed { at: now, command }) }
+        now += 20.0
+    }
+    out
+}
+
+priv fn pauses(commands: Vec<Timed>, paused: bool) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for c in commands {
+        if c.command is .Pause(value) && value == paused { out.push(c.at) }
+    }
+    out
+}
+
+test "a seek during playback is not buffering until it stays unresolved" {
+    let seeking = PlayerStatus { seeking: true, buffering: true, cache_time: 100.0, ..status_at(0.0, 100.0, false) }
+    let hint = BufferHint { web_mode: true }
+    let latch = BufferLatch {}
+    assert !latch.update(seeking, hint, true, 0.0)
+    assert !latch.update(seeking, hint, true, SEEK_STALL_MS - 1.0)
+    assert latch.update(seeking, hint, true, SEEK_STALL_MS)
+    assert !latch.update(PlayerStatus { cache_time: 104.0, ..status_at(1600.0, 100.0, false) }, hint, true, 1600.0)
+    assert latch.state is .Idle
+
+    let paused_room = BufferLatch {}
+    assert !paused_room.update(seeking, hint, false, 0.0)
+    assert !paused_room.update(seeking, hint, false, 10_000.0)
+
+    let quick = BufferLatch {}
+    assert !quick.update(seeking, hint, true, 0.0)
+    assert quick.update(PlayerStatus { seeking: false, measured_ms: 300.0, ..seeking }, hint, true, 300.0)
+}
+
+test "a stream reconnect with minutes buffered is not a stall" {
+    let hint = BufferHint { stream_active: true, stream_reconnecting: true, buffered_secs: .Some(0.0), fallback_bytes: 512 * 1024 }
+    let player = PlayerStatus { cache_time: 160.0, ..status_at(0.0, 100.0, false) }
+    let latch = BufferLatch {}
+    assert !latch.update(player, hint, true, 0.0)
+    let low = PlayerStatus { cache_time: 101.0, ..player }
+    assert latch.update(low, hint, true, 100.0)
+    let cached = BufferHint { buffered_secs: .Some(5.0), buffered_ahead_bytes: 4 * 1024 * 1024, ..hint }
+    assert !latch.update(low, cached, true, 200.0)
+}
+
+test "a player paused while the room plays is resumed once and rate limited" {
+    let d = PlayerDriver.new(false)
+    let commands = drive(mut d, playing_room(10.0), settled(), 3900.0, { now => status_at(now, 10.0, true) })
+    let resumed = pauses(commands, false)
+    assert resumed.len() == 1
+    let at = resumed[0]
+    assert at >= RECONCILE_MS && at < RECONCILE_MS + 40.0
+    assert commands.any { c => c.at == at && c.command is .Seek(p) && (p - (10.0 + at / 1000.0)).abs() < 0.01 }
+}
+
+test "a player the browser paused is resumed even when its seeks are slow" {
+    let d = PlayerDriver.new(true)
+    let state = playing_room(10.0)
+    let presence = settled()
+    let clock = Clock.host()
+    let position: f64 = 10.0
+    let seeking_until: f64 = 0.0
+    let resumed: Vec<f64> = []
+    let sought: Vec<f64> = []
+    let now: f64 = 0.0
+    while now <= 8000.0 {
+        let commands: Vec<PlayerCommand> = []
+        let player = PlayerStatus { seeking: now < seeking_until, ..status_at(now, position, true) }
+        d.correct(.Some(state.clone()), player, presence, clock, now, mut commands)
+        for command in commands {
+            if command is .Seek(to) {
+                position = to
+                seeking_until = now + 700.0
+                sought.push(now)
+            }
+            if command is .Pause(false) { resumed.push(now) }
+        }
+        now += 20.0
+    }
+    assert resumed.len() >= 2 && resumed[0] < RECONCILE_MS + 100.0
+    assert sought.all { at => resumed.contains(at) }
+}
+
+test "a player playing while the room is paused is paused again" {
+    let d = PlayerDriver.new(false)
+    let state = Snapshot { paused: true, ..playing_room(10.0) }
+    let commands = drive(mut d, state, settled(), 2000.0, { now => status_at(now, 10.0 + now / 1000.0, false) })
+    let paused = pauses(commands, true)
+    assert paused.len() == 1 && paused[0] >= RECONCILE_MS
+}
+
+test "reconciling waits for local requests starts and buffering" {
+    let asked = PlayerDriver.new(false)
+    asked.note_request(0.0)
+    let after_request = pauses(drive(mut asked, playing_room(10.0), settled(), 4000.0, { now => status_at(now, 10.0, true) }), false)
+    assert after_request.len() > 0 && after_request[0] >= REQUEST_PENDING_MS
+
+    let started = PlayerDriver.new(false)
+    started.player_operation = .Some(PlayerOperation { token: 1, wire: 7 })
+    started.scheduled = .Some(7)
+    assert started.player_started(1, 0.0, Clock.host(), 0.0)
+    let after_start = pauses(drive(mut started, playing_room(10.0), settled(), 4000.0, { now => status_at(now, 10.0, true) }), false)
+    assert after_start.len() > 0 && after_start[0] >= POST_START_MS
+
+    let buffering = PlayerDriver.new(false)
+    let stalled = drive(mut buffering, playing_room(10.0), settled(), 4000.0, { now => PlayerStatus { buffering: true, ..status_at(now, 10.0, true) } })
+    assert pauses(stalled, false).is_empty()
+
+    let blocked = PlayerDriver.new(false)
+    let held = drive(mut blocked, playing_room(10.0), Presence { blocked: true, ..settled() }, 4000.0, { now => status_at(now, 10.0, true) })
+    assert pauses(held, false).is_empty()
+}
+
+priv fn speeds_of(web: bool) -> Vec<f64> {
+    let d = PlayerDriver.new(web)
+    let commands = drive(mut d, playing_room(10.0), settled(), 3000.0, { now =>
+        status_at(now, 10.0 + now / 1000.0 - (0.3 - 0.2 * (now / 3000.0).min(1.0)), false)
+    })
+    let out: Vec<f64> = []
+    for c in commands {
+        if c.command is .Speed(speed) { out.push(speed) }
+        if c.command is .Seek(_) { out.push(-1.0) }
+    }
+    out
+}
+
+test "web speed commands are quantized and sparse" {
+    assert speeds_of(false).len() > 20
+    let web = speeds_of(true)
+    assert web.len() >= 1 && web.len() <= 6
+    assert web[0] > 1.02
+    for speed in web {
+        let steps = speed / WEB_SPEED_STEP
+        assert (steps - steps.round()).abs() < 1e-6
+        assert speed >= 1.0 && speed <= 1.05
+    }
+}

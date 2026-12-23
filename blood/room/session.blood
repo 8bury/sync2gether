@@ -2,6 +2,12 @@ namespace room
 
 pub const PREPARE_TIMEOUT_MS: f64 = 10_000.0
 pub const AUTO_RESUME_STABLE_MS: f64 = 1_000.0
+pub const BUFFER_DEBOUNCE_MS: f64 = 350.0
+pub const RESUME_RETRIES: u32 = 3
+pub const RETRY_LEAD_STEP_MS: f64 = 500.0
+pub const MIN_LEAD_MS: f64 = 350.0
+pub const MAX_LEAD_MS: f64 = 5000.0
+pub const RECONNECT_RESUME_MS: f64 = 60_000.0
 
 pub struct Session {
     pub state: Snapshot
@@ -11,8 +17,10 @@ pub struct Session {
     priv guest_armed: bool = false
     priv prepare_since: f64 = 0.0
     priv arm_by: f64 = 0.0
-    priv last_operation: u64 = 0
     priv buffer_ready_since: Option<f64> = .None
+    priv buffering_since: Option<f64> = .None
+    priv resume_attempts: u32 = 0
+    priv reconnect_resume_until: Option<f64> = .None
 }
 
 pub fn Session.new() -> Session {
@@ -43,11 +51,17 @@ pub fn Session.ready(s: Session) -> bool {
         && !s.any_buffering()
 }
 
+pub fn Session.resume_pending(s: Session) -> bool { s.reconnect_resume_until.is_some() }
+
 pub fn Session.position(s: Session, now: f64) -> f64 { s.state.position_at(now) }
 
 pub fn Session.request(mut s: Session, command: Control, by: Side, now: f64) -> bool {
     let applied = s.apply(command, now)
-    if applied && command is .Pause { s.state.paused_by = .Some(by) }
+    if applied {
+        s.resume_attempts = 0
+        s.reconnect_resume_until = .None
+        if command is .Pause { s.state.paused_by = .Some(by) }
+    }
     applied
 }
 
@@ -64,7 +78,7 @@ pub fn Session.apply(mut s: Session, command: Control, now: f64) -> bool {
     let position = s.position(now)
     let was_resuming = match s.state.transition {
         .Some(t) => t.resume,
-        .None => !s.state.paused || s.state.waiting_buffer,
+        .None => !s.state.paused || (s.state.waiting_buffer && !s.resume_pending()),
     }
     s.state.position = match command {
         .Seek(target) => target.min(s.state.host.duration),
@@ -75,18 +89,16 @@ pub fn Session.apply(mut s: Session, command: Control, now: f64) -> bool {
     s.state.waiting_buffer = false
     if !(command is .Seek(_)) { s.state.paused_by = .None }
     s.buffer_ready_since = .None
+    s.buffering_since = .None
     s.state.revision += 1
     s.state.transition = match command {
         .Pause => .None,
-        .Play | .Seek(_) => {
-            s.last_operation = s.state.revision
-            .Some(Transition {
-                id: s.last_operation,
-                position: s.state.position,
-                resume: command is .Play || was_resuming,
-                start_at_ms: .None,
-            })
-        }
+        .Play | .Seek(_) => .Some(Transition {
+            id: s.state.revision,
+            position: s.state.position,
+            resume: command is .Play || was_resuming,
+            start_at_ms: .None,
+        }),
     }
     s.prepare_since = now
     s.host_prepared = false
@@ -98,6 +110,17 @@ pub fn Session.apply(mut s: Session, command: Control, now: f64) -> bool {
 priv fn pause_for_buffer(mut s: Session, now: f64) {
     let _ = s.apply(.Pause, now)
     s.state.waiting_buffer = true
+}
+
+priv fn retry_resume(mut s: Session, now: f64) -> bool {
+    if s.matched() && s.resume_attempts < RESUME_RETRIES {
+        s.resume_attempts += 1
+        pause_for_buffer(mut s, now)
+        return false
+    }
+    let _ = s.apply(.Pause, now)
+    s.resume_attempts = 0
+    true
 }
 
 pub fn Session.prepared(mut s: Session, id: u64, guest: bool, now: f64) -> bool {
@@ -118,7 +141,8 @@ priv fn schedule_if_ready(mut s: Session, now: f64) -> bool {
     if t.start_at_ms.is_some() { return false }
     if t.resume {
         let rtt = s.state.guest.rtt_ms
-        let lead = (rtt * 2.0 + s.state.guest.uncertainty_ms * 4.0 + 150.0).clamp(350.0, 5000.0)
+        let base = rtt * 2.0 + s.state.guest.uncertainty_ms * 4.0 + 150.0
+        let lead = (base.max(MIN_LEAD_MS) + s.resume_attempts.to_f64() * RETRY_LEAD_STEP_MS).min(MAX_LEAD_MS)
         s.state.transition = .Some(Transition { start_at_ms: .Some(now + lead), ..t })
         s.arm_by = now + lead - (rtt + 100.0).min(lead / 2.0)
     } else {
@@ -137,19 +161,14 @@ pub fn Session.armed(mut s: Session, id: u64, now: f64) -> bool {
 
 pub fn Session.host_can_arm(s: Session) -> bool { s.guest_armed }
 
-pub fn Session.fail_operation(mut s: Session, id: u64, now: f64) {
-    let current = match s.state.transition {
-        .Some(t) => t.id,
-        .None => s.last_operation,
-    }
-    if current == id { let _ = s.apply(.Pause, now) }
+pub fn Session.fail_operation(mut s: Session, id: u64, now: f64) -> bool {
+    let .Some(t) = s.state.transition else { return false }
+    if t.id != id || s.state.playing_at(now) { return false }
+    cancel_start(mut s, t.resume, now)
 }
 
-priv fn cancel_start(mut s: Session, resume: bool, now: f64) -> bool {
-    if resume && s.any_buffering() {
-        pause_for_buffer(mut s, now)
-        return false
-    }
+priv fn cancel_start(mut s: Session, retry: bool, now: f64) -> bool {
+    if retry { return retry_resume(mut s, now) }
     let _ = s.apply(.Pause, now)
     true
 }
@@ -160,11 +179,12 @@ priv fn advance_transition(mut s: Session, t: Transition, now: f64) -> bool {
         return false
     }
     let .Some(start) = t.start_at_ms else {
-        if now - s.prepare_since >= PREPARE_TIMEOUT_MS { return cancel_start(mut s, t.resume, now) }
+        if now - s.prepare_since >= PREPARE_TIMEOUT_MS { return cancel_start(mut s, t.resume && s.any_buffering(), now) }
         let _ = schedule_if_ready(mut s, now)
         return false
     }
-    if !s.ready() || (!s.guest_armed && now >= s.arm_by) { return cancel_start(mut s, t.resume, now) }
+    let late_arm = !s.guest_armed && now >= s.arm_by
+    if !s.ready() || late_arm { return cancel_start(mut s, t.resume && (s.any_buffering() || late_arm), now) }
     if now >= start {
         s.state.position = t.position
         s.state.host_ms = start
@@ -172,15 +192,19 @@ priv fn advance_transition(mut s: Session, t: Transition, now: f64) -> bool {
         s.state.waiting_buffer = false
         s.state.transition = .None
         s.state.revision += 1
+        s.resume_attempts = 0
+        s.reconnect_resume_until = .None
     }
     false
 }
 
 priv fn advance_waiting(mut s: Session, now: f64) {
     if !s.matched() {
-        s.state.waiting_buffer = false
         s.buffer_ready_since = .None
-        s.state.revision += 1
+        if !s.resume_pending() {
+            s.state.waiting_buffer = false
+            s.state.revision += 1
+        }
     } else if s.ready() {
         let since = s.buffer_ready_since ?? now
         s.buffer_ready_since = .Some(since)
@@ -190,24 +214,57 @@ priv fn advance_waiting(mut s: Session, now: f64) {
     }
 }
 
+priv fn advance_playing(mut s: Session, now: f64) {
+    if s.ready() {
+        s.buffering_since = .None
+    } else if s.matched() && s.any_buffering() {
+        let since = s.buffering_since ?? now
+        s.buffering_since = .Some(since)
+        if now - since >= BUFFER_DEBOUNCE_MS { pause_for_buffer(mut s, now) }
+    } else {
+        let _ = s.apply(.Pause, now)
+    }
+}
+
+priv fn expire_reconnect_resume(mut s: Session, now: f64) {
+    let .Some(until) = s.reconnect_resume_until else { return }
+    let host_has = s.state.host.media.is_some()
+    let guest_has = s.state.guest.media.is_some()
+    let other_file = s.connected && host_has && guest_has && !s.state.same_media()
+    if now >= until || other_file || !s.state.paused { s.reconnect_resume_until = .None }
+}
+
 pub fn Session.advance(mut s: Session, now: f64) -> bool {
+    expire_reconnect_resume(mut s, now)
     if s.state.transition is .Some(t) { return advance_transition(mut s, t, now) }
     if s.state.paused {
         if s.state.waiting_buffer { advance_waiting(mut s, now) }
-    } else if !s.ready() {
-        if s.matched() && s.any_buffering() {
-            pause_for_buffer(mut s, now)
-        } else {
-            let _ = s.apply(.Pause, now)
-        }
+    } else {
+        advance_playing(mut s, now)
     }
     false
 }
 
 pub fn Session.disconnect(mut s: Session, now: f64) {
+    let was_playing = s.connected && s.state.wants_playback()
+    let pending: Option<f64> = match s.reconnect_resume_until {
+        .Some(until) if now < until => .Some(until),
+        _ => .None,
+    }
     let _ = s.apply(.Pause, now)
+    s.resume_attempts = 0
     s.connected = false
     s.state.guest = Presence.empty()
+    s.reconnect_resume_until = if was_playing { .Some(now + RECONNECT_RESUME_MS) } else { pending }
+    s.state.waiting_buffer = s.resume_pending()
+}
+
+pub fn Session.forget_resume(mut s: Session) {
+    s.reconnect_resume_until = .None
+    if s.state.waiting_buffer && s.state.transition.is_none() {
+        s.state.waiting_buffer = false
+        s.state.revision += 1
+    }
 }
 
 pub fn Session.snapshot(s: Session, now: f64) -> Snapshot {

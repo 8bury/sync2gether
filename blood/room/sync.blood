@@ -1,6 +1,15 @@
 namespace room
 
 pub const MAX_SAMPLE_AGE_MS: f64 = 10_000.0
+pub const POST_START_MS: f64 = 2500.0
+pub const SETTLE_MS: f64 = 500.0
+pub const SEEK_INTERVAL_MS: f64 = 2000.0
+pub const POST_START_SEEK_SECS: f64 = 0.15
+pub const WEB_POST_START_SEEK_SECS: f64 = 0.45
+pub const DRIFT_SEEK_SECS: f64 = 0.6
+pub const PAUSED_SEEK_SECS: f64 = 0.1
+pub const MAX_SPEED_DEVIATION: f64 = 0.02
+pub const WEB_MAX_SPEED_DEVIATION: f64 = 0.05
 
 priv const KEPT_SAMPLES: u64 = 16
 priv const BEST_SAMPLES: u64 = 5
@@ -16,6 +25,7 @@ priv struct Sample {
 pub struct Clock {
     pub offset_ms: Option<f64> = .None
     pub rtt_ms: f64 = 0.0
+    pub rtt_high_ms: f64 = 0.0
     pub uncertainty_ms: f64 = 0.0
     priv samples: Vec<Sample> = []
     priv last_sample: f64 = 0.0
@@ -52,6 +62,9 @@ pub fn Clock.sample(mut c: Clock, t1: f64, t2: f64, t3: f64, t4: f64) {
     let spread: f64 = 0.0
     for s in best { spread = spread.max((s.offset - middle).abs()) }
     c.rtt_ms = best[0].rtt
+    let trips = c.samples.map { s => s.rtt }
+    trips.sort_by { a, b => by_value(a, b) }
+    c.rtt_high_ms = trips[(trips.len() * 9 + 9) / 10 - 1]
     c.uncertainty_ms = (c.rtt_ms / 2.0 + spread).clamp(0.0, MAX_CLOCK_MS)
     c.last_sample = t4
 }
@@ -78,6 +91,7 @@ pub enum Correction {
 
 @derive(Copy)
 pub struct Controller {
+    priv web: bool = false
     priv filtered: Option<f64> = .None
     priv active: bool = false
     priv large_since: Option<f64> = .None
@@ -86,14 +100,16 @@ pub struct Controller {
     priv post_start_until: Option<f64> = .None
 }
 
-pub fn Controller.new() -> Controller { Controller {} }
+pub fn Controller.new(web: bool) -> Controller { Controller { web } }
 
 pub fn Controller.reset(mut c: Controller, now: f64) {
-    c = Controller { quiet_until: now + 500.0, post_start_until: .Some(now + 2500.0) }
+    c = Controller { web: c.web, quiet_until: now + SETTLE_MS, post_start_until: .Some(now + POST_START_MS) }
 }
 
-priv fn seek_threshold(paused: bool, post_start: bool) -> (f64, f64) {
-    if paused { (0.1, 200.0) } else if post_start { (0.15, 300.0) } else { (0.6, 500.0) }
+priv fn seek_threshold(web: bool, paused: bool, post_start: bool) -> (f64, f64) {
+    if paused { return (PAUSED_SEEK_SECS, 200.0) }
+    if !post_start { return (DRIFT_SEEK_SECS, 500.0) }
+    (if web { WEB_POST_START_SEEK_SECS } else { POST_START_SEEK_SECS }, 300.0)
 }
 
 pub fn Controller.update(mut c: Controller, actual: f64, target: f64, paused: bool, now: f64) -> Correction {
@@ -106,13 +122,13 @@ pub fn Controller.update(mut c: Controller, actual: f64, target: f64, paused: bo
     c.filtered = .Some(filtered)
     let post_start = now <= (c.post_start_until ?? std.f64.NEG_INFINITY)
     if !post_start { c.post_start_until = .None }
-    let (threshold, persistence) = seek_threshold(paused, post_start)
+    let (threshold, persistence) = seek_threshold(c.web, paused, post_start)
     let distance = if paused { error.abs() } else { filtered.abs() }
     if distance > threshold {
         let since = c.large_since ?? now
         c.large_since = .Some(since)
-        if now - since >= persistence && now - (c.last_seek ?? std.f64.NEG_INFINITY) >= 2000.0 {
-            c = Controller { last_seek: .Some(now), quiet_until: now + 500.0 }
+        if now - since >= persistence && now - (c.last_seek ?? std.f64.NEG_INFINITY) >= SEEK_INTERVAL_MS {
+            c = Controller { web: c.web, last_seek: .Some(now), quiet_until: now + SETTLE_MS }
             return .Seek(target)
         }
     } else {
@@ -127,5 +143,8 @@ pub fn Controller.update(mut c: Controller, actual: f64, target: f64, paused: bo
     } else if !c.active && filtered.abs() > 0.08 {
         c.active = true
     }
-    if c.active { .Speed((1.0 + filtered * 0.05).clamp(0.98, 1.02)) } else { .None }
+    if !c.active { return .None }
+    let gain = if c.web { 0.1 } else { 0.05 }
+    let limit = if c.web { WEB_MAX_SPEED_DEVIATION } else { MAX_SPEED_DEVIATION }
+    .Speed((1.0 + filtered * gain).clamp(1.0 - limit, 1.0 + limit))
 }

@@ -60,11 +60,14 @@ pub enum Message {
     SubtitleClear
     SubtitleRequest { track: u8 }
     SubtitleFailed { track: u8 }
+    Episodes { @std.Json(flatten: true) value: EpisodePage }
+    EpisodeRequest { value: EpisodeControl }
 }
 
 pub fn Message.encode(m: Message) -> str {
     match m {
         .Request(control) => "{\"Request\":${std.json.encode(control)}}",
+        .EpisodeRequest(control) => "{\"EpisodeRequest\":${std.json.encode(control)}}",
         _ => std.json.encode(m),
     }
 }
@@ -78,7 +81,7 @@ priv fn may_be_request(bytes: [u8]) -> bool {
         if bytes[at] == '\\' { return true }
         at += 1
     }
-    from < at && bytes[from..at] == b"Request"
+    from < at && (bytes[from..at] == b"Request" || bytes[from..at] == b"EpisodeRequest")
 }
 
 pub fn Message.decode(bytes: [u8]) -> Message fails { std.json.Bad } {
@@ -90,11 +93,14 @@ pub fn Message.decode(bytes: [u8]) -> Message fails { std.json.Bad } {
         fail std.json.Bad { at: end, expected: "the end", found: .Other }
     }
     let cursor = std.json.Cursor.new(bytes)
-    if cursor.kind()? is .Object && cursor.get_field("Request")? is .Some(control) {
-        let fields: u64 = 0
-        while cursor.next_field()? is .Some(_) { fields += 1 }
-        if fields != 1 { fail std.json.Bad { at: 0, expected: "one message", found: .Other } }
-        return .Request(control.decode<Control>()?)
-    }
-    std.json.decode_bytes<Message>(bytes)?
+    if !(cursor.kind()? is .Object) { return std.json.decode_bytes<Message>(bytes)? }
+    let control = cursor.get_field("Request")?
+    let episode = cursor.get_field("EpisodeRequest")?
+    if control.is_none() && episode.is_none() { return std.json.decode_bytes<Message>(bytes)? }
+    let fields: u64 = 0
+    while cursor.next_field()? is .Some(_) { fields += 1 }
+    if fields != 1 { fail std.json.Bad { at: 0, expected: "one message", found: .Other } }
+    if control is .Some(value) { return .Request(value.decode<Control>()?) }
+    if episode is .Some(value) { return .EpisodeRequest(value.decode<EpisodeControl>()?) }
+    fail std.json.Bad { at: 0, expected: "one message", found: .Other }
 }

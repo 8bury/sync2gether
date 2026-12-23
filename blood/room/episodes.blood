@@ -1,0 +1,509 @@
+namespace room
+
+pub const COUNTDOWN_MS: f64 = 10_000.0
+pub const AUTOPLAY_WINDOW_MS: f64 = 60_000.0
+pub const END_PROXIMITY_SECS: f64 = 2.0
+pub const VIRTUAL_EPISODE_ID: u64 = 1
+
+priv fn same_text(a: Option<str>, b: str) -> bool { a is .Some(text) && text == b }
+
+priv fn compare<T: std.Ord>(a: T, b: T) -> Ordering { std.Ord.cmp(a, b) }
+
+priv fn digits_end(s: str, start: u64) -> u64 {
+    let end = start
+    while end < s.len() && std.text.is_ascii_digit(s.byte(end)) { end += 1 }
+    end
+}
+
+priv fn compare_digits(a: str, b: str) -> Ordering {
+    let from_a: u64 = 0
+    let from_b: u64 = 0
+    while from_a < a.len() && a.byte(from_a) == '0' { from_a += 1 }
+    while from_b < b.len() && b.byte(from_b) == '0' { from_b += 1 }
+    let digits_a = a[from_a..]
+    let digits_b = b[from_b..]
+    if digits_a.len() != digits_b.len() { return compare(digits_a.len(), digits_b.len()) }
+    compare(digits_a, digits_b)
+}
+
+pub fn natural_order(a: str, b: str) -> Ordering {
+    let ia: u64 = 0
+    let ib: u64 = 0
+    while ia < a.len() && ib < b.len() {
+        if std.text.is_ascii_digit(a.byte(ia)) && std.text.is_ascii_digit(b.byte(ib)) {
+            let ea = digits_end(a, ia)
+            let eb = digits_end(b, ib)
+            let order = compare_digits(a[ia..ea], b[ib..eb])
+            if order != .Equal { return order }
+            ia = ea
+            ib = eb
+        } else {
+            let ea = ia + std.text.decode_char(a, ia).len
+            let eb = ib + std.text.decode_char(b, ib).len
+            let order = compare(std.text.lower(a[ia..ea]), std.text.lower(b[ib..eb]))
+            if order != .Equal { return order }
+            ia = ea
+            ib = eb
+        }
+    }
+    let left_a = a.len() - ia
+    let left_b = b.len() - ib
+    if left_a != left_b { return compare(left_a, left_b) }
+    compare(a, b)
+}
+
+pub fn short_name(name: str, max: u64) -> str {
+    let end: u64 = 0
+    while end < name.len() {
+        let next = end + std.text.decode_char(name, end).len
+        if next > max { break }
+        end = next
+    }
+    name[..end].clone()
+}
+
+priv fn normalize_name(raw: str) -> str {
+    let out = ""
+    for c in raw.chars() {
+        let hidden = (c >= 0x202a && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069)
+        let kept = out.len()
+        std.text.push_scalar(mut out, if is_control(c) || c == '/' || c == '\\' || hidden { '_' } else { c })
+        if out.len() > MAX_EPISODE_NAME {
+            out = out[..kept].clone()
+            break
+        }
+    }
+    if is_blank(out) { "_" } else { out }
+}
+
+priv fn finite_ms(value: f64) -> f64 { if value.is_finite() { value.max(0.0) } else { 0.0 } }
+
+pub fn ended_near_end(ended: bool, position: f64, duration: f64) -> bool {
+    ended
+        && position.is_finite()
+        && duration.is_finite()
+        && duration > 0.0
+        && position >= (duration - END_PROXIMITY_SECS).max(0.0)
+}
+
+pub fn EpisodeCursor.countdown_left_ms(c: EpisodeCursor, host_now: f64) -> Option<f64> {
+    let until = c.countdown_until_ms?
+    if !until.is_finite() || !host_now.is_finite() { return .None }
+    .Some((until - host_now).max(0.0))
+}
+
+@derive(Eq)
+pub struct NewEpisode {
+    pub name: str
+    pub bytes: u64
+    pub hash: Option<str> = .None
+}
+
+@derive(Eq)
+pub struct QueueEntry {
+    pub episode: Episode
+    pub unavailable: bool = false
+}
+
+@derive(Copy)
+priv struct Countdown {
+    from: u64
+    to: u64
+    until_ms: f64
+}
+
+@derive(Copy)
+priv struct Switching {
+    previous: Option<u64>
+    to: u64
+    autoplay: bool
+    deadline_ms: f64
+}
+
+pub struct EpisodeQueue {
+    pub entries: Vec<QueueEntry> = []
+    pub revision: u64 = 0
+    priv next_id: u64 = 1
+    pub current: Option<u64> = .None
+    priv countdown: Option<Countdown> = .None
+    priv dismissed: Option<u64> = .None
+    priv switching: Option<Switching> = .None
+}
+
+pub fn EpisodeQueue.is_empty(q: EpisodeQueue) -> bool { q.entries.is_empty() }
+
+pub fn EpisodeQueue.index_of(q: EpisodeQueue, id: u64) -> Option<u64> {
+    q.entries.find_index { entry => entry.episode.id == id }
+}
+
+priv fn playable(q: EpisodeQueue, id: u64) -> bool {
+    q.index_of(id) is .Some(index) && !q.entries[index].unavailable
+}
+
+pub fn EpisodeQueue.previous(q: EpisodeQueue) -> Option<u64> {
+    let at = q.index_of(q.current?)?
+    while at > 0 {
+        at -= 1
+        if !q.entries[at].unavailable { return .Some(q.entries[at].episode.id) }
+    }
+    .None
+}
+
+pub fn EpisodeQueue.next(q: EpisodeQueue) -> Option<u64> {
+    let from = q.index_of(q.current?)? + 1
+    for at in from..q.entries.len() {
+        if !q.entries[at].unavailable { return .Some(q.entries[at].episode.id) }
+    }
+    .None
+}
+
+pub fn EpisodeQueue.is_switching(q: EpisodeQueue) -> bool { q.switching.is_some() }
+
+pub fn EpisodeQueue.countdown_target(q: EpisodeQueue) -> Option<u64> { .Some(q.countdown?.to) }
+
+pub fn EpisodeQueue.countdown_until_ms(q: EpisodeQueue) -> Option<f64> { .Some(q.countdown?.until_ms) }
+
+pub fn EpisodeQueue.set_current(mut q: EpisodeQueue, id: u64) -> bool {
+    if !playable(q, id) { return false }
+    if q.current != .Some(id) {
+        q.current = .Some(id)
+        q.countdown = .None
+        q.dismissed = .None
+        q.switching = .None
+    }
+    true
+}
+
+priv fn make_entry(mut q: EpisodeQueue, move item: NewEpisode) -> QueueEntry {
+    let id = q.next_id
+    q.next_id += 1
+    let hash: Option<str> = match item.hash {
+        .Some(hash) if is_hex(hash, 64) => .Some(hash.clone()),
+        _ => .None,
+    }
+    QueueEntry { episode: Episode { id, name: normalize_name(item.name), bytes: item.bytes, hash: move hash } }
+}
+
+priv fn edited(mut q: EpisodeQueue) {
+    q.revision += 1
+    retarget_countdown(mut q)
+}
+
+priv fn retarget_countdown(mut q: EpisodeQueue) {
+    let .Some(counting) = q.countdown else { return }
+    q.countdown = .None
+    if q.current == .Some(counting.from) && q.next() is .Some(to) { q.countdown = .Some(Countdown { to, ..counting }) }
+}
+
+pub fn EpisodeQueue.add(mut q: EpisodeQueue, move items: Vec<NewEpisode>) -> Vec<u64> {
+    let ids: Vec<u64> = []
+    for item in move items {
+        if q.entries.len() >= MAX_EPISODES { break }
+        let entry = make_entry(mut q, move item)
+        ids.push(entry.episode.id)
+        q.entries.push(move entry)
+    }
+    if !ids.is_empty() { edited(mut q) }
+    ids
+}
+
+pub fn EpisodeQueue.insert_after_current(mut q: EpisodeQueue, move item: NewEpisode) -> Option<u64> {
+    if q.entries.len() >= MAX_EPISODES { return .None }
+    let at = match q.current {
+        .Some(id) => match q.index_of(id) {
+            .Some(index) => index + 1,
+            .None => q.entries.len(),
+        },
+        .None => q.entries.len(),
+    }
+    let entry = make_entry(mut q, move item)
+    let id = entry.episode.id
+    let _ = try q.entries.insert(at, move entry)
+    edited(mut q)
+    .Some(id)
+}
+
+pub fn EpisodeQueue.remove(mut q: EpisodeQueue, id: u64) -> bool {
+    if q.current == .Some(id) { return false }
+    let .Some(index) = q.index_of(id) else { return false }
+    let _ = q.entries.try_remove(index)
+    if q.switching is .Some(sw) && sw.previous == .Some(id) { q.switching = .Some(Switching { previous: .None, ..sw }) }
+    edited(mut q)
+    true
+}
+
+pub fn EpisodeQueue.move_to(mut q: EpisodeQueue, id: u64, index: u64) -> bool {
+    let .Some(from) = q.index_of(id) else { return false }
+    let to = std.num.min(index, q.entries.len() - 1)
+    if from == to { return false }
+    if q.entries.try_remove(from) is .Some(entry) { let _ = try q.entries.insert(to, move entry) }
+    edited(mut q)
+    true
+}
+
+pub fn EpisodeQueue.identified(mut q: EpisodeQueue, id: u64, media: Media) -> bool {
+    if !media.valid() { return false }
+    let .Some(index) = q.index_of(id) else { return false }
+    let episode = q.entries[index].episode.clone()
+    if episode.bytes == media.bytes && !q.entries[index].unavailable && same_text(episode.hash, media.hash) { return false }
+    q.entries[index].episode.hash = .Some(media.hash.clone())
+    q.entries[index].episode.bytes = media.bytes
+    q.entries[index].unavailable = false
+    edited(mut q)
+    true
+}
+
+pub fn EpisodeQueue.unavailable(mut q: EpisodeQueue, id: u64) -> bool {
+    if !playable(q, id) { return false }
+    let .Some(index) = q.index_of(id) else { return false }
+    q.entries[index].unavailable = true
+    retarget_countdown(mut q)
+    true
+}
+
+pub fn EpisodeQueue.go(mut q: EpisodeQueue, id: u64, autoplay: bool, now: f64) -> Option<u64> {
+    if q.current == .Some(id) || !playable(q, id) { return .None }
+    let previous = match q.switching {
+        .Some(sw) => sw.previous,
+        .None => q.current,
+    }
+    q.current = .Some(id)
+    q.countdown = .None
+    q.dismissed = .None
+    q.switching = .Some(Switching { previous, to: id, autoplay, deadline_ms: finite_ms(now) + AUTOPLAY_WINDOW_MS })
+    .Some(id)
+}
+
+pub fn EpisodeQueue.dismiss(mut q: EpisodeQueue) -> bool {
+    if q.countdown.is_none() { return false }
+    q.countdown = .None
+    q.dismissed = q.current
+    true
+}
+
+pub fn EpisodeQueue.cancel(mut q: EpisodeQueue, from: u64) -> bool { q.current == .Some(from) && q.dismiss() }
+
+pub fn EpisodeQueue.tick(mut q: EpisodeQueue, at_end: bool, now: f64) -> Option<u64> {
+    if !at_end { q.dismissed = .None }
+    if q.switching.is_some() { return .None }
+    let counting = q.countdown
+    q.countdown = .None
+    if !at_end { return .None }
+    let current = q.current?
+    if q.dismissed == .Some(current) { return .None }
+    let next = q.next()?
+    let at = finite_ms(now)
+    let until_ms = match counting {
+        .Some(old) if old.from == current => old.until_ms,
+        _ => at + COUNTDOWN_MS,
+    }
+    if at >= until_ms { return q.go(next, true, at) }
+    q.countdown = .Some(Countdown { from: current, to: next, until_ms })
+    .None
+}
+
+pub fn EpisodeQueue.autoplay(mut q: EpisodeQueue, ready_on_target: bool, host_loading: bool, now: f64) -> bool {
+    let .Some(sw) = q.switching else { return false }
+    let at = finite_ms(now)
+    if host_loading {
+        q.switching = .Some(Switching { deadline_ms: sw.deadline_ms.max(at + AUTOPLAY_WINDOW_MS), ..sw })
+        return false
+    }
+    let expired = at >= sw.deadline_ms
+    if expired || ready_on_target { q.switching = .None }
+    ready_on_target && !expired && sw.autoplay
+}
+
+pub fn EpisodeQueue.abort_switch(mut q: EpisodeQueue) -> Option<u64> {
+    let sw = q.switching?
+    q.switching = .None
+    q.current = match sw.previous {
+        .Some(id) if playable(q, id) => .Some(id),
+        _ => .None,
+    }
+    q.countdown = .None
+    .Some(sw.to)
+}
+
+pub fn EpisodeQueue.clear(mut q: EpisodeQueue) {
+    if !q.entries.is_empty() {
+        q.entries.clear()
+        q.revision += 1
+    }
+    q.current = .None
+    q.countdown = .None
+    q.dismissed = .None
+    q.switching = .None
+}
+
+pub fn EpisodeQueue.cursor(q: EpisodeQueue) -> Option<EpisodeCursor> {
+    if q.is_empty() { return .None }
+    .Some(EpisodeCursor {
+        revision: q.revision,
+        total: q.entries.len().to_u16(),
+        current: q.current,
+        previous: q.previous(),
+        next: q.next(),
+        countdown_until_ms: q.countdown_until_ms(),
+        switching: q.is_switching(),
+    })
+}
+
+pub fn EpisodeQueue.page(q: EpisodeQueue, start: u64) -> EpisodePage {
+    let episodes: Vec<Episode> = []
+    for at in start..std.num.min(start + EPISODE_PAGE, q.entries.len()) { episodes.push(q.entries[at].episode.clone()) }
+    EpisodePage { revision: q.revision, total: q.entries.len().to_u16(), start: start.to_u16(), episodes }
+}
+
+priv struct EpisodeOutbox {
+    revision: Option<u64> = .None
+    sent: u64 = 0
+}
+
+priv fn next_page(mut o: EpisodeOutbox, q: EpisodeQueue) -> Option<EpisodePage> {
+    if o.revision != .Some(q.revision) { o = EpisodeOutbox { revision: .Some(q.revision) } }
+    if o.sent >= q.entries.len() { return .None }
+    let page = q.page(o.sent)
+    o.sent += page.episodes.len()
+    .Some(move page)
+}
+
+priv struct PendingPages {
+    revision: u64
+    filled: u64
+    slots: Vec<Option<Episode>>
+}
+
+pub struct EpisodeBook {
+    pub revision: Option<u64> = .None
+    priv list: Vec<Episode> = []
+    priv pending: Option<PendingPages> = .None
+}
+
+pub fn EpisodeBook.clear(mut b: EpisodeBook) { b = EpisodeBook {} }
+
+priv fn fill(mut pending: PendingPages, page: EpisodePage) -> bool {
+    if pending.slots.len() != page.total.to_u64() { return false }
+    let start = page.start.to_u64()
+    for i in 0..page.episodes.len() {
+        let incoming = page.episodes[i]
+        if pending.slots[start + i] is .Some(existing) {
+            if existing != incoming { return false }
+            continue
+        }
+        for slot in pending.slots {
+            if slot is .Some(other) && other.id == incoming.id { return false }
+        }
+        pending.slots[start + i] = .Some(incoming.clone())
+        pending.filled += 1
+    }
+    true
+}
+
+pub fn EpisodeBook.push(mut b: EpisodeBook, page: EpisodePage) -> bool {
+    if !page.valid() { return false }
+    if b.revision is .Some(done) && page.revision <= done { return false }
+    if page.total == 0 {
+        if b.pending is .Some(old) && page.revision < old.revision { return false }
+        b = EpisodeBook { revision: .Some(page.revision) }
+        return true
+    }
+    let pending = match b.pending.take() {
+        .Some(old) if old.revision >= page.revision => {
+            if old.revision > page.revision {
+                b.pending = .Some(move old)
+                return false
+            }
+            move old
+        }
+        _ => {
+            let slots: Vec<Option<Episode>> = []
+            for _ in 0..page.total { slots.push(.None) }
+            PendingPages { revision: page.revision, filled: 0, slots }
+        }
+    }
+    if !fill(mut pending, page) { return false }
+    if pending.filled < pending.slots.len() {
+        b.pending = .Some(move pending)
+        return true
+    }
+    b.revision = .Some(pending.revision)
+    b.list.clear()
+    for slot in move pending.slots {
+        if move slot is .Some(episode) { b.list.push(move episode) }
+    }
+    true
+}
+
+pub fn EpisodeBook.has(b: EpisodeBook, cursor: EpisodeCursor) -> bool {
+    b.revision == .Some(cursor.revision) && b.list.len() == cursor.total.to_u64()
+}
+
+pub fn EpisodeBook.episodes(b: EpisodeBook) -> view Vec<Episode> { b.list }
+
+@derive(Eq)
+pub struct LocalFile {
+    pub local: u64
+    pub bytes: u64
+    pub hash: Option<str> = .None
+    pub failed: bool = false
+}
+
+@derive(Copy, Eq, Show)
+pub enum CopyStatus {
+    Ready(u64)
+    Candidate(u64)
+    Different
+    Missing
+}
+
+pub fn virtual_episode(media: Media, file_name: Option<str>) -> Option<Episode> {
+    if !media.valid() { return .None }
+    let name = match file_name {
+        .Some(name) => normalize_name(name),
+        .None => "_",
+    }
+    .Some(Episode { id: VIRTUAL_EPISODE_ID, name, bytes: media.bytes, hash: .Some(media.hash.clone()) })
+}
+
+priv fn confirms(file: LocalFile, episode: Episode) -> bool {
+    file.bytes == episode.bytes && file.hash.is_some() && file.hash == episode.hash
+}
+
+priv fn copy_of(episode: Episode, entries: [Episode], files: [LocalFile]) -> CopyStatus {
+    let candidate: Option<u64> = .None
+    let stranger: Option<u64> = .None
+    for file in files {
+        if file.failed || file.bytes != episode.bytes { continue }
+        if confirms(file, episode) { return .Ready(file.local) }
+        if file.hash.is_none() {
+            if candidate.is_none() { candidate = .Some(file.local) }
+        } else if stranger.is_none() && !entries.any({ other => confirms(file, other) }) {
+            stranger = .Some(file.local)
+        }
+    }
+    if candidate is .Some(local) { return .Candidate(local) }
+    match stranger {
+        .Some(local) => if episode.hash.is_some() { .Different } else { .Candidate(local) },
+        .None => .Missing,
+    }
+}
+
+pub fn match_episodes(entries: [Episode], files: [LocalFile]) -> Vec<CopyStatus> {
+    let out: Vec<CopyStatus> = []
+    for episode in entries { out.push(copy_of(episode, entries, files)) }
+    out
+}
+
+pub fn next_to_hash(entries: [Episode], files: [LocalFile], current: Option<u64>) -> Option<u64> {
+    let start: u64 = 0
+    if current is .Some(id) && entries.find_index({ e => e.id == id }) is .Some(index) { start = index }
+    for step in 0..entries.len() {
+        let episode = entries[(start + step) % entries.len()]
+        if files.any({ f => !f.failed && confirms(f, episode) }) { continue }
+        for file in files {
+            if !file.failed && file.hash.is_none() && file.bytes == episode.bytes { return .Some(file.local) }
+        }
+    }
+    .None
+}

@@ -1,0 +1,294 @@
+namespace room
+
+priv fn letters(letter: str) -> str { std.text.repeat(letter, 64) }
+
+priv fn sized(name: str, bytes: u64) -> NewEpisode { NewEpisode { name: name.clone(), bytes } }
+
+priv fn episode(id: u64, bytes: u64, move hash: Option<str>) -> Episode { Episode { id, name: "ep$id.mkv", bytes, hash: move hash } }
+
+priv fn queue_of(count: u64) -> EpisodeQueue {
+    let q = EpisodeQueue {}
+    let items: Vec<NewEpisode> = []
+    for n in 1..count + 1 { items.push(sized("ep$n.mkv", n * 100)) }
+    let _ = q.add(move items)
+    q
+}
+
+priv fn order_of(q: EpisodeQueue) -> Vec<u64> { q.entries.map { e => e.episode.id } }
+
+test "natural order handles numbers case zeros and huge runs" {
+    assert natural_order("S01E02.mkv", "S01E10.mkv") == .Less
+    assert natural_order("ep 9", "ep 10") == .Less
+    assert natural_order("Ep 2.mkv", "ep 10.mkv") == .Less
+    assert natural_order("alpha.mkv", "Beta.mkv") == .Less
+    assert natural_order("Época 2", "época 10") == .Less
+    assert natural_order("ep01.mkv", "ep2.mkv") == .Less
+    assert natural_order("ep002.mkv", "ep10.mkv") == .Less
+    assert natural_order("ep1_a.mkv", "ep01_b.mkv") == .Less
+    let nines = std.text.repeat("9", 60)
+    let zeros = std.text.repeat("0", 60)
+    assert natural_order("ep_$nines.mkv", "ep_1$zeros.mkv") == .Less
+    assert natural_order("ep_0000$nines.mkv", "ep_1$zeros.mkv") == .Less
+
+    let names: Vec<str> = ["S01E10", "S01E2", "S01E02", "s01e01", "S01E01", "S01E100", "ep 10", "ep 9", "ep 09", "ep!", "ep_a", "ep000", "ep0"]
+    names.sort_by { a, b => natural_order(a, b) }
+    for i in 0..names.len() {
+        for j in 0..names.len() {
+            let expected: Ordering = if i < j { .Less } else if i > j { .Greater } else { .Equal }
+            assert natural_order(names[i], names[j]) == expected
+        }
+    }
+}
+
+test "short names are cut between characters" {
+    assert short_name("abc", 10) == "abc"
+    assert short_name("abcdef", 4) == "abcd"
+    assert short_name(std.text.repeat("é", 130), MAX_EPISODE_NAME).len() == 254
+    assert short_name("a🎬b", 3) == "a"
+    assert short_name("a🎬b", 5) == "a🎬"
+}
+
+test "names that a message would refuse are cleaned when added" {
+    let q = EpisodeQueue {}
+    let _ = q.add([sized("dir/ep\n1.mkv", 1), sized("   ", 2), sized(std.text.repeat("é", 200), 3)])
+    assert q.entries[0].episode.name == "dir_ep_1.mkv"
+    assert q.entries[1].episode.name == "_"
+    assert q.entries.all { e => e.episode.valid() }
+}
+
+test "queue ids are stable edits bump the revision and the current episode stays" {
+    let q = EpisodeQueue {}
+    assert q.is_empty() && q.revision == 0 && q.cursor().is_none()
+    q = queue_of(3)
+    assert order_of(q) == [1, 2, 3] && q.revision == 1
+    assert q.set_current(1)
+    assert !q.remove(1) && q.revision == 1
+    assert q.remove(2) && q.revision == 2
+    assert !q.remove(2) && q.revision == 2
+    assert q.insert_after_current(sized("ep1b.mkv", 150)) == .Some(4)
+    assert order_of(q) == [1, 4, 3] && q.revision == 3
+    assert q.move_to(3, 0) && q.revision == 4
+    assert !q.move_to(3, 0) && q.revision == 4
+    assert order_of(q) == [3, 1, 4]
+    assert q.previous() == .Some(3) && q.next() == .Some(4)
+    assert q.identified(1, Media { hash: letters("a"), bytes: 100 }) && q.revision == 5
+    assert !q.identified(1, Media { hash: letters("a"), bytes: 100 }) && q.revision == 5
+    let extra: Vec<NewEpisode> = []
+    for n in 0..250u64 { extra.push(sized("extra_$n.mkv", n)) }
+    assert q.add(move extra).len() == MAX_EPISODES - 3
+    assert q.entries.len() == MAX_EPISODES
+    assert q.add([sized("overflow.mkv", 1)]).is_empty()
+    assert q.insert_after_current(sized("overflow.mkv", 1)).is_none()
+}
+
+test "a book reassembles pages out of order and ignores stale ones" {
+    let q = queue_of(35)
+    let _ = q.set_current(1)
+    let first = q.cursor() ?? EpisodeCursor { revision: 0, total: 0, current: .None, previous: .None, next: .None }
+    let old = q.page(16)
+    let b = EpisodeBook {}
+    assert q.page(32).episodes.len() == 3
+    assert b.push(q.page(32)) && !b.has(first)
+    assert b.push(q.page(0)) && b.push(q.page(0)) && !b.has(first)
+    assert b.push(old) && b.has(first)
+    assert b.episodes().len() == 35 && b.episodes()[34].id == 35
+    assert !b.push(q.page(0))
+
+    let _ = q.remove(35)
+    let second = q.cursor() ?? first
+    assert !b.has(second)
+    assert b.push(q.page(0)) && !b.has(second) && b.has(first)
+    assert !b.push(old)
+    assert b.push(q.page(32)) && b.push(q.page(16))
+    assert b.has(second) && !b.has(first)
+
+    assert b.push(EpisodePage { revision: 3, total: 2, start: 0, episodes: [episode(10, 100, .None)] })
+    assert !b.push(EpisodePage { revision: 3, total: 2, start: 1, episodes: [episode(10, 200, .None)] })
+    assert b.revision == .Some(2)
+    assert b.push(EpisodePage { revision: 4, total: 0, start: 0, episodes: [] })
+    assert b.revision == .Some(4) && b.episodes().is_empty()
+}
+
+test "an episode only ends close to its end" {
+    assert !ended_near_end(false, 120.0, 120.0)
+    assert !ended_near_end(true, 100.0, 120.0)
+    assert !ended_near_end(true, 120.0, 0.0)
+    assert ended_near_end(true, 118.0, 120.0)
+}
+
+test "the countdown starts at the end fires after ten seconds and respects a cancel" {
+    let q = queue_of(4)
+    let _ = q.set_current(1)
+    assert q.tick(false, 1_000.0).is_none() && q.countdown_until_ms().is_none()
+    assert q.tick(true, 1_000.0).is_none() && q.countdown_target() == .Some(2)
+    assert q.countdown_until_ms() == .Some(11_000.0)
+    assert q.cursor() is .Some(c) && c.countdown_left_ms(3_500.0) == .Some(7_500.0)
+    assert !q.cancel(99) && q.countdown_until_ms().is_some()
+    assert q.cancel(1) && q.countdown_until_ms().is_none()
+    assert q.tick(true, 5_000.0).is_none() && q.tick(true, 20_000.0).is_none()
+    assert q.countdown_until_ms().is_none()
+    let _ = q.tick(false, 21_000.0)
+    let _ = q.tick(true, 30_000.0)
+    assert q.countdown_until_ms() == .Some(40_000.0)
+    assert q.dismiss()
+    let _ = q.tick(true, 31_000.0)
+    assert q.countdown_until_ms().is_none()
+    let _ = q.tick(false, 32_000.0)
+    let _ = q.tick(true, 40_000.0)
+    assert q.countdown_target() == .Some(2)
+    assert q.remove(2) && q.countdown_target() == .Some(3)
+    assert q.countdown_until_ms() == .Some(50_000.0)
+    assert q.unavailable(3) && q.next() == .Some(4) && q.countdown_target() == .Some(4)
+    assert q.tick(true, 49_999.0).is_none()
+    assert q.tick(true, 50_000.0) == .Some(4)
+    assert q.current == .Some(4) && q.is_switching() && q.countdown_until_ms().is_none()
+    assert q.autoplay(true, false, 51_000.0) && !q.is_switching()
+    assert q.tick(true, 60_000.0).is_none() && q.countdown_until_ms().is_none()
+    let added = q.add([sized("ep5.mkv", 500)])
+    let _ = q.tick(true, 61_000.0)
+    assert q.countdown_target() == .Some(added[0])
+}
+
+test "reordering the queue retargets or clears the countdown" {
+    let q = queue_of(3)
+    let _ = q.set_current(1)
+    let _ = q.tick(true, 1_000.0)
+    assert q.move_to(3, 1) && q.countdown_target() == .Some(3)
+    assert q.move_to(1, 2) && q.countdown_target().is_none()
+    q.clear()
+    assert q.is_empty() && q.cursor().is_none()
+}
+
+test "going twice changes nothing and an aborted switch goes back" {
+    let q = queue_of(3)
+    let _ = q.set_current(1)
+    let _ = q.unavailable(3)
+    assert q.go(999, true, 1_000.0).is_none() && q.go(1, true, 1_000.0).is_none() && q.go(3, true, 1_000.0).is_none()
+    assert !q.is_switching()
+    assert q.go(2, true, 1_000.0) == .Some(2) && q.current == .Some(2)
+    assert q.go(2, true, 1_010.0).is_none()
+    assert q.abort_switch() == .Some(2) && q.current == .Some(1)
+    assert !q.is_switching() && q.abort_switch().is_none()
+}
+
+test "autoplay fires once expires and waits while the host loads" {
+    let q = queue_of(2)
+    let _ = q.set_current(1)
+    let _ = q.go(2, true, 1_000.0)
+    assert !q.autoplay(false, true, 50_000.0) && !q.autoplay(false, true, 90_000.0)
+    assert !q.autoplay(false, false, 149_999.0) && q.is_switching()
+    assert q.autoplay(true, false, 149_999.0) && !q.is_switching()
+    assert !q.autoplay(true, false, 150_000.0)
+    let _ = q.go(1, true, 200_000.0)
+    assert !q.autoplay(false, false, 200_000.0 + AUTOPLAY_WINDOW_MS - 1.0) && q.is_switching()
+    assert !q.autoplay(false, false, 200_000.0 + AUTOPLAY_WINDOW_MS) && !q.is_switching()
+    let _ = q.go(2, false, 300_000.0)
+    assert !q.autoplay(true, false, 301_000.0) && !q.is_switching()
+}
+
+priv fn local(local: u64, bytes: u64, letter: str) -> LocalFile {
+    LocalFile { local, bytes, hash: if letter.is_empty() { .None } else { .Some(letters(letter)) } }
+}
+
+test "own copies are matched by size and confirmed by content" {
+    let entries = [
+        episode(1, 1000, .Some(letters("a"))),
+        episode(2, 2000, .Some(letters("b"))),
+        episode(3, 3000, .Some(letters("c"))),
+        episode(4, 4000, .Some(letters("d"))),
+    ]
+    let files = [local(10, 1000, ""), local(20, 2000, ""), local(30, 3000, ""), local(40, 4000, ""), local(99, 9999, "")]
+    assert match_episodes(entries, files) == [.Candidate(10), .Candidate(20), .Candidate(30), .Candidate(40)]
+    assert next_to_hash(entries, files, .Some(2)) == .Some(20)
+    files[1].hash = .Some(letters("b"))
+    assert next_to_hash(entries, files, .Some(2)) == .Some(30)
+    files[2].hash = .Some(letters("c"))
+    files[3].hash = .Some(letters("f"))
+    assert next_to_hash(entries, files, .Some(2)) == .Some(10)
+    files[0].hash = .Some(letters("a"))
+    assert next_to_hash(entries, files, .Some(2)).is_none()
+    assert match_episodes(entries, files) == [.Ready(10), .Ready(20), .Ready(30), .Different]
+}
+
+test "copies of the same size do not steal each other" {
+    let entries = [episode(1, 5000, .Some(letters("a"))), episode(2, 5000, .Some(letters("b")))]
+    let files = [local(101, 5000, ""), local(102, 5000, ""), LocalFile { local: 103, bytes: 5000, failed: true }]
+    assert next_to_hash(entries, files, .Some(1)) == .Some(101)
+    files[0].hash = .Some(letters("b"))
+    assert match_episodes(entries, files) == [.Candidate(102), .Ready(101)]
+    assert next_to_hash(entries, files, .Some(1)) == .Some(102)
+    files[1].hash = .Some(letters("a"))
+    assert match_episodes(entries, files) == [.Ready(102), .Ready(101)]
+    assert next_to_hash(entries, files, .Some(1)).is_none()
+    let lone: Vec<LocalFile> = [local(101, 5000, "a")]
+    assert match_episodes(entries, lone) == [.Ready(101), .Missing]
+}
+
+test "a film from an older host is matched as a single episode" {
+    let media = Media { hash: letters("e"), bytes: 7777 }
+    assert virtual_episode(media, .Some("Filme.mkv")) is .Some(only) && only.valid() && only.id == VIRTUAL_EPISODE_ID
+    let entries: Vec<Episode> = []
+    if virtual_episode(media, .None) is .Some(only) { entries.push(only.clone()) }
+    let files = [local(1, 1111, ""), local(2, 7777, "")]
+    assert next_to_hash(entries, files, .Some(VIRTUAL_EPISODE_ID)) == .Some(2)
+    files[1].hash = .Some(letters("e"))
+    assert match_episodes(entries, files) == [.Ready(2)]
+}
+
+test "episode messages keep the shape other versions read" {
+    let hash = letters("a")
+    let page = EpisodePage { revision: 1, total: 1, start: 0, episodes: [episode(1, 9, .Some(hash.clone()))] }
+    let text = Message.encode(.Episodes(page.clone()))
+    assert text == "{\"Episodes\":{\"revision\":1,\"total\":1,\"start\":0,\"episodes\":[{\"id\":1,\"name\":\"ep1.mkv\",\"bytes\":9,\"hash\":\"$hash\"}]}}"
+    assert Message.decode(text)? is .Episodes(back) && back == page
+    let go = Message.encode(.EpisodeRequest(.Go(7)))
+    assert go == "{\"EpisodeRequest\":{\"Go\":{\"id\":7}}}"
+    assert Message.decode(go)? is .EpisodeRequest(.Go(7))
+    let cancel = "{\"EpisodeRequest\":{\"CancelCountdown\":{\"from\":3}}}"
+    assert Message.decode(cancel)? is .EpisodeRequest(.CancelCountdown(3))
+    assert !EpisodeControl.valid(.Go(0)) && !EpisodeControl.valid(.CancelCountdown(0))
+    assert (try Message.decode("{\"EpisodeRequest\":{\"Go\":{\"id\":7}},\"Bye\":null}")).is_err()
+}
+
+test "pages cursors and names stay inside their limits" {
+    let good = episode(1, 10, .None)
+    for name in ["", "   ", "dir/ep.mkv", "dir\\ep.mkv", "ep\n1.mkv", "\u{202e}ep.mkv", std.text.repeat("x", 256)] {
+        assert !Episode { name: name.clone(), ..good.clone() }.valid()
+    }
+    assert Episode { name: std.text.repeat("x", 255), ..good.clone() }.valid()
+    assert !Episode { id: 0, ..good.clone() }.valid()
+    assert !Episode { hash: .Some(std.text.repeat("a", 63)), ..good.clone() }.valid()
+    assert !EpisodePage { revision: 1, total: 2, start: 0, episodes: [] }.valid()
+    assert !EpisodePage { revision: 1, total: 2, start: 1, episodes: [good.clone(), episode(2, 1, .None)] }.valid()
+    assert !EpisodePage { revision: 1, total: 201, start: 0, episodes: [good.clone()] }.valid()
+    assert !EpisodePage { revision: 1, total: 2, start: 0, episodes: [good.clone(), good.clone()] }.valid()
+
+    let cursor = EpisodeCursor { revision: 2, total: 3, current: .Some(2), previous: .Some(1), next: .Some(3), countdown_until_ms: .Some(15_000.0) }
+    assert cursor.valid()
+    assert !EpisodeCursor { total: 201, ..cursor }.valid()
+    assert !EpisodeCursor { total: 2, ..cursor }.valid()
+    assert !EpisodeCursor { current: .Some(0), ..cursor }.valid()
+    assert !EpisodeCursor { previous: .Some(2), ..cursor }.valid()
+    assert !EpisodeCursor { next: .Some(1), ..cursor }.valid()
+    assert !EpisodeCursor { next: .None, ..cursor }.valid()
+    for until in [std.f64.NAN, std.f64.INFINITY, -1.0] { assert !EpisodeCursor { countdown_until_ms: .Some(until), ..cursor }.valid() }
+}
+
+test "the largest page fits in a message" {
+    for letter in ["a", "\""] {
+        let q = EpisodeQueue {}
+        let items: Vec<NewEpisode> = []
+        for _ in 0..EPISODE_PAGE {
+            items.push(NewEpisode { name: std.text.repeat(letter, MAX_EPISODE_NAME), bytes: std.u64.MAX, hash: .Some(letters("f")) })
+        }
+        let _ = q.add(move items)
+        assert Message.encode(.Episodes(q.page(0))).len() + 1000 < MAX_MESSAGE
+    }
+}
+
+test "a room without a queue sends no episodes field" {
+    let state = Session.new().state
+    assert !std.json.encode(state).contains("\"episodes\":null")
+    state.episodes = queue_of(2).cursor()
+    assert std.json.decode<Snapshot>(std.json.encode(state))?.episodes == state.episodes
+}

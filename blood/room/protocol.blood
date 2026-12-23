@@ -9,6 +9,9 @@ pub const MAX_SUBTITLE_CHUNK: u64 = 6 * 1024
 pub const MAX_SUBTITLE_CHUNKS: u32 = 256
 pub const MAX_AUDIO_TRACKS: u64 = 32
 pub const MAX_SUBTITLE_TRACKS: u64 = 32
+pub const MAX_EPISODES: u64 = 200
+pub const EPISODE_PAGE: u64 = 16
+pub const MAX_EPISODE_NAME: u64 = 255
 pub const MAX_MSE_SEGMENTS: u32 = 100_000
 pub const MAX_MSE_SEGMENT_BYTES: u64 = 32 * 1024 * 1024
 pub const MAX_CLOCK_MS: f64 = 3000.0
@@ -204,6 +207,83 @@ pub fn SubtitleChunk.valid(c: SubtitleChunk) -> bool {
         && !c.data.contains("\0")
 }
 
+pub fn valid_episode_name(name: str) -> bool { name.len() <= MAX_EPISODE_NAME && valid_file_name(name) }
+
+@derive(std.Json, Eq)
+pub struct Episode {
+    pub id: u64
+    pub name: str
+    pub bytes: u64
+    pub hash: Option<str> = .None
+}
+
+pub fn Episode.valid(e: Episode) -> bool {
+    if e.hash is .Some(hash) && !is_hex(hash, 64) { return false }
+    e.id != 0 && valid_episode_name(e.name)
+}
+
+@derive(std.Json, Eq)
+pub struct EpisodePage {
+    pub revision: u64
+    pub total: u16
+    pub start: u16
+    pub episodes: Vec<Episode>
+}
+
+pub fn EpisodePage.valid(p: EpisodePage) -> bool {
+    let total = p.total.to_u64()
+    let start = p.start.to_u64()
+    let len = p.episodes.len()
+    if total > MAX_EPISODES || len > EPISODE_PAGE || start + len > total { return false }
+    if len == 0 { return total == 0 }
+    for i in 0..len {
+        if !p.episodes[i].valid() { return false }
+        for j in 0..i {
+            if p.episodes[i].id == p.episodes[j].id { return false }
+        }
+    }
+    true
+}
+
+@derive(std.Json, Copy, Eq)
+pub struct EpisodeCursor {
+    pub revision: u64
+    pub total: u16
+    pub current: Option<u64>
+    pub previous: Option<u64>
+    pub next: Option<u64>
+    pub countdown_until_ms: Option<f64> = .None
+    pub switching: bool = false
+}
+
+pub fn EpisodeCursor.valid(c: EpisodeCursor) -> bool {
+    let ids: Vec<u64> = []
+    for id in [c.current, c.previous, c.next] {
+        if id is .Some(id) {
+            if id == 0 || ids.contains(id) { return false }
+            ids.push(id)
+        }
+    }
+    let countdown_valid = match c.countdown_until_ms {
+        .None => true,
+        .Some(until) => at_least_zero(until) && c.next.is_some(),
+    }
+    countdown_valid && c.total.to_u64() <= MAX_EPISODES && ids.len() <= c.total.to_u64()
+}
+
+@derive(std.Json, Copy, Eq)
+pub enum EpisodeControl {
+    Go { id: u64 }
+    CancelCountdown { from: u64 }
+}
+
+pub fn EpisodeControl.valid(c: EpisodeControl) -> bool {
+    match c {
+        .Go(id) => id != 0,
+        .CancelCountdown(from) => from != 0,
+    }
+}
+
 @derive(std.Json, Copy, Eq)
 pub struct Verification {
     pub bytes: u64
@@ -306,11 +386,13 @@ pub struct Presence {
     pub streaming: bool = false
     pub stream_progress: Option<StreamProgress> = .None
     pub web_guest: bool = false
+    pub subtitles: bool = false
     pub web_stream: bool = false
     pub web_remux: bool = false
     pub web_host: bool = false
     pub stream_invite: bool = false
     pub webrtc_stream: bool = false
+    pub episodes: bool = false
 }
 
 pub fn Presence.empty() -> Presence {
@@ -331,6 +413,8 @@ pub fn Presence.empty() -> Presence {
 }
 
 pub fn Presence.can_negotiate_stream(p: Presence) -> bool { p.webrtc_stream || p.web_guest }
+
+pub fn Presence.accepts_subtitles(p: Presence) -> bool { p.web_guest || p.subtitles }
 
 pub fn Presence.valid(p: Presence) -> bool {
     if p.file_name is .Some(name) && !valid_file_name(name) { return false }
@@ -390,10 +474,12 @@ pub struct Snapshot {
     pub transition: Option<Transition>
     pub host: Presence
     pub guest: Presence
+    @std.Json(omit_empty: true) pub episodes: Option<EpisodeCursor> = .None
 }
 
 pub fn Snapshot.valid(s: Snapshot) -> bool {
     if s.transition is .Some(t) && !t.valid() { return false }
+    if s.episodes is .Some(cursor) && !cursor.valid() { return false }
     at_least_zero(s.position) && at_least_zero(s.host_ms) && s.host.valid() && s.guest.valid()
 }
 

@@ -1,0 +1,155 @@
+namespace room
+
+priv const LENGTH: f64 = 120.0
+
+priv fn episode_film(letter: str) -> Media { Media { hash: std.text.repeat(letter, 64), bytes: 1024 } }
+
+priv fn named(name: str, letter: str) -> NewEpisode {
+    NewEpisode { name: name.clone(), bytes: 1024, hash: .Some(std.text.repeat(letter, 64)) }
+}
+
+priv fn receive(mut h: Host, letter: str, ended: bool, now: f64) {
+    let presence = Presence { media: .Some(episode_film(letter)), episodes: true, ended, blocked: ended, ..guest_presence(false) }
+    h.receive_message(.Presence(move presence), now, now)
+}
+
+priv fn loads(outputs: Vec<HostOutput>) -> Vec<u64> {
+    let ids: Vec<u64> = []
+    for o in outputs {
+        if o is .LoadEpisode(id) { ids.push(id) }
+    }
+    ids
+}
+
+priv fn series() -> Host {
+    let h = ready_host(0.0, false)
+    let _ = h.add_episodes([named("Serie S01E01.mkv", "a"), named("Serie S01E02.mkv", "b"), named("Serie S01E03.mkv", "c")], 0.0)
+    let _ = h.set_current_episode(1, 0.0)
+    receive(mut h, "a", false, 0.0)
+    let _ = h.take_outputs()
+    h
+}
+
+priv fn end_both(mut h: Host, now: f64) {
+    h.session.state.position = LENGTH
+    h.watching = WatchingTracker { watching: true, media: host_film() }
+    h.player_status(PlayerStatus { ended: true, blocked: true, ..playing(now, LENGTH, true) }, now)
+    receive(mut h, "a", true, now)
+}
+
+priv fn load_film(mut h: Host, letter: str, now: f64) {
+    h.begin_loading(h.generation() + 1, now)
+    h.set_media_loaded(episode_film(letter), now)
+    h.player_status(PlayerStatus { generation: h.generation(), ..playing(now, 0.0, true) }, now)
+}
+
+priv fn cursor_of(h: Host) -> EpisodeCursor {
+    if h.snapshot is .Some(s) && s.episodes is .Some(cursor) { return cursor }
+    EpisodeCursor { revision: 0, total: 0, current: .None, previous: .None, next: .None }
+}
+
+test "the end of an episode counts down loads the next and starts it for both" {
+    let h = series()
+    end_both(mut h, 1000.0)
+    assert cursor_of(h).countdown_until_ms == .Some(1000.0 + COUNTDOWN_MS)
+    assert cursor_of(h).next == .Some(2)
+    assert loads(h.take_outputs()).is_empty()
+    end_both(mut h, 1000.0 + COUNTDOWN_MS)
+    assert loads(h.take_outputs()) == [2]
+    let now = 2000.0 + COUNTDOWN_MS
+    load_film(mut h, "b", now)
+    assert h.watching.watching && cursor_of(h).switching
+    let _ = h.take_outputs()
+    receive(mut h, "b", false, now + 500.0)
+    assert host_token(mut h) != 0
+    assert is_resuming(h) && h.snapshot is .Some(s) && s.position == 0.0
+    assert !cursor_of(h).switching && cursor_of(h).current == .Some(2)
+    assert h.watching.watching
+}
+
+test "both people can jump and a repeated request changes nothing" {
+    let h = series()
+    h.receive_message(.EpisodeRequest(.Go(2)), 10.0, 10.0)
+    assert loads(h.take_outputs()) == [2]
+    h.receive_message(.EpisodeRequest(.Go(2)), 20.0, 20.0)
+    assert !h.go_episode(2, 30.0)
+    assert loads(h.take_outputs()).is_empty()
+    assert h.is_connected()
+}
+
+test "a jump from the preparation screen does not start by itself" {
+    let h = series()
+    assert !h.watching.watching
+    assert h.go_episode(2, 10.0)
+    load_film(mut h, "b", 20.0)
+    receive(mut h, "b", false, 30.0)
+    assert wire_id(h) == 0
+    assert !cursor_of(h).switching && !h.watching.watching
+}
+
+test "cancelling stops the countdown and play skips it" {
+    let h = series()
+    end_both(mut h, 1000.0)
+    h.receive_message(.EpisodeRequest(.CancelCountdown(1)), 1100.0, 1100.0)
+    assert cursor_of(h).countdown_until_ms.is_none()
+    end_both(mut h, 2000.0 + COUNTDOWN_MS)
+    assert loads(h.take_outputs()).is_empty()
+
+    let skipped = series()
+    end_both(mut skipped, 1000.0)
+    skipped.receive_message(.Request(.Play), 1200.0, 1200.0)
+    assert loads(skipped.take_outputs()) == [2]
+}
+
+test "a guest without the next file returns both to preparation after the window" {
+    let h = series()
+    h.watching = WatchingTracker { watching: true, media: host_film() }
+    assert h.go_episode(2, 10.0)
+    load_film(mut h, "b", 20.0)
+    receive(mut h, "a", false, 30.0)
+    assert h.watching.watching
+    receive(mut h, "a", false, 10.0 + AUTOPLAY_WINDOW_MS)
+    assert !h.watching.watching
+    assert wire_id(h) == 0
+}
+
+test "an aborted switch restores the previous episode" {
+    let h = series()
+    h.watching = WatchingTracker { watching: true, media: host_film() }
+    assert h.go_episode(2, 10.0)
+    assert h.episode_switch_aborted(20.0) == .Some(2)
+    assert h.episodes.current == .Some(1)
+    assert h.watching.watching
+}
+
+priv fn pages_in(mut h: Host) -> Vec<EpisodePage> {
+    let pages: Vec<EpisodePage> = []
+    for o in h.take_outputs() {
+        if o is .Send(.Episodes(page)) { pages.push(page.clone()) }
+    }
+    pages
+}
+
+test "pages go only to capable guests one per tick and again after a reconnect" {
+    let h = series()
+    let names: Vec<NewEpisode> = []
+    for n in 0..EPISODE_PAGE * 2 { names.push(NewEpisode { name: "Extra $n.mkv", bytes: 4096 }) }
+    let _ = h.add_episodes(move names, 5.0)
+    let book = EpisodeBook {}
+    for step in 0..5u64 {
+        h.progress(10.0 + step.to_f64() * 20.0)
+        let pages = pages_in(mut h)
+        assert pages.len() <= 1
+        for page in pages { assert book.push(page) }
+    }
+    assert book.episodes().len() == EPISODE_PAGE * 2 + 3
+    h.progress(200.0)
+    assert pages_in(mut h).is_empty()
+    h.on_disconnected(210.0)
+    h.on_connected(220.0)
+    let _ = h.take_outputs()
+    h.receive_message(.Presence(guest_presence(false)), 230.0, 230.0)
+    assert pages_in(mut h).is_empty()
+    receive(mut h, "a", false, 240.0)
+    assert pages_in(mut h).len() == 1
+}

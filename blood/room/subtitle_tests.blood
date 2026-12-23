@@ -83,3 +83,28 @@ test "an ass packet with an unclosed brace ends" {
     assert sanitize_ass("0,0,Default,,0,0,0,,antes {depois") == "antes {depois"
     assert sanitize_ass("0,0,Default,,0,0,0,,{{") == "{{"
 }
+
+test "keeps utf 8 accents around one broken byte" {
+    let text = from_bytes(b"WEBVTT\n\n00:00:01.000 --> 00:00:02.000\n\xffA\xc3\xa7\xc3\xa3o, cora\xc3\xa7\xc3\xa3o\n")?
+    assert text.contains("Ação, coração")
+    assert text.contains("\u{fffd}")
+}
+
+test "a single accent in windows 1252 is not taken for broken utf 8" {
+    assert from_bytes(b"WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nOl\xe1, mundo\n")?.contains("Olá, mundo")
+}
+
+test "decodes utf 16 in both byte orders" {
+    let little: Vec<u8> = [0xff, 0xfe]
+    let big: Vec<u8> = [0xfe, 0xff]
+    for c in "1\n00:00:01,000 --> 00:00:02,000\nOlá\n".chars() {
+        little.push(c.to_u8())
+        little.push(0)
+        big.push(0)
+        big.push(c.to_u8())
+    }
+    assert from_bytes(little)?.contains("Olá")
+    assert from_bytes(big)?.contains("Olá")
+    little.push(0)
+    assert (try from_bytes(little)) is .Err(Error.InvalidFormat)
+}

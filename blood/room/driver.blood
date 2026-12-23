@@ -11,6 +11,14 @@ pub const MIN_SCHEDULE_LEAD_MS: f64 = 50.0
 pub const MAX_SCHEDULE_LEAD_MS: f64 = 60_000.0
 pub const LATE_START_MS: f64 = 100.0
 pub const START_GRACE_MS: f64 = 1500.0
+pub const SEEK_STALL_MS: f64 = 1500.0
+pub const STREAM_STALL_SECS: f64 = 2.0
+pub const RECONCILE_MS: f64 = 1500.0
+pub const RECONCILE_INTERVAL_MS: f64 = 2000.0
+pub const RECONCILE_SEEK_SECS: f64 = 0.25
+pub const REQUEST_PENDING_MS: f64 = 2500.0
+pub const WEB_SPEED_STEP: f64 = 0.005
+pub const WEB_SPEED_HOLD_MS: f64 = 500.0
 
 @derive(std.Json, Copy, Eq)
 pub struct PlayerStatus {
@@ -72,21 +80,47 @@ pub struct BufferHint {
     pub web_mode: bool = false
 }
 
+pub fn BufferHint.ahead_secs(h: BufferHint, p: PlayerStatus) -> f64 {
+    (p.cache_time - p.position).max(0.0) + (h.buffered_secs ?? 0.0)
+}
+
+priv fn cached(h: BufferHint, p: PlayerStatus, target: f64) -> bool {
+    h.ahead_secs(p) >= target || (h.buffered_secs.is_none() && h.buffered_ahead_bytes >= h.fallback_bytes)
+}
+
+pub fn Snapshot.wants_playback(s: Snapshot) -> bool {
+    match s.transition {
+        .Some(t) => t.resume,
+        .None => !s.paused || s.waiting_buffer,
+    }
+}
+
 @derive(Copy)
-pub enum BufferLatch {
+pub enum LatchState {
     Idle
     Active
     Recovering(f64)
 }
 
+@derive(Copy)
+pub struct BufferLatch {
+    pub state: LatchState = .Idle
+    priv seek_since: Option<f64> = .None
+}
+
+pub fn BufferLatch.reset(mut latch: BufferLatch) { latch = BufferLatch {} }
+
 pub fn BufferLatch.clear_on_play(mut latch: BufferLatch, buffering: bool) {
-    if !buffering && latch is .Recovering(_) { latch = .Idle }
+    if !buffering && latch.state is .Recovering(_) { latch.state = .Idle }
+}
+
+priv fn remaining_secs(p: PlayerStatus) -> f64 {
+    if p.duration > 0.0 { (p.duration - p.position - 0.5).max(0.0) } else { BUFFER_RESUME_SECS }
 }
 
 priv fn recovered(p: PlayerStatus, hint: BufferHint, waited: f64) -> bool {
     let ahead = (p.cache_time - p.position).max(0.0)
-    let remaining = if p.duration > 0.0 { (p.duration - p.position - 0.5).max(0.0) } else { BUFFER_RESUME_SECS }
-    let target = BUFFER_RESUME_SECS.min(remaining.max(0.5))
+    let target = BUFFER_RESUME_SECS.min(remaining_secs(p).max(0.5))
     if hint.web_mode {
         let near_end = p.duration > 0.0 && p.position + 1.0 >= p.duration
         return near_end
@@ -95,30 +129,29 @@ priv fn recovered(p: PlayerStatus, hint: BufferHint, waited: f64) -> bool {
             || waited >= BUFFER_MAX_RECOVERY_MS
     }
     if hint.stream_active {
+        if cached(hint, p, target) { return true }
         if hint.stream_reconnecting { return false }
-        let cached = match hint.buffered_secs {
-            .Some(secs) => secs >= target,
-            .None => hint.buffered_ahead_bytes >= hint.fallback_bytes,
-        }
-        return cached
-            || ahead >= target
-            || (waited >= BUFFER_STREAM_CLEAR_WAIT_MS && hint.buffered_ahead_bytes > 0)
-            || waited >= BUFFER_MAX_RECOVERY_MS
+        let some_ahead = hint.buffered_ahead_bytes > 0 || ahead > BUFFER_MIN_AHEAD_SECS
+        return (waited >= BUFFER_STREAM_CLEAR_WAIT_MS && some_ahead) || waited >= BUFFER_MAX_RECOVERY_MS
     }
     ahead >= target.min(2.0) || waited >= BUFFER_MIN_CLEAR_MS
 }
 
-pub fn BufferLatch.update(mut latch: BufferLatch, p: PlayerStatus, hint: BufferHint, now: f64) -> bool {
-    let stalled = hint.stream_active && hint.stream_reconnecting && hint.buffered_ahead_bytes == 0
+pub fn BufferLatch.update(mut latch: BufferLatch, p: PlayerStatus, hint: BufferHint, wants_play: bool, now: f64) -> bool {
+    latch.seek_since = if p.loaded && p.seeking { .Some(latch.seek_since ?? now) } else { .None }
+    let seek_stalled = wants_play && now - (latch.seek_since ?? now) >= SEEK_STALL_MS
+    let stream_stalled = hint.stream_active
+        && hint.stream_reconnecting
+        && !cached(hint, p, STREAM_STALL_SECS.min(remaining_secs(p)))
     if !p.loaded || p.ended || (hint.stream_errored && !p.buffering) {
-        latch = .Idle
-    } else if p.buffering || stalled {
-        latch = .Active
+        latch.state = .Idle
+    } else if (p.buffering && !p.seeking) || seek_stalled || stream_stalled {
+        latch.state = .Active
     } else {
-        if latch is .Active { latch = .Recovering(now) }
-        if latch is .Recovering(cleared_at) && recovered(p, hint, now - cleared_at) { latch = .Idle }
+        if latch.state is .Active { latch.state = .Recovering(now) }
+        if latch.state is .Recovering(cleared_at) && recovered(p, hint, now - cleared_at) { latch.state = .Idle }
     }
-    !(latch is .Idle)
+    !(latch.state is .Idle)
 }
 
 pub struct WatchingTracker {
@@ -136,7 +169,24 @@ priv fn swapped(old: Option<Media>, new: Option<Media>, watched: Option<Media>) 
     old != new && !came_back
 }
 
+priv fn switching(state: Snapshot) -> bool { state.episodes is .Some(cursor) && cursor.switching }
+
 pub fn WatchingTracker.update(mut w: WatchingTracker, previous: Option<Snapshot>, state: Snapshot) {
+    let was_switching = previous is .Some(old) && switching(old)
+    if w.watching && switching(state) {
+        if state.host.media.is_some() { w.media = state.host.media.clone() }
+    } else if w.watching && was_switching {
+        if state.same_media() { w.media = state.host.media.clone() } else { w.reset() }
+    } else {
+        follow_media(mut w, previous, state)
+    }
+    if !state.paused || state.resuming() {
+        w.watching = true
+        w.media = state.host.media.clone()
+    }
+}
+
+priv fn follow_media(mut w: WatchingTracker, previous: Option<Snapshot>, state: Snapshot) {
     let changed = match previous {
         .None => false,
         .Some(old) => {
@@ -148,10 +198,6 @@ pub fn WatchingTracker.update(mut w: WatchingTracker, previous: Option<Snapshot>
             || (state.guest.media.is_some() && state.guest.media != w.media))
     let loading = w.watching && (state.host.loading || state.guest.loading)
     if changed || switched_away || loading { w.reset() }
-    if !state.paused || state.resuming() {
-        w.watching = true
-        w.media = state.host.media.clone()
-    }
 }
 
 @derive(Copy)
@@ -162,7 +208,9 @@ priv struct PlayerOperation {
 
 pub struct PlayerDriver {
     priv controller: Controller = Controller {}
+    priv web: bool = false
     priv speed: f64 = 1.0
+    priv speed_changed_ms: f64 = -1e300
     pub requested: Option<u64> = .None
     priv player_token: u64 = 0
     priv player_operation: Option<PlayerOperation> = .None
@@ -175,9 +223,15 @@ pub struct PlayerDriver {
     pub start_deadline_ms: Option<f64> = .None
     pub last_start_ms: Option<f64> = .None
     pub last_start_id: Option<u64> = .None
+    priv settle_until: f64 = 0.0
+    priv request_until: f64 = 0.0
+    priv disagree_since: Option<f64> = .None
+    priv last_reconcile: Option<f64> = .None
 }
 
-pub fn PlayerDriver.new() -> PlayerDriver { PlayerDriver {} }
+pub fn PlayerDriver.new(web: bool) -> PlayerDriver { PlayerDriver { web, controller: Controller.new(web) } }
+
+pub fn PlayerDriver.note_request(mut d: PlayerDriver, now: f64) { d.request_until = now + REQUEST_PENDING_MS }
 
 pub fn PlayerDriver.reset_operation(mut d: PlayerDriver, now: f64, mut out: Vec<PlayerCommand>) {
     d.requested = .None
@@ -188,9 +242,10 @@ pub fn PlayerDriver.reset_operation(mut d: PlayerDriver, now: f64, mut out: Vec<
     d.scheduled_start_ms = .None
     d.start_deadline_ms = .None
     d.last_pause = .None
+    d.disagree_since = .None
     d.controller.reset(now)
     out.push(.Pause(true))
-    set_speed(mut d, 1.0, mut out)
+    set_speed(mut d, 1.0, now, mut out)
 }
 
 pub fn PlayerDriver.clear_operation(mut d: PlayerDriver) {
@@ -255,6 +310,7 @@ pub fn PlayerDriver.player_started(mut d: PlayerDriver, token: u64, at_ms: f64, 
     d.last_start_id = .Some(wire)
     d.starting = .None
     d.controller.reset(now.max(at_ms))
+    d.settle_until = now.max(at_ms) + POST_START_MS
     true
 }
 
@@ -267,36 +323,96 @@ pub fn PlayerDriver.fail_operation(mut d: PlayerDriver, id: u64, now: f64, mut o
     true
 }
 
-priv fn correction(mut d: PlayerDriver, state: Snapshot, player: PlayerStatus, ready: bool, clock: Clock, now: f64) -> Correction {
-    if state.transition.is_some() || !ready || player.seeking || !state.same_media() { return .None }
-    if now - player.measured_ms > CORRECT_FRESH_MS { return .None }
-    let .Some(host_now) = clock.host_now(now) else { return .None }
-    d.controller.update(player.position_at(now), state.position_at(host_now), state.paused, now)
-}
-
 pub fn PlayerDriver.correct(
     mut d: PlayerDriver,
     state: Option<Snapshot>,
     player: PlayerStatus,
-    ready: bool,
+    presence: Presence,
     clock: Clock,
     now: f64,
     mut out: Vec<PlayerCommand>,
 ) {
-    let .Some(state) = state else { return }
-    match correction(mut d, state, player, ready, clock, now) {
-        .Seek(target) => {
-            out.push(.Seek(target.min(player.duration)))
-            set_speed(mut d, 1.0, mut out)
+    let speed = correction(mut d, state, player, presence, clock, now, mut out)
+    set_speed(mut d, speed, now, mut out)
+}
+
+priv fn correction(
+    mut d: PlayerDriver,
+    state: Option<Snapshot>,
+    player: PlayerStatus,
+    presence: Presence,
+    clock: Clock,
+    now: f64,
+    mut out: Vec<PlayerCommand>,
+) -> f64 {
+    let .Some(state) = state else {
+        d.disagree_since = .None
+        return 1.0
+    }
+    let .Some(host_now) = clock.host_now(now) else {
+        d.disagree_since = .None
+        return 1.0
+    }
+    if state.transition.is_some() || !presence.ready || !state.same_media() {
+        d.disagree_since = .None
+        return 1.0
+    }
+    if player.seeking || now - player.measured_ms > CORRECT_FRESH_MS { return 1.0 }
+    let actual = player.position_at(now)
+    let target = state.position_at(host_now)
+    if !presence.blocked && disagrees(d, state, player) {
+        reconcile(mut d, state.paused, player.duration, target, actual, now, mut out)
+        return 1.0
+    }
+    d.disagree_since = .None
+    match d.controller.update(actual, target, state.paused, now) {
+        .Seek(position) => {
+            out.push(.Seek(position.min(player.duration)))
+            1.0
         }
-        .Speed(speed) => set_speed(mut d, speed, mut out),
-        .None => set_speed(mut d, 1.0, mut out),
+        .Speed(speed) => speed,
+        .None => 1.0,
     }
 }
 
-priv fn set_speed(mut d: PlayerDriver, speed: f64, mut out: Vec<PlayerCommand>) {
+priv fn disagrees(d: PlayerDriver, state: Snapshot, player: PlayerStatus) -> bool {
+    d.starting.is_none()
+        && player.loaded
+        && !player.buffering
+        && !player.blocked
+        && !player.ended
+        && player.paused != state.paused
+}
+
+priv fn reconcile(mut d: PlayerDriver, paused: bool, duration: f64, target: f64, actual: f64, now: f64, mut out: Vec<PlayerCommand>) {
+    let since = d.disagree_since ?? now
+    d.disagree_since = .Some(since)
+    if now - since < RECONCILE_MS || now < d.settle_until || now < d.request_until { return }
+    if d.last_reconcile is .Some(last) && now - last < RECONCILE_INTERVAL_MS { return }
+    d.last_reconcile = .Some(now)
+    d.disagree_since = .None
+    set_speed(mut d, 1.0, now, mut out)
+    if paused {
+        out.push(.Pause(true))
+        return
+    }
+    if (target - actual).abs() > RECONCILE_SEEK_SECS { out.push(.Seek(target.min(duration))) }
+    out.push(.Pause(false))
+    d.controller.reset(now)
+    d.settle_until = now + POST_START_MS
+}
+
+priv fn stepped_speed(d: PlayerDriver, speed: f64, now: f64) -> f64 {
+    if !d.web || speed == 1.0 { return speed }
+    if (speed - d.speed).abs() < WEB_SPEED_STEP * 0.75 || now - d.speed_changed_ms < WEB_SPEED_HOLD_MS { return d.speed }
+    (speed / WEB_SPEED_STEP).round() * WEB_SPEED_STEP
+}
+
+priv fn set_speed(mut d: PlayerDriver, wanted: f64, now: f64, mut out: Vec<PlayerCommand>) {
+    let speed = stepped_speed(d, wanted, now)
     if (d.speed - speed).abs() > 0.0001 {
         out.push(.Speed(speed))
         d.speed = speed
+        d.speed_changed_ms = now
     }
 }

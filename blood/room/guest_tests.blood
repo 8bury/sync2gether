@@ -181,3 +181,176 @@ test "a pong only counts for a ping this guest sent" {
     g.receive_message(.Pong { sent_ms: 0.0, received_ms: 9_000.0, sent_host_ms: 9_000.0 }, 220.0, 220.0)
     assert g.clock.offset_ms == .Some(500.0)
 }
+
+priv fn playing_state(revision: u64, position: f64, host_ms: f64) -> Snapshot {
+    let s = Snapshot { position, paused: false, ..room_state(revision, host_ms) }
+    s.host.clock_ready = true
+    s
+}
+
+priv fn guest_has(outputs: Vec<GuestOutput>, notice: GuestNotice) -> bool {
+    outputs.any { o => o is .Notice(n) && n == notice }
+}
+
+priv fn resumes_player(outputs: Vec<GuestOutput>) -> bool { outputs.any { o => o is .Player(.Pause(false)) } }
+
+priv fn tell(mut g: Guest, move state: Snapshot, now: f64) { g.receive_message(.State(move state), now, now) }
+
+test "a desktop scheduled start survives a buffer blip but not an ended player" {
+    let g = loaded_guest(false)
+    g.clock = Clock.host()
+    g.driver.requested = .Some(9)
+    g.driver.scheduled = .Some(9)
+    g.driver.starting = .Some(9)
+    g.driver.start_deadline_ms = .Some(20_000.0)
+    g.player_status(PlayerStatus { buffering: true, blocked: true, ..healthy(10.0) }, 10.0)
+    assert g.presence.buffering
+    assert g.driver.starting == .Some(9) && g.driver.failed.is_none()
+    g.player_status(healthy(11.0), 11.0)
+    assert g.presence.buffering && g.driver.failed.is_none()
+    g.player_status(PlayerStatus { ended: true, blocked: true, ..healthy(12.0) }, 12.0)
+    assert g.driver.failed == .Some(9)
+}
+
+priv fn switching_state(revision: u64, host_ms: f64, switching: bool) -> Snapshot {
+    let s = room_state(revision, host_ms)
+    s.host.episodes = true
+    s.episodes = .Some(EpisodeCursor { revision: 1, total: 2, current: .Some(2), previous: .Some(1), next: .None, switching })
+    s
+}
+
+test "an episode switch keeps watching until it ends without a match" {
+    let next = Media { hash: std.text.repeat("b", 64), bytes: 42 }
+    let g = loaded_guest(true)
+    tell(mut g, room_state(3, 0.0), 0.0)
+    g.watching = WatchingTracker { watching: true, media: guest_film() }
+    let loading = switching_state(4, 100.0, true)
+    loading.host.media = .None
+    loading.host.loading = true
+    tell(mut g, move loading, 100.0)
+    assert g.watching.watching
+    let arrived = switching_state(5, 200.0, true)
+    arrived.host.media = .Some(next.clone())
+    tell(mut g, move arrived, 200.0)
+    assert g.watching.watching
+    assert g.watching.media is .Some(media) && media == next
+    let expired = switching_state(6, 300.0, false)
+    expired.host.media = .Some(next.clone())
+    tell(mut g, move expired, 300.0)
+    assert !g.watching.watching
+}
+
+test "episode requests go only to hosts that support them" {
+    let g = loaded_guest(false)
+    tell(mut g, room_state(3, 0.0), 0.0)
+    assert !g.request_episode(.Go(2), 10.0)
+    assert !g.take_outputs().any({ o => o is .Send(.EpisodeRequest(_)) })
+    tell(mut g, switching_state(4, 100.0, false), 100.0)
+    assert g.request_episode(.Go(2), 110.0)
+    assert g.take_outputs().any { o => o is .Send(.EpisodeRequest(_)) }
+}
+
+priv fn single_page(revision: u64, name: str) -> Message {
+    .Episodes(EpisodePage { revision, total: 1, start: 0, episodes: [Episode { id: 1, name: name.clone(), bytes: 42 }] })
+}
+
+test "a reconnected guest accepts a list from a restarted host" {
+    let g = loaded_guest(false)
+    g.receive_message(single_page(9, "a.mkv"), 0.0, 0.0)
+    assert g.episodes.revision == .Some(9)
+    g.on_connected(100.0)
+    g.receive_message(single_page(1, "b.mkv"), 110.0, 110.0)
+    assert g.episodes.episodes()[0].name == "b.mkv"
+}
+
+test "a correction seek while playing does not report buffering" {
+    let g = loaded_guest(true)
+    g.clock = Clock.host()
+    tell(mut g, playing_state(3, 10.0, 0.0), 0.0)
+    let seeking = PlayerStatus { position: 10.1, paused: false, seeking: true, buffering: true, ..healthy(100.0) }
+    g.player_status(seeking, 100.0)
+    assert !g.presence.buffering
+    g.player_status(PlayerStatus { measured_ms: 900.0, ..seeking }, 900.0)
+    assert !g.presence.buffering
+    g.player_status(PlayerStatus { measured_ms: 1700.0, ..seeking }, 1700.0)
+    assert g.presence.buffering
+}
+
+test "the guest announces its high round trip for the start lead" {
+    let g = loaded_guest(true)
+    for n in 0..4u64 {
+        let sent = n.to_f64() * 1000.0
+        let rtt = if n == 3 { 400.0 } else { 20.0 }
+        g.pings.push(sent)
+        g.receive_message(.Pong { sent_ms: sent, received_ms: sent + 5.0, sent_host_ms: sent + 5.0 }, sent + rtt, sent + rtt)
+    }
+    assert g.clock.rtt_ms == 20.0
+    assert g.presence.rtt_ms == 400.0
+}
+
+test "a reconnect notice asks for play only when the room will not resume" {
+    let g = loaded_guest(true)
+    g.watching.watching = true
+    g.on_connected(100.0)
+    assert !guest_has(g.take_outputs(), .Reconnected)
+    let resuming = room_state(5, 200.0)
+    resuming.waiting_buffer = true
+    tell(mut g, move resuming, 200.0)
+    assert !guest_has(g.take_outputs(), .Reconnected)
+    g.on_connected(300.0)
+    let _ = g.take_outputs()
+    tell(mut g, room_state(6, 400.0), 400.0)
+    assert guest_has(g.take_outputs(), .Reconnected)
+}
+
+test "a start missed after the room started catches up without a cancel notice" {
+    let g = loaded_guest(false)
+    g.clock = Clock.host()
+    let preparing = Snapshot { revision: 8, ..resume_start(4, 1_000.0) }
+    preparing.transition = .Some(Transition { id: 4, position: 1.0, resume: true, start_at_ms: .None })
+    tell(mut g, move preparing, 0.0)
+    let token = prepare_token(g.take_outputs())
+    g.player_status(healthy(10.0), 10.0)
+    g.player_prepared(token, 10.0)
+    tell(mut g, resume_start(4, 1_000.0), 20.0)
+    assert g.driver.scheduled == .Some(4)
+    let _ = g.take_outputs()
+    g.player_missed(token, 1_090.0)
+    assert g.take_outputs().any { o => o is .Send(.Failed(4)) }
+    tell(mut g, playing_state(10, 1.0, 1_000.0), 1_100.0)
+    let outputs = g.take_outputs()
+    let cancelled = guest_has(outputs, .StartCancelled)
+    let resumed = resumes_player(outputs)
+    let now: f64 = 1_100.0
+    while now < 4_000.0 {
+        g.player_status(PlayerStatus { position: 1.0, ..healthy(now) }, now)
+        g.correct(now)
+        let more = g.take_outputs()
+        cancelled = cancelled || guest_has(more, .StartCancelled)
+        resumed = resumed || resumes_player(more)
+        now += 20.0
+    }
+    assert !cancelled
+    assert resumed
+}
+
+test "a start cancelled before it began shows the notice only on a hard pause" {
+    let g = loaded_guest(true)
+    g.clock = Clock.host()
+    g.driver.requested = .Some(4)
+    g.driver.prepared = .Some(4)
+    tell(mut g, resume_start(4, 500.0), 10_000.0)
+    assert g.driver.failed == .Some(4)
+    assert !guest_has(g.take_outputs(), .StartCancelled)
+    let retry = room_state(10, 10_050.0)
+    retry.waiting_buffer = true
+    tell(mut g, move retry, 10_050.0)
+    assert !guest_has(g.take_outputs(), .StartCancelled)
+
+    g.driver.requested = .Some(11)
+    g.driver.prepared = .Some(11)
+    tell(mut g, Snapshot { revision: 11, host_ms: 10_100.0, ..resume_start(11, 500.0) }, 10_100.0)
+    assert g.driver.failed == .Some(11)
+    tell(mut g, room_state(12, 10_150.0), 10_150.0)
+    assert guest_has(g.take_outputs(), .StartCancelled)
+}

@@ -137,10 +137,14 @@ test "host buffering pauses and resumes after stability" {
 
     h.player_status(playing(start + 50.0, 0.05, false), start + 50.0)
     h.receive_message(.Presence(Presence { buffering: true, blocked: true, ..guest_presence(false) }), start + 50.0, start + 50.0)
+    assert !is_paused(h)
+    let lasting = start + 50.0 + BUFFER_DEBOUNCE_MS
+    h.player_status(playing(lasting, 0.4, false), lasting)
+    h.receive_message(.Presence(Presence { buffering: true, blocked: true, ..guest_presence(false) }), lasting, lasting)
     assert is_paused(h) && is_waiting(h)
     assert !has_notice(h.take_outputs(), .StartTimeout)
 
-    let clear = start + 200.0
+    let clear = lasting + 200.0
     h.player_status(playing(clear, 0.05, true), clear)
     h.receive_message(.Presence(guest_presence(false)), clear, clear)
     let _ = h.take_outputs()
@@ -192,10 +196,13 @@ test "buffering after a finished start waits instead of cancelling playback" {
 
     let stalled_at = started.at + 5_000.0
     h.player_status(PlayerStatus { buffering: true, blocked: true, ..playing(stalled_at, 0.5, false) }, stalled_at)
+    assert !is_paused(h)
+    let lasting = stalled_at + BUFFER_DEBOUNCE_MS
+    h.player_status(PlayerStatus { buffering: true, blocked: true, ..playing(lasting, 0.5, false) }, lasting)
     assert !has_notice(h.take_outputs(), .StartCancelled)
     assert is_paused(h) && is_waiting(h)
 
-    let clear = stalled_at + 200.0
+    let clear = lasting + 200.0
     h.player_status(playing(clear, 0.5, true), clear)
     let recovered = clear + BUFFER_MIN_CLEAR_MS
     h.player_status(playing(recovered, 0.5, true), recovered)
@@ -235,7 +242,13 @@ test "host disconnect and peer left pause and reset state" {
     assert h.take_outputs().any { o => o is .Player(.Pause(true)) }
     h.on_connected(300.0)
     assert h.is_connected()
+    assert !has_notice(h.take_outputs(), .Reconnected)
+    assert is_waiting(h)
+    h.control(.Pause, .Host, 350.0)
+    h.on_disconnected(360.0)
+    h.on_connected(370.0)
     assert has_notice(h.take_outputs(), .Reconnected)
+    assert !is_waiting(h)
     h.on_peer_left(400.0)
     assert !h.is_connected() && h.peer_left()
 }
@@ -269,7 +282,7 @@ test "an older desktop guest is outdated only after announcing itself" {
     assert !h.guest_outdated()
 }
 
-test "subtitles only go to web guests and web streams to both" {
+test "subtitles only go to guests that take them and web streams to both" {
     let h = ready_host(0.0, false)
     let sdp = "v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\na=fingerprint:sha-256 AA:BB\r\n"
     let chunk = SubtitleChunk { id: 1, name: "sub.vtt", index: 0, total: 1, data: "WEBVTT\n" }
@@ -284,6 +297,14 @@ test "subtitles only go to web guests and web streams to both" {
     assert h.is_connected()
     assert !outputs.any({ o => o is .SubtitleRequest(_) })
     assert outputs.any { o => o is .WebStreamOffer(offer) && offer.id == 7 }
+
+    h.receive_message(.Presence(Presence { subtitles: true, ..Presence.empty() }), 120.0, 120.0)
+    assert !h.guest_is_web()
+    assert h.can_send(.SubtitleChunk(chunk.clone()))
+    assert h.can_send(.SubtitleClear)
+    assert h.can_send(.SubtitleFailed(0))
+    assert h.take_outputs().any { o => o is .WebGuestJoined }
+    h.receive_message(.Presence(Presence.empty()), 130.0, 130.0)
 
     h.receive_message(.Presence(guest_presence(true)), 150.0, 150.0)
     assert h.guest_is_web()
@@ -324,4 +345,67 @@ test "playback correction emits speed and seek" {
         if h.take_outputs().any({ o => o is .Player(.Speed(speed)) && speed > 1.0 }) { faster = true }
     }
     assert faster
+}
+
+test "a guest failure reported after the start keeps the room playing" {
+    let h = ready_host(0.0, false)
+    let started = schedule(mut h, 100.0)
+    h.player_started(started.token, started.at, started.at)
+    h.player_status(playing(started.at + 10.0, 0.01, false), started.at + 10.0)
+    assert !is_paused(h)
+    h.receive_message(.Failed(started.wire), started.at + 100.0, started.at + 100.0)
+    assert !is_paused(h) && wire_id(h) == 0
+}
+
+test "a local buffering blip before the start waits instead of cancelling" {
+    let h = ready_host(0.0, false)
+    let started = schedule(mut h, 100.0)
+    let _ = h.take_outputs()
+    h.player_status(PlayerStatus { buffering: true, blocked: true, ..playing(started.at - 100.0, 0.0, true) }, started.at - 100.0)
+    assert !h.take_outputs().any({ o => o is .Notice(_) })
+    assert is_paused(h) && is_waiting(h)
+}
+
+test "a short drop while playing resumes after reconnect without a press" {
+    let h = ready_host(0.0, false)
+    let first = schedule(mut h, 100.0)
+    h.player_started(first.token, first.at, first.at)
+    h.player_status(playing(first.at + 10.0, 0.01, false), first.at + 10.0)
+    h.on_disconnected(first.at + 1000.0)
+    let _ = h.take_outputs()
+    h.on_connected(first.at + 4000.0)
+    let outputs = h.take_outputs()
+    assert !has_notice(outputs, .Reconnected)
+    assert outputs.any { o => o is .Send(.State(state)) && state.waiting_buffer && state.paused }
+
+    let back = first.at + 4500.0
+    h.player_status(playing(back, 1.0, true), back)
+    h.receive_message(.Presence(guest_presence(false)), back, back)
+    let _ = h.take_outputs()
+    assert wire_id(h) == 0 && is_waiting(h)
+
+    let resume = back + AUTO_RESUME_STABLE_MS
+    h.player_status(playing(resume, 1.0, true), resume)
+    let token = host_token(mut h)
+    let wire = wire_id(h)
+    assert token != 0 && is_resuming(h)
+    assert h.snapshot is .Some(s) && (s.position - 1.0).abs() < 0.01
+    h.player_prepared(token, resume + 10.0)
+    h.receive_message(.Prepared(wire), resume + 20.0, resume + 20.0)
+    h.receive_message(.Armed(wire), resume + 30.0, resume + 30.0)
+    let at = h.driver.scheduled_start_ms ?? 0.0
+    h.player_started(token, at, at)
+    h.player_status(playing(at + 10.0, 1.01, false), at + 10.0)
+    assert !is_paused(h)
+}
+
+test "a new guest approved after a drop does not inherit the resume" {
+    let h = ready_host(0.0, false)
+    let started = schedule(mut h, 100.0)
+    h.player_status(playing(started.at + 10.0, 0.01, false), started.at + 10.0)
+    h.on_disconnected(started.at + 1000.0)
+    assert h.session.resume_pending()
+    h.request_approval(5, "Outra pessoa")
+    assert h.approve(5, true).is_some()
+    assert !h.session.resume_pending() && !h.session.state.waiting_buffer
 }

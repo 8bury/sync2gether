@@ -17,7 +17,9 @@ priv const CP1252_EXTRA: [u32; 32] = [
 pub fn decode_bytes(bytes: [u8]) -> str fails { Error } {
     if bytes.len() == 0 { fail .Empty }
     if bytes.len() > room.MAX_SUBTITLE_BYTES { fail .TooLarge }
+    if utf16_order(bytes) is .Some(big) { return decode_utf16(bytes, big)? }
     if (try std.text.from_utf8_slice(bytes)) is .Ok(text) { return text.clone() }
+    if mostly_utf8(bytes) { return std.text.from_utf8_lossy(bytes) }
     let out = std.text.with_capacity(bytes.len())
     for i in 0..bytes.len() {
         let b = bytes[i]
@@ -25,6 +27,45 @@ pub fn decode_bytes(bytes: [u8]) -> str fails { Error } {
         std.text.push_scalar(mut out, c)
     }
     out
+}
+
+priv fn utf16_order(bytes: [u8]) -> Option<bool> {
+    if bytes.starts_with([0xff, 0xfe]) { return .Some(false) }
+    if bytes.starts_with([0xfe, 0xff]) { return .Some(true) }
+    .None
+}
+
+priv fn decode_utf16(bytes: [u8], big: bool) -> str fails { Error } {
+    if bytes.len() % 2 != 0 { fail .InvalidFormat }
+    let units: Vec<u16> = []
+    let at: u64 = 2
+    while at < bytes.len() {
+        let high = bytes[if big { at } else { at + 1 }]
+        let low = bytes[if big { at + 1 } else { at }]
+        units.push(high.to_u16() * 256 + low.to_u16())
+        at += 2
+    }
+    std.utf16.utf16_to_utf8_lossy(units)
+}
+
+priv fn sequence_len(bytes: [u8], at: u64) -> u64 {
+    let b = bytes[at]
+    let wanted: u64 = if b < 0x80 { 1 } else if b >= 0xc2 && b < 0xe0 { 2 } else if b >= 0xe0 && b < 0xf0 { 3 } else if b >= 0xf0 && b < 0xf5 { 4 } else { 0 }
+    if wanted == 0 || at + wanted > bytes.len() { return 0 }
+    if (try std.text.from_utf8_slice(bytes[at..at + wanted])).is_err() { return 0 }
+    wanted
+}
+
+priv fn mostly_utf8(bytes: [u8]) -> bool {
+    let good: u64 = 0
+    let broken: u64 = 0
+    let at: u64 = 0
+    while at < bytes.len() {
+        let len = sequence_len(bytes, at)
+        if len == 0 { broken += 1 } else if len > 1 { good += 1 }
+        at += if len == 0 { 1 } else { len }
+    }
+    good > 0 && good >= broken * 2
 }
 
 pub fn to_webvtt(input: str) -> str fails { Error } {

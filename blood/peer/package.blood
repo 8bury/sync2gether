@@ -1,0 +1,4 @@
+Package {
+    name: "peer"
+    ffi: Ffi { symbols: ["getpeername"] }
+}

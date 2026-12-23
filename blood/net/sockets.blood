@@ -1,0 +1,492 @@
+namespace net
+
+priv const CONNECT_MS: f64 = 5000.0
+priv const RECV_CHUNK: u64 = 65_536
+priv const LISTENER: u64 = 0xffff_ffff
+
+pub enum Event {
+    Open { id: u64 }
+    Data { id: u64, bytes: Vec<u8> }
+    Closed { id: u64 }
+    Failed { id: u64 }
+    Untrusted { id: u64 }
+    Arrived { id: u64, address: std.sys.SocketAddr }
+}
+
+pub struct Lookup {
+    pub id: u64
+    pub host: str
+}
+
+priv enum Shield {
+    Plain
+    Shaking { hs: tls.TlsHandshake }
+    Open { session: tls.Session }
+    Broken
+}
+
+@derive(Copy, Eq)
+priv enum Stage { Naming, Dialing, Securing, Live, Ending }
+
+priv enum Wire { Absent, Present { fd: std.os.Fd } }
+
+priv struct Line {
+    priv wire: Wire
+    priv serial: u64
+    priv stage: Stage
+    priv until: f64
+    priv left: Vec<std.sys.SocketAddr>
+    priv port: u16
+    priv name: Option<str>
+    priv shield: Shield
+    priv rx: std.bytes.Bytes
+    priv tx: std.bytes.Bytes
+    priv stalled_since: Option<f64>
+    priv watching: Option<std.sys.Interest>
+}
+
+priv enum Seat { Empty, Taken { line: Line } }
+
+pub struct Sockets {
+    priv poller: std.sys.Poller
+    priv seats: Vec<Seat>
+    priv serial: u64
+    priv listener: Wire
+    priv lookups: Vec<Lookup>
+    priv events: Vec<Event>
+    priv ready: Vec<std.sys.PollEvent>
+    priv roots: Option<tls.TrustStore>
+}
+
+priv fn drop_wire(move wire: Wire) needs { std.sys.Net } {
+    if move wire is .Present { fd } { std.sys.Net.close_quiet(move fd) }
+}
+
+priv fn drop_shield(move shield: Shield) {
+    match move shield {
+        .Shaking { hs } => { let _ = hs.abort() },
+        .Open { session } => session.abort(),
+        .Plain | .Broken => {},
+    }
+}
+
+priv fn set_shield(mut line: Line, move shield: Shield) { drop_shield(std.mem.replace(mut line.shield, move shield)) }
+
+priv fn drop_line(move line: Line) needs { std.sys.Net } {
+    let Line { wire, shield, .. } = line
+    drop_shield(move shield)
+    drop_wire(move wire)
+}
+
+priv fn drop_seat(move seat: Seat) needs { std.sys.Net } {
+    if move seat is .Taken { line } { drop_line(move line) }
+}
+
+pub fn Sockets.new() -> Sockets needs { std.sys.Poll } fails { std.sys.IoError } {
+    let poller = std.sys.Poll.open()?
+    Sockets { poller, seats: Vec.new_linear<Seat>(), serial: 0, listener: Wire.Absent, lookups: [], events: [], ready: [], roots: .None }
+}
+
+pub fn Sockets.trust(mut s: Sockets, move roots: tls.TrustStore) { s.roots = .Some(move roots) }
+
+pub fn Sockets.close_all(move s: Sockets) needs { std.sys.Net, std.sys.Poll } {
+    let _ = try std.sys.Poll.close(mut s.poller)
+    let Sockets { seats, listener, .. } = s
+    drop_wire(move listener)
+    for seat in move seats { drop_seat(move seat) }
+}
+
+priv fn take(mut s: Sockets, id: u64) -> Option<Line> needs { std.sys.Net } {
+    let seat = id & 0xffff_ffff
+    if seat >= s.seats.len_linear() { return .None }
+    match std.mem.replace(mut s.seats[seat], Seat.Empty) {
+        .Taken { line } => {
+            if line.serial == id >> 32 { return .Some(line) }
+            drop_seat(std.mem.replace(mut s.seats[seat], Seat.Taken { line }))
+            .None
+        },
+        .Empty => .None,
+    }
+}
+
+priv fn put(mut s: Sockets, id: u64, move line: Line) needs { std.sys.Net } {
+    drop_seat(std.mem.replace(mut s.seats[id & 0xffff_ffff], Seat.Taken { line }))
+}
+
+priv fn seat(mut s: Sockets, move wire: Wire, stage: Stage, until: f64) -> u64 needs { std.sys.Net } {
+    s.serial = (s.serial + 1) & 0x3fff_ffff
+    let line = Line {
+        wire,
+        serial: s.serial,
+        stage,
+        until,
+        left: [],
+        port: 0,
+        name: .None,
+        shield: Shield.Plain,
+        rx: std.bytes.Bytes.new(),
+        tx: std.bytes.Bytes.new(),
+        stalled_since: .None,
+        watching: .None,
+    }
+    let at: u64 = 0
+    while at < s.seats.len_linear() && !(s.seats[at] is .Empty) { at += 1 }
+    if at == s.seats.len_linear() { s.seats.push_linear(Seat.Empty) }
+    let id = at | (s.serial << 32)
+    put(mut s, id, move line)
+    id
+}
+
+priv fn watch(mut s: Sockets, id: u64, mut line: Line) needs { std.sys.Poll } {
+    let wanted = std.sys.Interest.empty()
+    if !(line.stage is .Naming | .Dialing) { wanted = wanted.with(.Readable) }
+    if line.stage is .Dialing || line.tx.len() > 0 { wanted = wanted.with(.Writable) }
+    let next: Option<std.sys.Interest> = if wanted.is_empty() { .None } else { .Some(wanted) }
+    if next == line.watching { return }
+    let .Present { fd } = line.wire else { return }
+    let raw = std.os.Fd.borrow(fd)
+    let done = if next is .None {
+        try std.sys.Poll.deregister_fd(mut s.poller, raw)
+    } else if line.watching is .None {
+        try std.sys.Poll.register_fd(mut s.poller, raw, std.sys.Token { raw: id }, wanted)
+    } else {
+        try std.sys.Poll.modify_fd(mut s.poller, raw, std.sys.Token { raw: id }, wanted)
+    }
+    if done.is_ok() { line.watching = next }
+}
+
+priv fn unplug(mut s: Sockets, mut line: Line) needs { std.sys.Net, std.sys.Poll } {
+    if line.watching is .Some(_) && line.wire is .Present { fd } {
+        let _ = try std.sys.Poll.deregister_fd(mut s.poller, std.os.Fd.borrow(fd))
+    }
+    line.watching = .None
+    drop_wire(std.mem.replace(mut line.wire, Wire.Absent))
+}
+
+priv fn dial_next(mut s: Sockets, mut line: Line) -> bool needs { std.sys.Net, std.sys.Poll } {
+    unplug(mut s, mut line)
+    while !line.left.is_empty() {
+        let address = line.left[0]
+        line.left.drop_front(1)
+        match (try std.sys.Net.connect_start(address)) {
+            .Ok(.Connected { fd }) | .Ok(.InProgress { fd }) => {
+                drop_wire(std.mem.replace(mut line.wire, Wire.Present { fd }))
+                line.stage = .Dialing
+                return true
+            },
+            .Err(_) => {},
+        }
+    }
+    false
+}
+
+priv fn begin(mut s: Sockets, id: u64, move line: Line) needs { std.sys.Net, std.sys.Poll } {
+    if dial_next(mut s, mut line) {
+        watch(mut s, id, mut line)
+        put(mut s, id, move line)
+    } else {
+        s.events.push(Event.Failed { id })
+        drop_line(move line)
+    }
+}
+
+pub fn Sockets.dial(mut s: Sockets, address: std.sys.SocketAddr, limit_ms: f64, now: f64) -> u64 needs { std.sys.Net, std.sys.Poll } {
+    let id = seat(mut s, Wire.Absent, .Naming, now + limit_ms)
+    if take(mut s, id) is .Some(line) {
+        line.left.push(address)
+        begin(mut s, id, move line)
+    }
+    id
+}
+
+pub fn Sockets.reach(mut s: Sockets, to: Endpoint, now: f64) -> u64 needs { std.sys.Net, std.sys.Poll } {
+    let id = seat(mut s, Wire.Absent, .Naming, now + CONNECT_MS)
+    if take(mut s, id) is .Some(line) {
+        line.port = to.port
+        if to.secure { line.name = .Some(to.host.clone()) }
+        if (try std.sys.IpAddr.parse(to.host)) is .Ok(ip) {
+            line.left.push(std.sys.SocketAddr.from_ip(ip, to.port))
+            begin(mut s, id, move line)
+        } else {
+            s.lookups.push(Lookup { id, host: to.host.clone() })
+            put(mut s, id, move line)
+        }
+    }
+    id
+}
+
+pub fn Sockets.take_lookups(mut s: Sockets) -> Vec<Lookup> { std.mem.take(mut s.lookups) }
+
+pub fn Sockets.resolved(mut s: Sockets, id: u64, ips: Vec<str>) needs { std.sys.Net, std.sys.Poll } {
+    let .Some(line) = take(mut s, id) else { return }
+    if !(line.stage is .Naming) { return put(mut s, id, move line) }
+    for text in ips {
+        if (try std.sys.IpAddr.parse(text)) is .Ok(ip) { line.left.push(std.sys.SocketAddr.from_ip(ip, line.port)) }
+    }
+    begin(mut s, id, move line)
+}
+
+pub fn Sockets.listen(mut s: Sockets, address: std.sys.SocketAddr) -> Option<u16> needs { std.sys.Net, std.sys.Poll } {
+    let fd = (try std.sys.Net.listen(address, std.sys.ListenOptions {})).ok()?
+    let ready = (try std.sys.Net.set_nonblocking(fd, true)).is_ok()
+        && (try std.sys.Poll.register_fd(mut s.poller, std.os.Fd.borrow(fd), std.sys.Token { raw: LISTENER }, std.sys.Interest.of(.Readable))).is_ok()
+    let port = (try std.sys.Net.local_port(fd)).ok() ?? 0
+    if !ready || port == 0 {
+        std.sys.Net.close_quiet(move fd)
+        return .None
+    }
+    drop_wire(std.mem.replace(mut s.listener, Wire.Present { fd }))
+    .Some(port)
+}
+
+priv fn seal(mut line: Line, plain: [u8]) {
+    match std.mem.replace(mut line.shield, Shield.Broken) {
+        .Plain => {
+            line.tx.push_bytes(plain)
+            set_shield(mut line, Shield.Plain)
+        },
+        .Open { session } => {
+            line.tx.reserve(tls.sealed_len(plain.len()))
+            let _ = session.seal(plain, mut line.tx)
+            set_shield(mut line, Shield.Open { session })
+        },
+        other => set_shield(mut line, move other),
+    }
+}
+
+@derive(Copy, Eq)
+priv enum Sent { Drained, Blocked, Failed }
+
+priv fn flush(mut line: Line, now: f64) -> Sent needs { std.sys.Net } {
+    let .Present { fd } = line.wire else { return .Failed }
+    let at: u64 = 0
+    let outcome = loop {
+        if at >= line.tx.len() { break Sent.Drained }
+        match (try std.sys.Net.send_from(fd, line.tx, at)) {
+            .Ok(n) => at += n,
+            .Err(error) => { break (if error.kind is .WouldBlock { Sent.Blocked } else { Sent.Failed }) },
+        }
+    }
+    if at > 0 { line.stalled_since = .None }
+    line.tx.consume(at)
+    if outcome is .Blocked && line.stalled_since is .None { line.stalled_since = .Some(now) }
+    outcome
+}
+
+pub fn Sockets.send(mut s: Sockets, id: u64, bytes: [u8], now: f64) needs { std.sys.Net, std.sys.Poll } {
+    if bytes.is_empty() { return }
+    let .Some(line) = take(mut s, id) else { return }
+    if !(line.stage is .Live) { return put(mut s, id, move line) }
+    seal(mut line, bytes)
+    if flush(mut line, now) is .Failed { return fall(mut s, id, move line) }
+    watch(mut s, id, mut line)
+    put(mut s, id, move line)
+}
+
+pub fn Sockets.queued(s: Sockets, id: u64) -> u64 {
+    let at = id & 0xffff_ffff
+    if at >= s.seats.len_linear() { return 0 }
+    match s.seats[at] {
+        .Taken { line } if line.serial == id >> 32 => line.tx.len(),
+        _ => 0,
+    }
+}
+
+pub fn Sockets.stalled(s: Sockets, id: u64, now: f64) -> f64 {
+    let at = id & 0xffff_ffff
+    if at >= s.seats.len_linear() { return 0.0 }
+    match s.seats[at] {
+        .Taken { line } if line.serial == id >> 32 => now - (line.stalled_since ?? now),
+        _ => 0.0,
+    }
+}
+
+pub fn Sockets.close(mut s: Sockets, id: u64) needs { std.sys.Net, std.sys.Poll } {
+    let .Some(line) = take(mut s, id) else { return }
+    unplug(mut s, mut line)
+    drop_line(move line)
+}
+
+pub fn Sockets.finish(mut s: Sockets, id: u64, now: f64) needs { std.sys.Net, std.sys.Poll } {
+    let .Some(line) = take(mut s, id) else { return }
+    if line.stage is .Live {
+        match std.mem.replace(mut line.shield, Shield.Broken) {
+            .Open { session } => session.close_notify(mut line.tx),
+            other => set_shield(mut line, move other),
+        }
+        line.stage = .Ending
+        line.until = now + 1000.0
+        if flush(mut line, now) is .Blocked {
+            watch(mut s, id, mut line)
+            return put(mut s, id, move line)
+        }
+        if line.wire is .Present { fd } { let _ = try std.sys.Net.shutdown_write(fd) }
+    }
+    unplug(mut s, mut line)
+    drop_line(move line)
+}
+
+priv fn fall(mut s: Sockets, id: u64, move line: Line) needs { std.sys.Net, std.sys.Poll } {
+    match line.stage {
+        .Live => s.events.push(Event.Closed { id }),
+        .Naming | .Dialing | .Securing => s.events.push(Event.Failed { id }),
+        .Ending => {},
+    }
+    unplug(mut s, mut line)
+    drop_line(move line)
+}
+
+priv fn start_tls(mut s: Sockets, name: str) -> Option<tls.TlsHandshake> needs { std.sys.Random, std.sys.Clock, std.sys.TlsRoots } {
+    if s.roots is .None { s.roots = (try tls.TrustStore.system()).ok() }
+    let .Some(roots) = s.roots else { return .None }
+    let server_name = (try tls.ServerName.parse(name)).ok()?
+    let random = (try std.sys.Random.bytes(32)).ok()?
+    if random.len() < 32 { return .None }
+    let seed: [u8; 32] = [0u8; 32]
+    for i in 0..32u64 { seed[i] = random[i] }
+    .Some(tls.TlsHandshake.client(tls.ClientConfig { server_name, roots: roots.clone() }, seed, std.sys.Clock.wall()))
+}
+
+priv fn connected(mut s: Sockets, id: u64, move line: Line, now: f64) needs { std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Clock, std.sys.TlsRoots } {
+    let done = match line.wire {
+        .Present { fd } => (try std.sys.Net.connect_finish(fd)).is_ok(),
+        .Absent => false,
+    }
+    if !done { return begin(mut s, id, move line) }
+    if line.name is .Some(name) {
+        let .Some(hs) = start_tls(mut s, name) else {
+            s.events.push(Event.Untrusted { id })
+            unplug(mut s, mut line)
+            return drop_line(move line)
+        }
+        line.stage = .Securing
+        line.until = now + CONNECT_MS
+        set_shield(mut line, Shield.Shaking { hs })
+        return readable(mut s, id, move line, false, now)
+    }
+    line.stage = .Live
+    s.events.push(Event.Open { id })
+    watch(mut s, id, mut line)
+    put(mut s, id, move line)
+}
+
+@derive(Copy, Eq)
+priv enum Decrypted { Going, Ended, Untrusted }
+
+priv fn decrypt(mut s: Sockets, id: u64, mut line: Line, mut plain: std.bytes.Bytes) -> Decrypted {
+    match std.mem.replace(mut line.shield, Shield.Broken) {
+        .Plain => {
+            plain.push_bytes(line.rx)
+            line.rx.clear()
+            set_shield(mut line, Shield.Plain)
+            .Going
+        },
+        .Broken => .Ended,
+        .Shaking { hs } => {
+            let step: Result<tls.Progress, tls.Error> = try hs.step(mut line.rx, mut line.tx)
+            match move step {
+                .Err(.Cert { .. }) => .Untrusted,
+                .Err(_) => .Ended,
+                .Ok(.NeedMore { hs: next }) => {
+                    set_shield(mut line, Shield.Shaking { hs: next })
+                    .Going
+                },
+                .Ok(.Established { session, .. }) => {
+                    set_shield(mut line, Shield.Open { session })
+                    line.stage = .Live
+                    s.events.push(Event.Open { id })
+                    decrypt(mut s, id, mut line, mut plain)
+                },
+            }
+        },
+        .Open { session } => {
+            let outcome = loop {
+                match (try session.open(mut line.rx, mut plain, mut line.tx)) {
+                    .Ok(.NeedMore) => { break Decrypted.Going },
+                    .Ok(.PeerClosed) => { break Decrypted.Ended },
+                    .Ok(_) => {},
+                    .Err(_) => { break Decrypted.Ended },
+                }
+            }
+            set_shield(mut line, Shield.Open { session })
+            outcome
+        },
+    }
+}
+
+priv fn readable(mut s: Sockets, id: u64, move line: Line, arrived: bool, now: f64) needs { std.sys.Net, std.sys.Poll } {
+    let ended = false
+    if arrived && line.wire is .Present { fd } {
+        ended = match (try std.sys.Net.recv_upto(fd, mut line.rx, RECV_CHUNK)) {
+            .Ok(n) => n == 0,
+            .Err(error) => !(error.kind is .WouldBlock),
+        }
+    }
+    let plain = std.bytes.Bytes.new()
+    let state = decrypt(mut s, id, mut line, mut plain)
+    if plain.len() > 0 && line.stage is .Live { s.events.push(Event.Data { id, bytes: std.slice.to_vec(plain.view_of()) }) }
+    let sent = flush(mut line, now)
+    if state is .Untrusted {
+        s.events.push(Event.Untrusted { id })
+        unplug(mut s, mut line)
+        return drop_line(move line)
+    }
+    if ended || state is .Ended || sent is .Failed || (line.stage is .Ending && sent is .Drained) { return fall(mut s, id, move line) }
+    watch(mut s, id, mut line)
+    put(mut s, id, move line)
+}
+
+priv fn accept(mut s: Sockets) needs { std.sys.Net, std.sys.Poll, peer.PeerName } {
+    for _ in 0..32u64 {
+        let .Present { fd: listener } = s.listener else { return }
+        let .Ok(fd) = (try std.sys.Net.accept_nonblocking(listener)) else { return }
+        let .Some(ip) = peer.address_of(fd) else {
+            std.sys.Net.close_quiet(move fd)
+            continue
+        }
+        let id = seat(mut s, Wire.Present { fd }, .Live, 0.0)
+        if take(mut s, id) is .Some(line) {
+            watch(mut s, id, mut line)
+            put(mut s, id, move line)
+        }
+        s.events.push(Event.Arrived { id, address: std.sys.SocketAddr.from_ip(ip, 1) })
+    }
+}
+
+priv fn expire(mut s: Sockets, now: f64) needs { std.sys.Net, std.sys.Poll } {
+    for at in 0..s.seats.len_linear() {
+        let late = s.seats[at] is .Taken { line } && !(line.stage is .Live) && now >= line.until
+        if !late { continue }
+        let serial = match s.seats[at] {
+            .Taken { line } => line.serial,
+            .Empty => 0,
+        }
+        let id = at | (serial << 32)
+        if take(mut s, id) is .Some(line) { fall(mut s, id, move line) }
+    }
+}
+
+pub fn Sockets.wait(mut s: Sockets, timeout_ms: u64, now: || -> f64) -> Vec<Event> needs { std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, peer.PeerName } {
+    let ready = std.mem.take(mut s.ready)
+    let pause: u64 = if s.events.is_empty() { timeout_ms * 1_000_000 } else { 0 }
+    let _ = try std.sys.Poll.wait(mut s.poller, mut ready, .Some(pause))
+    let at = now()
+    for event in ready {
+        let id = event.token.raw
+        if id == LISTENER {
+            accept(mut s)
+            continue
+        }
+        let .Some(line) = take(mut s, id) else { continue }
+        if line.stage is .Dialing {
+            connected(mut s, id, move line, at)
+        } else if event.readable || event.hangup || event.error {
+            readable(mut s, id, move line, true, at)
+        } else {
+            readable(mut s, id, move line, false, at)
+        }
+    }
+    s.ready = move ready
+    expire(mut s, at)
+    std.mem.take(mut s.events)
+}

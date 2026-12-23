@@ -1,0 +1,147 @@
+namespace net
+
+priv fn local() -> std.sys.SocketAddr { std.sys.SocketAddr.from_ip(std.sys.IpAddr.V4(std.sys.Ipv4Addr.from_octets([127, 0, 0, 1])), 0) }
+
+priv fn name_of(news: News) -> str {
+    match news {
+        .ApprovalRequested { .. } => "asked",
+        .ApprovalFinished { .. } => "decided",
+        .WaitingApproval => "waiting",
+        .Rejected(why) => why_of(why),
+        .RoomCode(_) => "code",
+        .RelayOffline => "offline",
+        .WrongCode => "wrong",
+        .PeerName(name) => name.clone(),
+        .Connected => "connected",
+        .Message { message, .. } => match message {
+            .Pong { sent_ms, sent_host_ms, .. } => if sent_host_ms > 0.0 { "pong ${sent_ms}" } else { "unstamped" },
+            _ => "message",
+        },
+        .Disconnected => "lost",
+        .PeerLeft => "left",
+        .Error(_) => "error",
+        .DiscoveryUnavailable => "undiscoverable",
+    }
+}
+
+priv fn why_of(why: Refusal) -> str {
+    match why {
+        .RoomRefused => "room refused",
+        .RequestRefused => "request refused",
+        .JoinFailed => "join failed",
+        .ClosedOrBusy => "closed or busy",
+        _ => "refused",
+    }
+}
+
+priv struct Table {
+    host: Room
+    guest: Room
+    heard: Vec<str>
+    told: Vec<str>
+    request: Option<u64>
+}
+
+priv fn Table.turn(mut t: Table) needs { secure.Sodium, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, peer.PeerName } {
+    for news in t.host.pump(2) {
+        if news is .ApprovalRequested { id, .. } { t.request = .Some(id) }
+        if !(news is .DiscoveryUnavailable) { t.heard.push(name_of(news)) }
+    }
+    for news in t.guest.pump(2) { t.told.push(name_of(news)) }
+}
+
+priv fn Table.until(mut t: Table, heard: str, told: str, turns: u64 = 1500) -> bool needs { std.sys.Stdio, secure.Sodium, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, peer.PeerName } {
+    for _ in 0..turns {
+        t.turn()
+        if std.text.join(t.heard, ",") == heard && std.text.join(t.told, ",") == told {
+            t.heard.clear()
+            t.told.clear()
+            return true
+        }
+    }
+    std.sys.Stdio.eprintln("heard [${std.text.join(t.heard, ",")}] told [${std.text.join(t.told, ",")}]")
+    false
+}
+
+priv fn Table.close(move t: Table) needs { std.sys.Net, std.sys.Poll } {
+    let Table { host, guest, .. } = t
+    host.close()
+    guest.close()
+}
+
+priv fn lan_table(key: Option<str>, given: Option<str>) -> Table needs { LanSys, secure.Sodium, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { StartError } {
+    let origin = std.sys.Clock.now()
+    let opening: Start = match key {
+        .Some(key) => .Direct { address: local(), key: key.clone() },
+        .None => .Approval { address: local(), name: "sala" },
+    }
+    let host = Room.start(opening, origin)?
+    errdefer host.close()
+    let address = std.sys.SocketAddr.from_ip(std.sys.IpAddr.V4(std.sys.Ipv4Addr.from_octets([127, 0, 0, 1])), host.port() ?? 1)
+    let joining: Start = match given {
+        .Some(key) => .Join { address, key: key.clone() },
+        .None => .Request { address },
+    }
+    let guest = Room.start(joining, origin)?
+    Table { host, guest, heard: [], told: [], request: .None }
+}
+
+test "an approved guest talks, reconnects with the token and says goodbye" {
+    provide { std.sys.Host, secure.Sodium, LanSys, peer.PeerName } {
+        let t = lan_table(.None, .None)?
+        defer t.close()
+        assert t.until("asked", "waiting")
+        t.host.approve(t.request ?? 0, true)
+        assert t.until("decided,connected", "connected")
+        t.host.send(.Pong { sent_ms: 7.0, received_ms: 1.0, sent_host_ms: 0.0 })
+        assert t.until("", "pong 7.0")
+        assert t.guest.is_roomy()
+        t.host.leave()
+        for _ in 0..200 {
+            t.turn()
+            if t.host.is_over() { break }
+        }
+        assert t.told == ["left"]
+        assert t.host.is_over()
+        assert t.guest.is_over()
+    }
+}
+
+test "a dropped guest comes back without asking again" {
+    provide { std.sys.Host, secure.Sodium, LanSys, peer.PeerName } {
+        let t = lan_table(.None, .None)?
+        defer t.close()
+        assert t.until("asked", "waiting")
+        t.host.approve(t.request ?? 0, true)
+        assert t.until("decided,connected", "connected")
+        let sock = t.host.talking() ?? 0
+        let now = clock_ms(t.host.origin)
+        t.host.mode.on(mut t.host.base, Event.Closed { id: sock }, now)
+        assert t.until("lost,connected", "lost,connected")
+    }
+}
+
+test "a refused request ends the attempt" {
+    provide { std.sys.Host, secure.Sodium, LanSys, peer.PeerName } {
+        let t = lan_table(.None, .None)?
+        defer t.close()
+        assert t.until("asked", "waiting")
+        t.host.approve(t.request ?? 0, false)
+        assert t.until("decided", "request refused")
+        assert !t.host.is_over()
+    }
+}
+
+test "a direct room checks the key and gives up after three refusals" {
+    provide { std.sys.Host, secure.Sodium, LanSys, peer.PeerName } {
+        let key = "a".repeat(32)
+        let t = lan_table(.Some(key.clone()), .Some(key))?
+        defer t.close()
+        assert t.until("connected", "connected")
+        t.guest.send(.Ping { sent_ms: 1.0 })
+        assert t.until("message", "")
+        let other = lan_table(.Some("a".repeat(32)), .Some("b".repeat(32)))?
+        defer other.close()
+        assert other.until("", "error,error,room refused")
+    }
+}

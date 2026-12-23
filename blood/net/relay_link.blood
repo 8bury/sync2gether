@@ -1,0 +1,205 @@
+namespace net
+
+@derive(Copy)
+pub struct Accept {
+    priv conn: u64
+    priv sock: u64
+}
+
+pub struct RelayHost {
+    priv to: Endpoint
+    priv link: link.HostLink
+    priv control: Option<u64>
+    priv connect_at: Option<f64>
+    priv accepts: Vec<Accept>
+}
+
+pub struct RelayGuest {
+    priv to: Endpoint
+    priv link: link.GuestLink
+    priv sock: Option<u64>
+    priv connect_at: Option<f64>
+    priv met: bool
+}
+
+pub fn RelayHost.sock_of(h: RelayHost, conn: u64) -> Option<u64> {
+    for a in h.accepts { if a.conn == conn { return .Some(a.sock) } }
+    .None
+}
+
+pub fn RelayHost.conn_of(h: RelayHost, sock: u64) -> Option<u64> {
+    for a in h.accepts { if a.sock == sock { return .Some(a.conn) } }
+    .None
+}
+
+pub fn RelayHost.flush(mut h: RelayHost, mut b: Base, conn: u64, now: f64) needs { std.sys.Net, std.sys.Poll } {
+    if h.sock_of(conn) is .Some(sock) { b.socks.send(sock, h.link.take_accept_output(conn), now) }
+}
+
+pub fn RelayHost.drive(mut h: RelayHost, mut b: Base, now: f64) needs { std.sys.Net, std.sys.Poll } {
+    for command in h.link.take_commands() {
+        match command {
+            .ConnectControl { at } => h.connect_at = .Some(at),
+            .CloseControl => {
+                if h.control is .Some(sock) { b.socks.close(sock) }
+                h.control = .None
+            },
+            .OpenAccept { id } => h.accepts.push(Accept { conn: id, sock: b.socks.reach(h.to, now) }),
+            .CloseAccept { id } => {
+                h.flush(mut b, id, now)
+                if h.sock_of(id) is .Some(sock) { b.socks.finish(sock, now) }
+                h.accepts.retain { a => a.conn != id }
+            },
+        }
+    }
+    if h.control is .Some(sock) { b.socks.send(sock, h.link.take_control_output(), now) }
+    if h.link.active_id() is .Some(conn) { h.flush(mut b, conn, now) }
+    if h.connect_at is .Some(at) && now >= at {
+        h.connect_at = .None
+        h.control = .Some(b.socks.reach(h.to, now))
+    }
+}
+
+pub fn RelayHost.tell(mut h: RelayHost, mut b: Base, move events: Vec<link.HostEvent>, now: f64) needs { std.sys.Net, std.sys.Poll } {
+    for event in move events {
+        match move event {
+            .RoomCode(code) => b.news.push(News.RoomCode(code)),
+            .RelayOffline => b.news.push(News.RelayOffline),
+            .WrongCode => b.news.push(News.WrongCode),
+            .Connected { peer } => {
+                b.news.push(News.PeerName(peer))
+                b.news.push(News.Connected)
+            },
+            .Message { message, at } => b.news.push(News.Message { message, at }),
+            .Disconnected => b.news.push(News.Disconnected),
+            .PeerLeft => b.news.push(News.PeerLeft),
+            .Fatal(why) => b.refuse(.Host(why), now),
+        }
+    }
+    h.drive(mut b, now)
+}
+
+priv fn some_event(move event: Option<link.HostEvent>) -> Vec<link.HostEvent> {
+    let events: Vec<link.HostEvent> = []
+    if move event is .Some(found) { events.push(move found) }
+    events
+}
+
+pub fn RelayHost.on(mut h: RelayHost, mut b: Base, event: Event, now: f64) needs { std.sys.Net, std.sys.Poll, secure.Sodium } {
+    match event {
+        .Open { id } => {
+            if h.control == .Some(id) { h.link.control_open(now) }
+            if h.conn_of(id) is .Some(conn) {
+                h.link.accept_open(conn, now)
+                h.flush(mut b, conn, now)
+            }
+            h.drive(mut b, now)
+        },
+        .Data { id, bytes } => {
+            if h.control == .Some(id) { return h.tell(mut b, h.link.control_data(bytes, now), now) }
+            let .Some(conn) = h.conn_of(id) else { return }
+            let events = h.link.accept_data(conn, bytes, now)
+            h.flush(mut b, conn, now)
+            h.tell(mut b, move events, now)
+        },
+        .Untrusted { id } => {
+            if h.control == .Some(id) { return b.refuse(.Tls, now) }
+            h.gone(mut b, id, now)
+        },
+        .Failed { id } => {
+            if h.control == .Some(id) {
+                h.control = .None
+                return h.tell(mut b, some_event(h.link.control_connect_failed(now)), now)
+            }
+            h.gone(mut b, id, now)
+        },
+        .Closed { id } => {
+            if h.control == .Some(id) {
+                h.control = .None
+                return h.tell(mut b, some_event(h.link.control_closed(now)), now)
+            }
+            h.gone(mut b, id, now)
+        },
+        .Arrived { id, .. } => b.socks.close(id),
+    }
+}
+
+pub fn RelayHost.gone(mut h: RelayHost, mut b: Base, sock: u64, now: f64) needs { std.sys.Net, std.sys.Poll } {
+    let .Some(conn) = h.conn_of(sock) else { return }
+    h.accepts.retain { a => a.sock != sock }
+    h.tell(mut b, some_event(h.link.accept_closed(conn)), now)
+}
+
+pub fn RelayGuest.flush(mut g: RelayGuest, mut b: Base, now: f64) needs { std.sys.Net, std.sys.Poll } {
+    if g.sock is .Some(sock) { b.socks.send(sock, g.link.take_output(), now) }
+}
+
+pub fn RelayGuest.drop_socket(mut g: RelayGuest, mut b: Base) needs { std.sys.Net, std.sys.Poll } {
+    if g.sock is .Some(sock) { b.socks.close(sock) }
+    g.sock = .None
+}
+
+pub fn RelayGuest.tell(mut g: RelayGuest, mut b: Base, move event: link.GuestEvent, now: f64) needs { std.sys.Net, std.sys.Poll } {
+    match move event {
+        .Connected { peer } => {
+            g.met = true
+            b.news.push(News.PeerName(peer))
+            b.news.push(News.Connected)
+        },
+        .Message(message) => b.news.push(News.Message { message, at: now }),
+        .Lost => {
+            g.drop_socket(mut b)
+            g.met = false
+            b.news.push(News.Disconnected)
+            g.connect_at = .Some(now + link.RETRY_MS)
+        },
+        .Retry { at } => {
+            g.drop_socket(mut b)
+            if g.met || g.link.key().is_some() { b.news.push(News.Disconnected) }
+            g.met = false
+            g.connect_at = .Some(at)
+        },
+        .PeerLeft => {
+            b.news.push(News.PeerLeft)
+            b.over = true
+        },
+        .Fatal(why) => b.refuse(.Guest(why), now),
+        .Closed => b.over = true,
+    }
+}
+
+pub fn RelayGuest.on(mut g: RelayGuest, mut b: Base, event: Event, now: f64) needs { std.sys.Net, std.sys.Poll, secure.Sodium } {
+    match event {
+        .Open { id } if g.sock == .Some(id) => {
+            g.link.open(now)
+            g.flush(mut b, now)
+        },
+        .Data { id, bytes } if g.sock == .Some(id) => {
+            let events = g.link.receive(bytes, now)
+            g.flush(mut b, now)
+            for each in move events { g.tell(mut b, move each, now) }
+        },
+        .Untrusted { id } if g.sock == .Some(id) => {
+            g.sock = .None
+            b.refuse(.Tls, now)
+        },
+        .Failed { id } if g.sock == .Some(id) => {
+            g.sock = .None
+            g.tell(mut b, g.link.connect_failed(now), now)
+        },
+        .Closed { id } if g.sock == .Some(id) => {
+            g.sock = .None
+            if g.link.closed(now) is .Some(lost) { g.tell(mut b, move lost, now) }
+        },
+        .Arrived { id, .. } => b.socks.close(id),
+        _ => {},
+    }
+}
+
+pub fn RelayGuest.tick(mut g: RelayGuest, mut b: Base, now: f64) needs { std.sys.Net, std.sys.Poll } {
+    if g.link.tick(now) is .Some(event) { g.tell(mut b, move event, now) }
+    if g.connect_at is .Some(at) && now >= at {
+        g.connect_at = .None
+        g.sock = .Some(b.socks.reach(g.to, now))
+    }
+}

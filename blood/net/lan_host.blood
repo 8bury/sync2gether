@@ -1,0 +1,178 @@
+namespace net
+
+priv const APPROVAL_MS: f64 = 60_000.0
+priv const ANNOUNCE_MS: f64 = 500.0
+priv const MAX_VISITORS: u64 = 32
+
+@derive(Copy, Eq)
+pub enum Visit { Greeting, Waiting(u64) }
+
+pub struct Visitor {
+    priv id: u64
+    priv ip: std.sys.IpAddr
+    priv reader: room.frame.Reader
+    priv visit: Visit
+    priv until: f64
+}
+
+pub struct Pass {
+    priv ip: std.sys.IpAddr
+    priv token: str
+}
+
+pub struct LanHost {
+    priv name: str
+    priv port: u16
+    priv key: Option<str>
+    priv visitors: Vec<Visitor>
+    priv guest: Option<Talk>
+    priv authorized: Option<Pass>
+    priv next_id: u64
+    priv announce_at: f64
+}
+
+pub fn LanHost.is_free(h: LanHost) -> bool { h.guest is .None && !h.visitors.any { v => v.visit is .Waiting(_) } }
+
+pub fn LanHost.visitor(h: LanHost, id: u64) -> Option<u64> {
+    for i in 0..h.visitors.len() { if h.visitors[i].id == id { return .Some(i) } }
+    .None
+}
+
+priv fn LanHost.request_of(h: LanHost, request: u64) -> Option<u64> {
+    for i in 0..h.visitors.len() { if h.visitors[i].visit == .Waiting(request) { return .Some(i) } }
+    .None
+}
+
+priv fn LanHost.pull(mut h: LanHost, id: u64) -> Option<Visitor> {
+    let .Some(at) = h.visitor(id) else { return .None }
+    (try h.visitors.remove(at)).ok()
+}
+
+pub fn LanHost.dismiss(mut h: LanHost, mut b: Base, id: u64, answer: Option<room.Message>, now: f64) needs { std.sys.Net, std.sys.Poll } {
+    if h.pull(id) is .Some(gone) {
+        if gone.visit is .Waiting(request) { b.news.push(News.ApprovalFinished { id: request }) }
+    }
+    if answer is .Some(message) {
+        plain_send(mut b, id, message, now)
+        b.socks.finish(id, now)
+    } else {
+        b.socks.close(id)
+    }
+}
+
+pub fn LanHost.seat(mut h: LanHost, mut b: Base, id: u64, now: f64) {
+    let .Some(accepted) = h.pull(id) else { return }
+    h.guest = .Some(Talk.start(mut b, id, move accepted.reader, now))
+}
+
+pub fn LanHost.greet(mut h: LanHost, mut b: Base, id: u64, ip: std.sys.IpAddr, message: room.Message, now: f64) needs { std.sys.Net, std.sys.Poll } {
+    if h.key is .Some(key) {
+        let known = message is .Hello { version, key: given } && version == room.VERSION && given == key
+        if !known { return h.dismiss(mut b, id, .None, now) }
+        plain_send(mut b, id, .Welcome { version: room.VERSION }, now)
+        return h.seat(mut b, id, now)
+    }
+    if message is .Discover { version } && version == room.VERSION {
+        return h.dismiss(mut b, id, .Some(.RoomInfo { version: room.VERSION, name: h.name.clone(), available: h.is_free() }), now)
+    }
+    if !h.is_free() { return h.dismiss(mut b, id, .Some(.Busy), now) }
+    if message is .JoinRequest { version, .. } && version == room.VERSION {
+        let .Some(at) = h.visitor(id) else { return }
+        let request = h.next_id
+        h.next_id += 1
+        h.visitors[at].visit = .Waiting(request)
+        h.visitors[at].until = now + APPROVAL_MS
+        plain_send(mut b, id, .Pending, now)
+        b.news.push(News.ApprovalRequested { id: request, name: ip.text(), address: std.sys.SocketAddr.from_ip(ip, h.port) })
+        return
+    }
+    let known = message is .Hello { version, key } && version == room.VERSION
+        && h.authorized is .Some(pass) && pass.ip == ip && pass.token == key
+    if !known { return h.dismiss(mut b, id, .Some(.Rejected), now) }
+    plain_send(mut b, id, .Welcome { version: room.VERSION }, now)
+    h.seat(mut b, id, now)
+}
+
+pub fn LanHost.hear(mut h: LanHost, mut b: Base, id: u64, now: f64) needs { std.sys.Net, std.sys.Poll } {
+    let .Some(at) = h.visitor(id) else { return }
+    if h.key is .Some(_) && h.guest is .Some(_) { return }
+    let .Some(read) = read_frame(mut h.visitors[at].reader) else { return }
+    let ip = h.visitors[at].ip
+    if h.visitors[at].visit is .Waiting(_) { return h.dismiss(mut b, id, .Some(.Rejected), now) }
+    let .Some(message) = read else { return h.dismiss(mut b, id, .None, now) }
+    h.greet(mut b, id, ip, message, now)
+}
+
+pub fn LanHost.attend(mut h: LanHost, mut b: Base, now: f64) needs { std.sys.Net, std.sys.Poll } {
+    let .Some(talk) = std.mem.take(mut h.guest) else { return }
+    match (if talk.is_silent(b, now) { Outcome.Lost } else { talk.listen(mut b, now) }) {
+        .Going => h.guest = .Some(move talk),
+        .Lost => h.part(mut b, talk.id, News.Disconnected, now),
+        .Left => h.part(mut b, talk.id, News.PeerLeft, now),
+    }
+}
+
+pub fn LanHost.part(mut h: LanHost, mut b: Base, id: u64, move news: News, now: f64) needs { std.sys.Net, std.sys.Poll } {
+    b.socks.close(id)
+    b.news.push(move news)
+    let direct = h.key is .Some(_)
+    if !direct { return }
+    for i in 0..h.visitors.len() { h.visitors[i].until = now + REPLY_MS }
+    let waiting = h.visitors.map { v => v.id }
+    for each in waiting { h.hear(mut b, each, now) }
+}
+
+pub fn LanHost.on(mut h: LanHost, mut b: Base, event: Event, now: f64) needs { std.sys.Net, std.sys.Poll } {
+    match event {
+        .Arrived { id, address } => {
+            if !allowed_address(address) || h.visitors.len() >= MAX_VISITORS { return b.socks.close(id) }
+            h.visitors.push(Visitor { id, ip: address.ip(), reader: room.frame.Reader.new(), visit: .Greeting, until: now + REPLY_MS })
+        },
+        .Data { id, bytes } => {
+            if h.guest is .Some(talk) && talk.id == id {
+                let .Some(current) = std.mem.take(mut h.guest) else { return }
+                current.reader.push(bytes)
+                h.guest = .Some(move current)
+                return h.attend(mut b, now)
+            }
+            if h.visitor(id) is .Some(at) { h.visitors[at].reader.push(bytes) }
+            h.hear(mut b, id, now)
+        },
+        .Closed { id } | .Failed { id } | .Untrusted { id } => {
+            if h.guest is .Some(talk) && talk.id == id {
+                h.guest = .None
+                return h.part(mut b, id, News.Disconnected, now)
+            }
+            h.dismiss(mut b, id, .None, now)
+        },
+        .Open { .. } => {},
+    }
+}
+
+pub fn LanHost.approve(mut h: LanHost, mut b: Base, request: u64, accept: bool, now: f64) needs { std.sys.Net, std.sys.Poll, secure.Sodium } {
+    let .Some(at) = h.request_of(request) else { return }
+    let id = h.visitors[at].id
+    if !accept { return h.dismiss(mut b, id, .Some(.Rejected), now) }
+    let token = random_hex()
+    h.authorized = .Some(Pass { ip: h.visitors[at].ip, token: token.clone() })
+    b.news.push(News.ApprovalFinished { id: request })
+    plain_send(mut b, id, .Approved { version: room.VERSION, token }, now)
+    h.seat(mut b, id, now)
+}
+
+pub fn LanHost.tick(mut h: LanHost, mut b: Base, now: f64) needs { std.sys.Net, std.sys.Poll } {
+    h.attend(mut b, now)
+    let held = h.key is .Some(_) && h.guest is .Some(_)
+    if !held {
+        let late: Vec<u64> = []
+        for v in h.visitors { if now > v.until { late.push(v.id) } }
+        for id in late {
+            let waiting = h.visitor(id) is .Some(at) && h.visitors[at].visit is .Waiting(_)
+            h.dismiss(mut b, id, if waiting { .Some(.Rejected) } else { .None }, now)
+        }
+    }
+    if h.key is .None && now >= h.announce_at {
+        h.announce_at = now + ANNOUNCE_MS
+        if b.lan is .On { lan } { lan.announce(h.name, h.port, h.is_free()) }
+    }
+}

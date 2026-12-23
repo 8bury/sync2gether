@@ -1,0 +1,158 @@
+namespace talker
+
+priv struct Usage {}
+
+priv fn say(mut desk: net.Sockets, to: u64, line: str, now: f64) needs { std.sys.Net, std.sys.Poll } {
+    let bytes: Vec<u8> = []
+    bytes.push_bytes(line)
+    bytes.push(10)
+    desk.send(to, bytes, now)
+}
+
+priv fn host_word(why: link.HostFatal) -> str {
+    match why {
+        .Outdated => "outdated",
+        .TooManyAttempts => "too_many_attempts",
+    }
+}
+
+priv fn guest_word(why: link.GuestFatal) -> str {
+    match why {
+        .NoRoom => "no_room",
+        .WrongCode => "wrong_code",
+        .Outdated => "outdated",
+        .RelayBusy => "relay_busy",
+        .HostUnreachable => "host_unreachable",
+        .ConnectionNotAccepted => "connection_not_accepted",
+        .RoomClosedByHost => "room_closed_by_host",
+    }
+}
+
+priv fn reason(why: net.Refusal) -> str {
+    match why {
+        .Host(fatal) => host_word(fatal),
+        .Guest(fatal) => guest_word(fatal),
+        .Tls => "tls_error",
+        .RoomRefused => "room_refused",
+        .RequestRefused => "request_refused",
+        .JoinFailed => "join_failed",
+        .ClosedOrBusy => "room_closed_or_busy",
+    }
+}
+
+priv fn line_of(news: net.News) -> str {
+    match news {
+        .ApprovalRequested { id, name, address } => "asked ${id} ${name} ${address.text()}",
+        .ApprovalFinished { id } => "decided ${id}",
+        .WaitingApproval => "waiting",
+        .Rejected(why) => "rejected ${reason(why)}",
+        .RoomCode(code) => "code ${code}",
+        .RelayOffline => "offline",
+        .WrongCode => "wrong",
+        .PeerName(name) => "name ${name}",
+        .Connected => "connected",
+        .Message { message, .. } => "message ${message.encode()}",
+        .Disconnected => "lost",
+        .PeerLeft => "left",
+        .Error(why) => "error ${reason(why)}",
+        .DiscoveryUnavailable => "undiscoverable",
+    }
+}
+
+priv fn plan(args: Vec<str>) -> net.Start fails { Usage } {
+    let kind = args.get(1) ?? ""
+    let first = args.get(2) ?? ""
+    let second = args.get(3) ?? ""
+    let name = args.get(4) ?? ""
+    if kind == "internet" || kind == "code" {
+        let relay = net.Endpoint.parse(first) catch { _ => fail Usage {} }
+        if kind == "internet" { return .Internet { relay, name } }
+        let .Some(code) = room.Code.parse(second) else { fail Usage {} }
+        return .Code { relay, code, name }
+    }
+    let address = std.sys.SocketAddr.parse(first) catch { _ => fail Usage {} }
+    match kind {
+        "approval" => .Approval { address, name },
+        "direct" => .Direct { address, key: second.clone() },
+        "request" => .Request { address },
+        "join" => .Join { address, key: second.clone() },
+        _ => fail Usage {},
+    }
+}
+
+priv fn obey(mut talk: net.Room, line: str) needs { secure.Sodium, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    if line == "drop" { return talk.hang_up() }
+    if line == "leave" { return talk.leave() }
+    let .Ok(pair) = try std.text.split_once(line, " ") else { return }
+    if pair.before == "send" {
+        if (try room.Message.decode(pair.after)) is .Ok(message) { talk.send(message) }
+    }
+    if pair.before == "yes" { talk.approve(std.num.parse_u64(pair.after) ?? 0, true) }
+    if pair.before == "no" { talk.approve(std.num.parse_u64(pair.after) ?? 0, false) }
+}
+
+priv fn take_lines(mut heard: Vec<u8>) -> Vec<str> {
+    let lines: Vec<str> = []
+    let from: u64 = 0
+    for i in 0..heard.len() {
+        if heard[i] == 10 {
+            lines.push(std.text.from_utf8_slice(heard[from..i]) ?? "")
+            from = i + 1
+        }
+    }
+    heard.drop_front(from)
+    lines
+}
+
+priv struct Desk {
+    priv socks: net.Sockets
+    priv line: u64
+    priv heard: Vec<u8>
+}
+
+priv fn serve(mut desk: Desk, mut talk: net.Room, origin: u64) needs { secure.Sodium, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, peer.PeerName } {
+    let greeted = false
+    let ended = false
+    while !talk.is_over() && !ended {
+        let events = desk.socks.wait(1) { net.clock_ms(origin) }
+        for event in events {
+            match event {
+                .Open { .. } => {
+                    greeted = true
+                    say(mut desk.socks, desk.line, "ready ${talk.port() ?? 0}", net.clock_ms(origin))
+                },
+                .Data { bytes, .. } => desk.heard.push_bytes(bytes),
+                _ => ended = true,
+            }
+        }
+        for line in take_lines(mut desk.heard) { obey(mut talk, line) }
+        for each in talk.take_lookups() { talk.resolved(each.id, std.sys.Dns.resolve(each.host) ?? []) }
+        if greeted { for news in talk.pump(1) { say(mut desk.socks, desk.line, line_of(news), net.clock_ms(origin)) } }
+    }
+}
+
+priv fn authority(mut talk: net.Room) needs { std.sys.Env, std.sys.Fs } {
+    let path = std.sys.Env.var("TALKER_CA") ?? ""
+    if path.is_empty() { return }
+    let pem = std.sys.Fs.read(path) catch { _ => return }
+    if (try tls.TrustStore.from_pem(pem)) is .Ok(roots) { talk.trust(roots) }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, secure.Sodium, net.LanSys, peer.PeerName } {
+        let args = std.os.args()
+        let origin = std.sys.Clock.now()
+        let start = plan(args) catch { _ => return 2 }
+        let control = std.sys.SocketAddr.parse(args.get(0) ?? "") catch { _ => return 2 }
+        let talk = net.Room.start(start, origin) catch { _ => return 3 }
+        defer talk.close()
+        authority(mut talk)
+        let socks = net.Sockets.new() catch { _ => return 4 }
+        let line = socks.dial(control, 3000.0, 0.0)
+        let desk = Desk { socks, line, heard: [] }
+        serve(mut desk, mut talk, origin)
+        let Desk { socks: left, .. } = desk
+        left.close_all()
+        0
+    }
+}

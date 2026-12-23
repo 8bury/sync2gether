@@ -50,7 +50,7 @@ pub fn trusted_proxy(peer: std.sys.IpAddr) -> bool {
 pub fn forwarded_client(value: str) -> Option<std.sys.IpAddr> {
     let parts = value.split(",")
     let last = parts[parts.len() - 1].trim()
-    .Some(canonical((try std.sys.IpAddr.parse(last)).ok()?))
+    .Some(peer.canonical((try std.sys.IpAddr.parse(last)).ok()?))
 }
 
 priv fn head_end(bytes: [u8]) -> Option<u64> {
@@ -92,7 +92,7 @@ priv fn names(value: Option<str>, wanted: str) -> bool {
     false
 }
 
-pub fn upgrade(bytes: [u8], config: WebConfig, peer: std.sys.IpAddr) -> Upgrade {
+pub fn upgrade(bytes: [u8], config: WebConfig, direct: std.sys.IpAddr) -> Upgrade {
     let .Some(end) = head_end(bytes) else {
         return if bytes.len() > MAX_HEAD { Upgrade.Refused { status: 431 } } else { Upgrade.Pending }
     }
@@ -104,7 +104,7 @@ pub fn upgrade(bytes: [u8], config: WebConfig, peer: std.sys.IpAddr) -> Upgrade 
     if !is_websocket { return .Refused { status: 400 } }
     if head.path != PATH { return .Refused { status: 404 } }
     if !allowed_origin(config.origins, head.get("origin")) { return .Refused { status: 403 } }
-    let address = canonical(peer)
+    let address = peer.canonical(direct)
     if config.client_ip_header is .Some(header) && trusted_proxy(address) {
         let .Some(client) = forwarded_client(head.get(header) ?? "") else { return .Refused { status: 400 } }
         address = client

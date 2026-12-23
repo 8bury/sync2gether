@@ -1,0 +1,169 @@
+namespace net
+
+pub const DISCOVERY_PORT: u16 = 7841
+
+priv const GROUP: [u8; 4] = [239, 255, 78, 42]
+priv const MAGIC: str = "sync2gether-lan"
+priv const MAX_PACKET: u64 = 1024
+priv const MAX_SEEN: u64 = 128
+priv const SEEN_MS: f64 = 5000.0
+priv const MAX_INTERFACES: u64 = 32
+
+pub shareable extern service LanSys {
+    priv fn interfaces(mut out: [u32]) -> u64 = "s2g_lan_interfaces"
+    priv fn receiver(fd: i32) -> i32 = "s2g_lan_receiver"
+    priv fn sender(fd: i32, ip: u32) -> i32 = "s2g_lan_sender"
+}
+
+@derive(std.Json)
+priv struct Announcement {
+    id: u64
+    magic: str
+    version: u32
+    name: str
+    port: u16
+    available: bool
+}
+
+@derive(Copy)
+pub struct Interface {
+    pub ip: std.sys.Ipv4Addr
+    pub broadcast: Option<std.sys.Ipv4Addr>
+}
+
+priv struct Sender {
+    priv fd: std.os.Fd
+    priv broadcast: Option<std.sys.Ipv4Addr>
+}
+
+@derive(Eq)
+pub struct Seen {
+    pub id: u64
+    pub name: str
+    pub address: std.sys.SocketAddr
+    priv at: f64
+}
+
+pub struct Lan {
+    priv receiver: std.os.Fd
+    priv senders: Vec<Sender>
+    priv port: u16
+    priv id: u64
+    priv seen: Vec<Seen>
+}
+
+priv fn ipv4(word: u32) -> std.sys.Ipv4Addr {
+    std.sys.Ipv4Addr.from_octets([(word >> 24).to_u8(), ((word >> 16) & 255).to_u8(), ((word >> 8) & 255).to_u8(), (word & 255).to_u8()])
+}
+
+priv fn word_of(ip: std.sys.Ipv4Addr) -> u32 {
+    let o = ip.octets()
+    (o[0].to_u32() << 24) | (o[1].to_u32() << 16) | (o[2].to_u32() << 8) | o[3].to_u32()
+}
+
+pub fn interfaces() -> Vec<Interface> needs { LanSys } {
+    let raw: [u32; 64] = [0u32; 64]
+    let found: Vec<Interface> = []
+    for i in 0..std.num.min(LanSys.interfaces(mut raw), MAX_INTERFACES) {
+        let broadcast: Option<std.sys.Ipv4Addr> = if raw[i * 2 + 1] == 0 { .None } else { .Some(ipv4(raw[i * 2 + 1])) }
+        found.push(Interface { ip: ipv4(raw[i * 2]), broadcast })
+    }
+    found
+}
+
+pub fn local_addresses(port: u16) -> Vec<std.sys.SocketAddr> needs { LanSys } {
+    let found: Vec<std.sys.SocketAddr> = []
+    for each in interfaces() {
+        let address = std.sys.SocketAddr.v4(each.ip, port)
+        if each.ip.octets()[0] != 127 && allowed_address(address) && !found.contains(address) { found.push(address) }
+    }
+    found
+}
+
+priv fn open_sender(from: Interface) -> Option<Sender> needs { LanSys, std.sys.Net } {
+    let fd = (try std.sys.Net.socket(.V4, .Datagram)).ok()?
+    let bound = (try std.sys.Net.bind(fd, std.sys.SocketAddr.v4(from.ip, 0))).is_ok()
+    let ready = bound && LanSys.sender(std.os.Fd.borrow(fd).raw_fd(), word_of(from.ip)) == 0 && (try std.sys.Net.set_nonblocking(fd, true)).is_ok()
+    if !ready {
+        std.sys.Net.close_quiet(move fd)
+        return .None
+    }
+    .Some(Sender { fd, broadcast: from.broadcast })
+}
+
+priv fn close_senders(move senders: Vec<Sender>) needs { std.sys.Net } {
+    for sender in move senders {
+        let Sender { fd, .. } = sender
+        std.sys.Net.close_quiet(move fd)
+    }
+}
+
+pub fn Lan.open(id: u64) -> Option<Lan> needs { LanSys, std.sys.Net } { Lan.on_interfaces(DISCOVERY_PORT, interfaces(), id) }
+
+pub fn Lan.on_interfaces(port: u16, from: Vec<Interface>, id: u64) -> Option<Lan> needs { LanSys, std.sys.Net } {
+    let receiver = (try std.sys.Net.socket(.V4, .Datagram)).ok()?
+    let ready = LanSys.receiver(std.os.Fd.borrow(receiver).raw_fd()) == 0
+        && (try std.sys.Net.bind(receiver, std.sys.SocketAddr.unspecified(port))).is_ok()
+        && (try std.sys.Net.set_nonblocking(receiver, true)).is_ok()
+    let senders = Vec.new_linear<Sender>()
+    if ready {
+        for each in from {
+            let _joined = (try std.sys.Net.join_multicast_v4(receiver, std.sys.Ipv4Addr.from_octets(GROUP), each.ip)).is_ok()
+            if open_sender(each) is .Some(sender) { senders.push_linear(move sender) }
+        }
+    }
+    let bound = (try std.sys.Net.local_port(receiver)).ok() ?? 0
+    if senders.len_linear() == 0 || bound == 0 {
+        close_senders(move senders)
+        std.sys.Net.close_quiet(move receiver)
+        return .None
+    }
+    .Some(Lan { receiver, senders, port: bound, id, seen: [] })
+}
+
+pub fn Lan.close(move lan: Lan) needs { std.sys.Net } {
+    let Lan { receiver, senders, .. } = lan
+    std.sys.Net.close_quiet(move receiver)
+    close_senders(move senders)
+}
+
+pub fn Lan.port(lan: Lan) -> u16 { lan.port }
+
+pub fn Lan.announce(lan: Lan, name: str, port: u16, available: bool) needs { std.sys.Net } {
+    let packet = Announcement { id: lan.id, magic: MAGIC, version: room.VERSION, name: room.device_name(name), port, available }
+    let bytes = std.json.encode(packet)
+    let group = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_octets(GROUP), lan.port)
+    for i in 0..lan.senders.len_linear() {
+        let sent = (try std.sys.Net.send_to(lan.senders[i].fd, group, bytes)).is_ok()
+        if lan.senders[i].broadcast is .Some(ip) {
+            sent = (try std.sys.Net.send_to(lan.senders[i].fd, std.sys.SocketAddr.v4(ip, lan.port), bytes)).is_ok() || sent
+        }
+    }
+}
+
+priv fn hear(mut lan: Lan, from: std.sys.SocketAddr, bytes: [u8], now: f64) {
+    let packet = std.json.decode_bytes<Announcement>(bytes) catch { _ => return }
+    let address = std.sys.SocketAddr.from_ip(from.ip(), packet.port)
+    if packet.magic != MAGIC || packet.version != room.VERSION || !allowed_address(address) { return }
+    lan.seen.retain { old => old.address != address }
+    if packet.available && lan.seen.len() < MAX_SEEN {
+        lan.seen.push(Seen { id: packet.id, name: room.device_name(packet.name), address, at: now })
+    }
+}
+
+pub fn Lan.listen(mut lan: Lan, now: f64) needs { std.sys.Net } {
+    for _ in 0..256u64 {
+        let packet = std.bytes.Bytes.new()
+        match (try std.sys.Net.recv_from(lan.receiver, mut packet, MAX_PACKET)) {
+            .Ok(info) => hear(mut lan, info.addr, packet.view_of(), now),
+            .Err(error) => if error.kind is .WouldBlock { break },
+        }
+    }
+    lan.seen.retain { old => now - old.at < SEEN_MS }
+}
+
+pub fn Lan.seen(lan: Lan) -> Vec<Seen> {
+    let found: Vec<Seen> = []
+    for each in lan.seen { found.push(Seen { id: each.id, name: each.name.clone(), address: each.address, at: each.at }) }
+    found
+}

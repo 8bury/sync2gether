@@ -1,4 +1,4 @@
-namespace relay
+namespace peer
 
 pub shareable extern service PeerName {
     fn peer(fd: i32, @ptr mut address: [u8], mut size: u32) -> i32 = "getpeername"
@@ -6,7 +6,7 @@ pub shareable extern service PeerName {
 
 priv const AF_INET: u16 = 2
 
-pub fn peer_address(fd: std.os.Fd) -> Option<std.sys.IpAddr> needs { PeerName } {
+pub fn address_of(fd: std.os.Fd) -> Option<std.sys.IpAddr> needs { PeerName } {
     let raw: [u8; 128] = [0u8; 128]
     let size: u32 = 128
     if PeerName.peer(std.os.Fd.borrow(fd).raw_fd(), mut raw, mut size) != 0 { return .None }
@@ -15,4 +15,12 @@ pub fn peer_address(fd: std.os.Fd) -> Option<std.sys.IpAddr> needs { PeerName } 
     let octets: [u8; 16] = [0u8; 16]
     for i in 0..16u64 { octets[i] = raw[8 + i] }
     .Some(canonical(.V6(std.sys.Ipv6Addr.from_octets(octets))))
+}
+
+pub fn canonical(ip: std.sys.IpAddr) -> std.sys.IpAddr {
+    let .V6(six) = ip else { return ip }
+    let octets = six.octets()
+    for i in 0..10u64 { if octets[i] != 0 { return ip } }
+    if octets[10] != 0xff || octets[11] != 0xff { return ip }
+    .V4(std.sys.Ipv4Addr.from_octets([octets[12], octets[13], octets[14], octets[15]]))
 }

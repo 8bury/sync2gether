@@ -1,7 +1,7 @@
 namespace trial
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, relay.PeerName } {
+    provide { std.sys.Host, peer.PeerName } {
         let given = std.sys.Env.var("ROOMS_PER_ADDRESS") ?? ""
         let limits = relay.Limits {}
         limits.rooms_per_address = std.num.parse_u64(given) ?? limits.rooms_per_address

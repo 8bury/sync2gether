@@ -1,0 +1,60 @@
+namespace net
+
+test "searching finds only the free rooms that answer" {
+    provide { std.sys.Host, secure.Sodium, LanSys, peer.PeerName } {
+        let origin = std.sys.Clock.now()
+        let sala = Room.start(.Approval { address: local(), name: "sala" }, origin)?
+        defer sala.close()
+        let muda = Sockets.new()?
+        defer muda.close_all()
+        let mute = muda.listen(local()) ?? 1
+        let open = std.sys.SocketAddr.localhost(sala.port() ?? 1)
+        let scout = Scout { origin, socks: Sockets.new()?, lan: LanSlot.Off, leads: [] }
+        defer scout.close()
+        scout.chase([
+            Seen { id: 1, name: "outro", address: open, at: 0.0 },
+            Seen { id: 1, name: "repetido", address: open, at: 0.0 },
+            Seen { id: 2, name: "mudo", address: std.sys.SocketAddr.localhost(mute), at: 0.0 },
+        ])
+        for _ in 0..1500 {
+            let _quiet = sala.pump(1)
+            scout.pump()
+            if scout.is_done() { break }
+        }
+        assert scout.is_done()
+        assert scout.found() == [Found { name: "sala", address: open }]
+    }
+}
+
+test "announcements reach another computer and foreign packets are ignored" {
+    provide { std.sys.Host, secure.Sodium, LanSys } {
+        let here = Interface { ip: std.sys.Ipv4Addr.from_octets([127, 0, 0, 1]), broadcast: .None }
+        let .Some(lan) = Lan.on_interfaces(0, [here], 7) else { fail StartError.Network }
+        defer lan.close()
+        let to = std.sys.SocketAddr.localhost(lan.port())
+        let sender = std.sys.Net.socket(.V4, .Datagram)?
+        defer std.sys.Net.close_quiet(move sender)
+        for packet in [
+            Announcement { id: 1, magic: "other-app", version: room.VERSION, name: "a", port: 9000, available: true },
+            Announcement { id: 1, magic: MAGIC, version: room.VERSION + 1, name: "a", port: 9000, available: true },
+            Announcement { id: 1, magic: MAGIC, version: room.VERSION, name: "a", port: 0, available: true },
+        ] {
+            let _sent = std.sys.Net.send_to(sender, to, std.json.encode(packet))?
+        }
+        let _junk = std.sys.Net.send_to(sender, to, "not-json")?
+        let _big = std.sys.Net.send_to(sender, to, " ".repeat(1025))?
+        std.sys.Clock.sleep(std.time.millis(20))
+        lan.listen(1.0)
+        assert lan.seen().is_empty()
+        let good = Announcement { id: 1, magic: MAGIC, version: room.VERSION, name: "sala\n", port: 9000, available: true }
+        let _sent = std.sys.Net.send_to(sender, to, std.json.encode(good))?
+        std.sys.Clock.sleep(std.time.millis(20))
+        lan.listen(2.0)
+        assert lan.seen().map { s => s.name.clone() } == ["sala"]
+        good.available = false
+        let _gone = std.sys.Net.send_to(sender, to, std.json.encode(good))?
+        std.sys.Clock.sleep(std.time.millis(20))
+        lan.listen(3.0)
+        assert lan.seen().is_empty()
+    }
+}

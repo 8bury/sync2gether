@@ -36,6 +36,14 @@ derrubar a versão Blood. Diferenças conhecidas e intencionais:
 - cabeçalhos MKV com índices, tags ou capítulos defeituosos ainda são abertos;
 - uma linha ASS com `{` sem `}` termina, enquanto a versão Rust não termina.
 
+## Salas contra o app atual
+
+`net/` tem as conexões do app: salas pelo relay, salas na rede local com aprovação,
+entrada direta por chave e busca de salas. `interop/rooms.sh` troca as funções de
+rede do app Rust por processos `talker` em Blood e roda os testes `network`,
+`relay`, `web` e `web_host`. `SIDES=both` usa Blood nos dois lados; `host` e
+`guest` colocam Blood de um lado e Rust do outro.
+
 ## Relay contra o app atual
 
 `interop/relay.sh` compila o relay em Blood, exporta o último commit para `.cache/` e roda

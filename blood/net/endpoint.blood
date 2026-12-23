@@ -1,0 +1,125 @@
+namespace net
+
+pub const DEFAULT_RELAY: str = "relay.pedrosales.dev:7843"
+pub const DEFAULT_WEB_URL: str = "https://sync2gether.pedrosales.dev"
+
+@derive(Copy, Eq, Show)
+pub struct BadEndpoint {}
+
+@derive(Copy, Eq)
+priv enum Scheme { Tls, Tcp }
+
+pub struct Endpoint {
+    pub host: str
+    pub port: u16
+    pub secure: bool
+    priv scheme: Option<Scheme>
+}
+
+priv fn scheme_of(name: str) -> Scheme fails { BadEndpoint } {
+    if std.text.eq_ignore_ascii_case(name, "tls") { return .Tls }
+    if std.text.eq_ignore_ascii_case(name, "tcp") { return .Tcp }
+    fail BadEndpoint {}
+}
+
+priv fn port_of(text: str) -> u16 fails { BadEndpoint } {
+    let port: u64 = 0
+    if text.is_empty() || text.len() > 5 { fail BadEndpoint {} }
+    for i in 0..text.len() {
+        if !std.text.is_ascii_digit(text.byte(i)) { fail BadEndpoint {} }
+        port = port * 10 + (text.byte(i) - '0').to_u64()
+    }
+    if port == 0 || port > 65_535 { fail BadEndpoint {} }
+    port.to_u16()
+}
+
+priv fn without_dot(host: str) -> str from {} { if host.ends_with(".") { host[..host.len() - 1].clone() } else { host.clone() } }
+
+priv fn valid_host(host: str) -> bool {
+    if host.is_empty() || host.len() > 253 || host.starts_with(".") || host.starts_with("-") { return false }
+    for i in 0..host.len() {
+        let b = host.byte(i)
+        if !std.text.is_ascii_alnum(b) && b != '.' && b != '-' { return false }
+    }
+    let bare = without_dot(host)
+    for label in bare.split(".") {
+        if label.is_empty() || label.len() > 63 || label.starts_with("-") || label.ends_with("-") { return false }
+    }
+    true
+}
+
+priv fn is_localhost(host: str) -> bool {
+    let bare = without_dot(host)
+    std.text.eq_ignore_ascii_case(bare, "localhost")
+}
+
+priv fn literal(rest: str) -> Option<(str, u16)> fails { BadEndpoint } {
+    if (try std.sys.SocketAddr.parse(rest)) is .Ok(address) {
+        if address.port() == 0 { fail BadEndpoint {} }
+        return .Some((address.ip().text(), address.port()))
+    }
+    if (try std.sys.IpAddr.parse(rest)) is .Ok(ip) { return .Some((ip.text(), room.relay.PORT)) }
+    if !rest.starts_with("[") { return .None }
+    if !rest.ends_with("]") { fail BadEndpoint {} }
+    let ip = std.sys.IpAddr.parse(rest[1..rest.len() - 1]) catch { _ => fail BadEndpoint {} }
+    if !(ip is .V6(_)) { fail BadEndpoint {} }
+    .Some((ip.text(), room.relay.PORT))
+}
+
+pub fn Endpoint.parse(input: str) -> Endpoint fails { BadEndpoint } {
+    let text = room.trim(input)
+    let scheme: Option<Scheme> = .None
+    let rest: str = text.clone()
+    if (try text.find("://")) is .Ok(at) {
+        scheme = .Some(scheme_of(text[..at])?)
+        rest = text[at + 3..].clone()
+    }
+    let known = literal(rest)?
+    let host: str = ""
+    let port = room.relay.PORT
+    let numeric = known.is_some()
+    if known is .Some((ip, given)) {
+        host = ip.clone()
+        port = given
+    } else {
+        host = rest.clone()
+        if (try rest.rfind(":")) is .Ok(at) {
+            host = rest[..at].clone()
+            port = port_of(rest[at + 1..])?
+        }
+        if !valid_host(host) { fail BadEndpoint {} }
+    }
+    let secure = match scheme {
+        .Some(.Tls) => true,
+        .Some(.Tcp) => false,
+        .None => !numeric && !is_localhost(host),
+    }
+    Endpoint { host, port, secure, scheme }
+}
+
+pub fn Endpoint.text(e: Endpoint) -> str {
+    let authority = if e.host.contains(":") { "[${e.host}]:${e.port}" } else { "${e.host}:${e.port}" }
+    match e.scheme {
+        .Some(.Tls) => "tls://$authority",
+        .Some(.Tcp) => "tcp://$authority",
+        .None => authority,
+    }
+}
+
+pub fn allowed_address(address: std.sys.SocketAddr) -> bool {
+    if address.port() == 0 { return false }
+    match address.ip() {
+        .V4(ip) => {
+            let first = ip.octets()[0]
+            first != 0 && !(first >= 224 && first <= 239) && ip.octets() != [255, 255, 255, 255]
+        },
+        .V6(ip) => ip != std.sys.Ipv6Addr.UNSPECIFIED && ip.octets()[0] != 255,
+    }
+}
+
+pub fn parse_address(input: str) -> std.sys.SocketAddr fails { BadEndpoint } {
+    let text = room.trim(input)
+    if (try std.sys.SocketAddr.parse(text)) is .Ok(address) { return address }
+    let ip = std.sys.IpAddr.parse(text) catch { _ => fail BadEndpoint {} }
+    std.sys.SocketAddr.from_ip(ip, room.PORT)
+}

@@ -1,0 +1,105 @@
+namespace net
+
+pub const SILENCE_MS: f64 = 5000.0
+pub const FAREWELL_MS: f64 = 1000.0
+priv const FLUSH_MS: f64 = 500.0
+priv const REPLY_MS: f64 = 3000.0
+priv const REST_MS: f64 = 1000.0
+
+@derive(Copy)
+pub enum Refusal {
+    Guest(link.GuestFatal)
+    Host(link.HostFatal)
+    Tls
+    RoomRefused
+    RequestRefused
+    JoinFailed
+    ClosedOrBusy
+}
+
+pub enum News {
+    ApprovalRequested { id: u64, name: str, address: std.sys.SocketAddr }
+    ApprovalFinished { id: u64 }
+    WaitingApproval
+    Rejected(Refusal)
+    RoomCode(str)
+    RelayOffline
+    WrongCode
+    PeerName(str)
+    Connected
+    Message { message: room.Message, at: f64 }
+    Disconnected
+    PeerLeft
+    Error(Refusal)
+    DiscoveryUnavailable
+}
+
+pub enum LanSlot { Off, On { lan: Lan } }
+
+pub struct Base {
+    priv socks: Sockets
+    priv lan: LanSlot
+    priv news: Vec<News>
+    priv leaving: Option<f64>
+    priv over: bool
+}
+
+priv fn drop_lan(move slot: LanSlot) needs { std.sys.Net } { if move slot is .On { lan } { lan.close() } }
+
+pub fn Base.refuse(mut b: Base, why: Refusal, now: f64) {
+    b.news.push(News.Rejected(why))
+    b.leaving = .Some(now + FLUSH_MS)
+}
+
+pub struct Talk {
+    priv id: u64
+    priv reader: room.frame.Reader
+    priv heard: f64
+}
+
+@derive(Copy, Eq)
+pub enum Outcome { Going, Lost, Left }
+
+priv fn plain_send(mut b: Base, id: u64, message: room.Message, now: f64) needs { std.sys.Net, std.sys.Poll } {
+    let framed = room.frame.encode(message.encode(), room.MAX_MESSAGE) catch { room.frame.BadSize { .. } => return }
+    b.socks.send(id, framed, now)
+}
+
+priv fn read_frame(mut reader: room.frame.Reader) -> Option<Option<room.Message>> {
+    match (try reader.next(room.MAX_MESSAGE)) {
+        .Ok(.None) => .None,
+        .Ok(.Some(frame)) => .Some((try room.Message.decode(frame)).ok()),
+        .Err(_) => .Some(.None),
+    }
+}
+
+pub fn Talk.start(mut b: Base, id: u64, move reader: room.frame.Reader, now: f64) -> Talk {
+    b.news.push(News.Connected)
+    Talk { id, reader, heard: now }
+}
+
+pub fn Talk.listen(mut t: Talk, mut b: Base, now: f64) -> Outcome {
+    loop {
+        let .Some(read) = read_frame(mut t.reader) else { return .Going }
+        let .Some(message) = read else { return .Lost }
+        t.heard = now
+        if message is .Bye { return .Left }
+        b.news.push(News.Message { message, at: now })
+    }
+}
+
+pub fn Talk.is_silent(t: Talk, b: Base, now: f64) -> bool { now - t.heard > SILENCE_MS || b.socks.stalled(t.id, now) > SILENCE_MS }
+
+priv fn random_hex() -> str needs { secure.Sodium } {
+    let bytes: [u8; 16] = [0; 16]
+    secure.Sodium.random(mut bytes)
+    std.enc.hex_str(bytes)
+}
+
+priv fn random_id() -> u64 needs { secure.Sodium } {
+    let bytes: [u8; 8] = [0; 8]
+    secure.Sodium.random(mut bytes)
+    let id: u64 = 0
+    for i in 0..8u64 { id = (id << 8) | bytes[i].to_u64() }
+    id >> 1
+}

@@ -1,0 +1,46 @@
+namespace net
+
+priv fn canonical(input: str) -> str fails { BadEndpoint } { Endpoint.parse(input)?.text() }
+
+test "relay addresses default the port and reject garbage" {
+    assert canonical("relay.pedrosales.dev")? == "relay.pedrosales.dev:7843"
+    assert canonical(" relay.example.com:9000 ")? == "relay.example.com:9000"
+    assert canonical("10.0.0.2")? == "10.0.0.2:7843"
+    assert canonical("[::1]:7843")? == "[::1]:7843"
+    assert canonical("[::1]")? == "[::1]:7843"
+    assert canonical("::1")? == "[::1]:7843"
+    assert canonical("localhost")? == "localhost:7843"
+    assert canonical(DEFAULT_RELAY)? == DEFAULT_RELAY
+    assert canonical("tls://relay.example.com")? == "tls://relay.example.com:7843"
+    assert canonical("TLS://relay.example.com:9443")? == "tls://relay.example.com:9443"
+    assert canonical("tls://127.0.0.1:7843")? == "tls://127.0.0.1:7843"
+    assert canonical("tls://[::1]")? == "tls://[::1]:7843"
+    assert canonical("tcp://relay.example.com")? == "tcp://relay.example.com:7843"
+    assert canonical("TCP://relay.example.com:9000")? == "tcp://relay.example.com:9000"
+    for invalid in [
+        "", "relay:0", "relay:abc", "re lay", "-relay", "relay/x:7843", "127.0.0.1:0", "[::1]:0",
+        "http://relay.example.com:7843", "https://relay.example.com:7843", "://relay.example.com:7843",
+        "tls://", "tcp://", "tls://relay:0", "tcp://127.0.0.1:0", "tls://relay.example.com/path",
+        "relay..example.com:7843",
+    ] {
+        assert (try canonical(invalid)).is_err()
+    }
+}
+
+test "bare hostnames default to tls while ips and localhost default to tcp" {
+    for input in [DEFAULT_RELAY, "relay.pedrosales.dev", "relay.example.com:9443", "tls://localhost:7843", "tls://127.0.0.1:7843", "tls://[::1]:7843"] {
+        assert Endpoint.parse(input)?.secure
+    }
+    for input in ["127.0.0.1:7843", "127.0.0.1", "10.0.0.2", "[::1]:7843", "::1", "localhost", "LOCALHOST:7843", "localhost.:7843", "tcp://relay.pedrosales.dev:7843"] {
+        assert !Endpoint.parse(input)?.secure
+    }
+}
+
+test "unicast addresses work without a specific vpn" {
+    for address in ["127.0.0.1:7842", "100.64.1.2:7842", "[fd7a:115c:a1e0::1]:7842", "[::1]:7842", "192.168.1.1:7842", "26.1.2.3:9000", "8.8.8.8:7842"] {
+        assert allowed_address(std.sys.SocketAddr.parse(address)?)
+    }
+    for address in ["0.0.0.0:7842", "255.255.255.255:7842", "239.255.78.42:7842", "127.0.0.1:0", "[::]:7842"] {
+        assert !allowed_address(std.sys.SocketAddr.parse(address)?)
+    }
+}

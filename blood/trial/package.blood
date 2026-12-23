@@ -1,6 +1,6 @@
 Package {
     name: "trial"
     entry: "trial.main"
-    deps: [Dep { name: "relay", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler] }]
+    deps: [Dep { name: "peer", allow_ffi: true }, Dep { name: "relay", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler] }]
     ffi: Ffi { symbols: ["getpeername"] }
 }

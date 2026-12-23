@@ -99,14 +99,6 @@ pub fn Server.stats(s: Server) -> Stats {
     Stats { connections: s.connections, rooms: s.rooms.len(), pipes: s.pipes }
 }
 
-pub fn canonical(ip: std.sys.IpAddr) -> std.sys.IpAddr {
-    let .V6(six) = ip else { return ip }
-    let octets = six.octets()
-    for i in 0..10u64 { if octets[i] != 0 { return ip } }
-    if octets[10] != 0xff || octets[11] != 0xff { return ip }
-    .V4(std.sys.Ipv4Addr.from_octets([octets[12], octets[13], octets[14], octets[15]]))
-}
-
 pub fn Server.admit(mut s: Server, address: std.sys.IpAddr, now: u64) -> Option<u64> {
     let key = address.text()
     let used = s.addresses.get_cloned(key) ?? 0

@@ -30,6 +30,8 @@ pub fn trim(s: str) -> str {
     }
 }
 
+pub fn is_hex_token(s: str) -> bool { is_hex(s, 32) }
+
 pub fn is_blank(s: str) -> bool {
     for c in s.chars() {
         if !std.text.is_whitespace(std.text.Char(c)) { return false }

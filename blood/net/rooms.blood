@@ -1,0 +1,266 @@
+namespace net
+
+priv const MAX_QUEUED: u64 = 1024 * 1024
+priv const ROOMY: u64 = 128 * 1024
+
+pub enum Mode {
+    Off
+    RelayHost(RelayHost)
+    RelayGuest(RelayGuest)
+    LanHost(LanHost)
+    LanGuest(LanGuest)
+}
+
+pub struct Room {
+    priv origin: u64
+    priv base: Base
+    priv mode: Mode
+}
+
+pub enum Start {
+    Internet { relay: Endpoint, name: str }
+    Code { relay: Endpoint, code: room.Code, name: str }
+    Approval { address: std.sys.SocketAddr, name: str }
+    Direct { address: std.sys.SocketAddr, key: str }
+    Request { address: std.sys.SocketAddr }
+    Join { address: std.sys.SocketAddr, key: str }
+}
+
+pub enum StartError { Port, Network, Crypto }
+
+pub fn clock_ms(origin: u64) -> f64 needs { std.sys.Clock } { (std.sys.Clock.now() - origin).to_f64() / 1_000_000.0 }
+
+priv fn new_guest(address: std.sys.SocketAddr, key: Option<str>, now: f64) -> LanGuest {
+    LanGuest {
+        address,
+        direct: key.is_some(),
+        key: key.clone(),
+        entry: .Resting,
+        until: now,
+        sock: 0,
+        reader: room.frame.Reader.new(),
+        talk: .None,
+        refusals: 0,
+    }
+}
+
+priv fn new_host(name: str, port: u16, key: Option<str>, now: f64) -> LanHost needs { secure.Sodium } {
+    LanHost {
+        name: room.device_name(name),
+        port,
+        key: key.clone(),
+        visitors: [],
+        guest: .None,
+        authorized: .None,
+        next_id: random_id(),
+        announce_at: now,
+    }
+}
+
+priv fn open_mode(mut b: Base, start: Start, now: f64) -> Mode needs { LanSys, secure.Sodium, std.sys.Net, std.sys.Poll } fails { StartError } {
+    secure.ready() catch { _ => fail .Crypto }
+    match start {
+        .Internet { relay, name } => {
+            let identity = link.Identity.random() catch { _ => fail .Crypto }
+            let made = link.HostLink.new(name, move identity) catch { _ => fail .Crypto }
+            made.start(now)
+            .RelayHost(RelayHost { to: relay.clone(), link: made, control: .None, connect_at: .None, accepts: [] })
+        },
+        .Code { relay, code, name } => .RelayGuest(RelayGuest {
+            to: relay.clone(),
+            link: link.GuestLink.new(code.clone(), name),
+            sock: .None,
+            connect_at: .Some(now),
+            met: false,
+        }),
+        .Approval { address, name } => {
+            let .Some(port) = b.socks.listen(address) else { fail .Port }
+            if Lan.open(random_id()) is .Some(lan) {
+                drop_lan(std.mem.replace(mut b.lan, LanSlot.On { lan }))
+            } else {
+                b.news.push(News.DiscoveryUnavailable)
+            }
+            .LanHost(new_host(name, port, .None, now))
+        },
+        .Direct { address, key } => {
+            let .Some(port) = b.socks.listen(address) else { fail .Port }
+            .LanHost(new_host("", port, .Some(key.clone()), now))
+        },
+        .Request { address } => .LanGuest(new_guest(address, .None, now)),
+        .Join { address, key } => .LanGuest(new_guest(address, .Some(key.clone()), now)),
+    }
+}
+
+priv fn drop_base(move b: Base) needs { std.sys.Net, std.sys.Poll } {
+    let Base { socks, lan, .. } = b
+    drop_lan(move lan)
+    socks.close_all()
+}
+
+pub fn Room.start(start: Start, origin: u64) -> Room needs { LanSys, secure.Sodium, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { StartError } {
+    let socks = Sockets.new() catch { _ => fail StartError.Network }
+    let base = Base { socks, lan: LanSlot.Off, news: [], leaving: .None, over: false }
+    errdefer drop_base(move base)
+    let mode = open_mode(mut base, start, clock_ms(origin))?
+    Room { origin, base, mode }
+}
+
+pub fn Room.trust(mut r: Room, move roots: tls.TrustStore) { r.base.socks.trust(move roots) }
+
+pub fn Room.port(r: Room) -> Option<u16> {
+    match r.mode {
+        .LanHost(host) => .Some(host.port),
+        _ => .None,
+    }
+}
+
+pub fn Room.close(move r: Room) needs { std.sys.Net, std.sys.Poll } {
+    let Room { base, .. } = r
+    drop_base(move base)
+}
+
+pub fn Room.take_lookups(mut r: Room) -> Vec<Lookup> { r.base.socks.take_lookups() }
+
+pub fn Room.resolved(mut r: Room, id: u64, ips: Vec<str>) needs { std.sys.Net, std.sys.Poll } { r.base.socks.resolved(id, ips) }
+
+pub fn Room.talking(r: Room) -> Option<u64> {
+    match r.mode {
+        .RelayHost(host) => match host.link.active_id() {
+            .Some(conn) => host.sock_of(conn),
+            .None => .None,
+        },
+        .RelayGuest(guest) => if guest.link.is_open() { guest.sock } else { .None },
+        .LanHost(host) => match host.guest {
+            .Some(talk) => .Some(talk.id),
+            .None => .None,
+        },
+        .LanGuest(guest) => match guest.talk {
+            .Some(talk) => .Some(talk.id),
+            .None => .None,
+        },
+        .Off => .None,
+    }
+}
+
+pub fn Room.is_roomy(r: Room) -> bool {
+    match r.talking() {
+        .Some(sock) => r.base.socks.queued(sock) < ROOMY,
+        .None => false,
+    }
+}
+
+pub fn Room.send(mut r: Room, message: room.Message) needs { secure.Sodium, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let .Some(sock) = r.talking() else { return }
+    if r.base.socks.queued(sock) > MAX_QUEUED { return }
+    let now = clock_ms(r.origin)
+    let stamped: room.Message = match message {
+        .Pong { sent_ms, received_ms, .. } => .Pong { sent_ms, received_ms, sent_host_ms: now },
+        other => other.clone(),
+    }
+    match std.mem.replace(mut r.mode, .Off) {
+        .RelayHost(host) => {
+            let _ = try host.link.send(stamped)
+            host.drive(mut r.base, now)
+            r.mode = .RelayHost(move host)
+        },
+        .RelayGuest(guest) => {
+            let _ = try guest.link.send(stamped)
+            guest.flush(mut r.base, now)
+            r.mode = .RelayGuest(move guest)
+        },
+        other => {
+            r.mode = move other
+            plain_send(mut r.base, sock, stamped, now)
+        },
+    }
+}
+
+pub fn Room.approve(mut r: Room, id: u64, accept: bool) needs { secure.Sodium, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    match std.mem.replace(mut r.mode, .Off) {
+        .LanHost(host) => {
+            host.approve(mut r.base, id, accept, clock_ms(r.origin))
+            r.mode = .LanHost(move host)
+        },
+        other => r.mode = move other,
+    }
+}
+
+pub fn Room.leave(mut r: Room) needs { secure.Sodium, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    if r.base.leaving is .Some(_) { return }
+    if r.talking() is .None {
+        r.base.over = true
+        return
+    }
+    r.send(.Bye)
+    r.base.leaving = .Some(clock_ms(r.origin) + FAREWELL_MS)
+}
+
+pub fn Room.hang_up(mut r: Room) needs { secure.Sodium, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let .Some(sock) = r.talking() else { return }
+    r.base.socks.close(sock)
+    r.mode.on(mut r.base, Event.Closed { id: sock }, clock_ms(r.origin))
+}
+
+pub fn Room.is_over(r: Room) -> bool needs { std.sys.Clock } {
+    if r.base.over { return true }
+    if r.base.leaving is .Some(until) { return clock_ms(r.origin) >= until }
+    false
+}
+
+pub fn Mode.on(mut m: Mode, mut b: Base, event: Event, now: f64) needs { secure.Sodium, std.sys.Net, std.sys.Poll } {
+    match std.mem.replace(mut m, .Off) {
+        .Off => {},
+        .RelayHost(host) => {
+            host.on(mut b, event, now)
+            m = .RelayHost(move host)
+        },
+        .RelayGuest(guest) => {
+            guest.on(mut b, event, now)
+            m = .RelayGuest(move guest)
+        },
+        .LanHost(host) => {
+            host.on(mut b, event, now)
+            m = .LanHost(move host)
+        },
+        .LanGuest(guest) => {
+            guest.on(mut b, event, now)
+            m = .LanGuest(move guest)
+        },
+    }
+}
+
+pub fn Mode.tick(mut m: Mode, mut b: Base, now: f64) needs { std.sys.Net, std.sys.Poll } {
+    match std.mem.replace(mut m, .Off) {
+        .Off => {},
+        .RelayHost(host) => {
+            let events = host.link.tick(now)
+            host.tell(mut b, move events, now)
+            m = .RelayHost(move host)
+        },
+        .RelayGuest(guest) => {
+            guest.tick(mut b, now)
+            m = .RelayGuest(move guest)
+        },
+        .LanHost(host) => {
+            host.tick(mut b, now)
+            m = .LanHost(move host)
+        },
+        .LanGuest(guest) => {
+            guest.tick(mut b, now)
+            m = .LanGuest(move guest)
+        },
+    }
+}
+
+pub fn Room.pump(mut r: Room, timeout_ms: u64) -> Vec<News> needs { secure.Sodium, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, peer.PeerName } {
+    let origin = r.origin
+    let talking = r.talking()
+    let events = r.base.socks.wait(timeout_ms) { clock_ms(origin) }
+    if r.base.leaving is .Some(_) {
+        for event in events { if event is .Closed { id } && talking == .Some(id) { r.base.over = true } }
+        return []
+    }
+    for event in events { if r.base.leaving is .None { r.mode.on(mut r.base, event, clock_ms(origin)) } }
+    if r.base.leaving is .None && !r.base.over { r.mode.tick(mut r.base, clock_ms(origin)) }
+    std.mem.take(mut r.base.news)
+}

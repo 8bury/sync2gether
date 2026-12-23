@@ -338,8 +338,8 @@ priv fn first_shield(web: bool, secure: Option<tls.TlsServer>) -> Option<Shield>
     .Some(Shield.Shaking { hs: server.handshake(seed) })
 }
 
-priv fn arrive(mut h: Hub, move fd: std.os.Fd, web: bool, secure: Option<tls.TlsServer>, now: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Random, PeerName } {
-    let .Some(address) = peer_address(fd) else { return std.sys.Net.close_quiet(move fd) }
+priv fn arrive(mut h: Hub, move fd: std.os.Fd, web: bool, secure: Option<tls.TlsServer>, now: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Random, peer.PeerName } {
+    let .Some(address) = peer.address_of(fd) else { return std.sys.Net.close_quiet(move fd) }
     if web && h.upgrades >= PENDING_UPGRADES { return std.sys.Net.close_quiet(move fd) }
     let peer: Option<u64> = if web { .None } else { h.server.admit(address, now) }
     if !web && peer is .None { return std.sys.Net.close_quiet(move fd) }
@@ -369,7 +369,7 @@ priv fn arrive(mut h: Hub, move fd: std.os.Fd, web: bool, secure: Option<tls.Tls
     service(mut h, seat, now)
 }
 
-priv fn accept_all(mut h: Hub, listener: std.os.Fd, web: bool, secure: Option<tls.TlsServer>, now: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Random, PeerName } {
+priv fn accept_all(mut h: Hub, listener: std.os.Fd, web: bool, secure: Option<tls.TlsServer>, now: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Random, peer.PeerName } {
     for _ in 0..ACCEPT_BATCH {
         match (try std.sys.Net.accept_nonblocking(listener)) {
             .Ok(fd) => arrive(mut h, move fd, web, secure, now),
@@ -446,7 +446,7 @@ priv fn close_hub(move h: Hub) needs { std.sys.Net, std.sys.Poll } {
     for seat in move seats { seat_drop(move seat) }
 }
 
-pub fn serve(move l: Listeners, limits: Limits, report: |Stats| -> ()) needs { std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Clock, std.sys.Signals, PeerName } fails { std.sys.IoError } {
+pub fn serve(move l: Listeners, limits: Limits, report: |Stats| -> ()) needs { std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Clock, std.sys.Signals, peer.PeerName } fails { std.sys.IoError } {
     defer close_listeners(move l)
     let watcher = std.sys.Signals.open([std.sys.Signal.Int, std.sys.Signal.Term])?
     defer close_watcher(move watcher)

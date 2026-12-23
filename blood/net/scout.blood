@@ -1,0 +1,133 @@
+namespace net
+
+priv const PROBE_MS: f64 = 800.0
+priv const MAX_PROBES: u64 = 16
+
+@derive(Copy, Eq)
+priv enum Trail { Waiting, Probing(u64), Found, Silent }
+
+priv struct Lead {
+    priv id: u64
+    priv name: str
+    priv address: std.sys.SocketAddr
+    priv stage: Trail
+    priv until: f64
+    priv reader: room.frame.Reader
+}
+
+@derive(Eq)
+pub struct Found {
+    pub name: str
+    pub address: std.sys.SocketAddr
+}
+
+pub struct Scout {
+    priv origin: u64
+    priv socks: Sockets
+    priv lan: LanSlot
+    priv leads: Vec<Lead>
+}
+
+pub fn Scout.start(origin: u64) -> Scout needs { LanSys, secure.Sodium, std.sys.Net, std.sys.Poll } fails { StartError } {
+    let .Some(lan) = Lan.open(random_id()) else { fail StartError.Network }
+    let socks = Sockets.new() catch {
+        _ => {
+            lan.close()
+            fail StartError.Network
+        },
+    }
+    Scout { origin, socks, lan: LanSlot.On { lan }, leads: [] }
+}
+
+pub fn Scout.close(move s: Scout) needs { std.sys.Net, std.sys.Poll } {
+    let Scout { socks, lan, .. } = s
+    drop_lan(move lan)
+    socks.close_all()
+}
+
+pub fn Scout.hear(mut s: Scout) needs { std.sys.Net, std.sys.Clock } {
+    if std.mem.replace(mut s.lan, LanSlot.Off) is .On { lan } {
+        lan.listen(clock_ms(s.origin))
+        drop_lan(std.mem.replace(mut s.lan, LanSlot.On { lan }))
+    }
+}
+
+pub fn Scout.sweep(mut s: Scout) needs { std.sys.Net, std.sys.Poll } {
+    if s.lan is .On { lan } { s.chase(lan.seen()) }
+}
+
+pub fn Scout.chase(mut s: Scout, seen: Vec<Seen>) needs { std.sys.Net, std.sys.Poll } {
+    for lead in s.leads { if lead.stage is .Probing(sock) { s.socks.close(sock) } }
+    s.leads.clear()
+    for each in seen {
+        if allowed_address(each.address) {
+            s.leads.push(Lead { id: each.id, name: "", address: each.address, stage: .Waiting, until: 0.0, reader: room.frame.Reader.new() })
+        }
+    }
+}
+
+pub fn Scout.is_done(s: Scout) -> bool { !s.leads.any { l => l.stage is .Waiting | .Probing(_) } }
+
+pub fn Scout.found(s: Scout) -> Vec<Found> {
+    let ids: Vec<u64> = []
+    let rooms: Vec<Found> = []
+    for lead in s.leads {
+        if lead.stage is .Found {
+            let at: u64 = 0
+            while at < rooms.len() && precedes(rooms[at], lead) { at += 1 }
+            let _placed = try rooms.insert(at, Found { name: lead.name.clone(), address: lead.address })
+            let _kept = try ids.insert(at, lead.id)
+        }
+    }
+    let first: Vec<Found> = []
+    for i in 0..rooms.len() { if (ids.index_of(ids[i]) ?? i) == i { first.push(rooms[i].clone()) } }
+    first
+}
+
+priv fn precedes(a: Found, b: Lead) -> bool {
+    if a.name == b.name { return a.address.text() < b.address.text() }
+    a.name < b.name
+}
+
+priv fn settle(mut s: Scout, at: u64, stage: Trail) needs { std.sys.Net, std.sys.Poll } {
+    if s.leads[at].stage is .Probing(sock) { s.socks.close(sock) }
+    s.leads[at].stage = stage
+}
+
+priv fn owner(s: Scout, sock: u64) -> Option<u64> { s.leads.find_index { l => l.stage == .Probing(sock) } }
+
+pub fn Scout.pump(mut s: Scout) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, peer.PeerName } {
+    let origin = s.origin
+    let now = clock_ms(origin)
+    let probing = s.leads.count { l => l.stage is .Probing(_) }
+    for i in 0..s.leads.len() {
+        if s.leads[i].stage is .Waiting && probing < MAX_PROBES {
+            s.leads[i].stage = .Probing(s.socks.dial(s.leads[i].address, PROBE_MS, now))
+            s.leads[i].until = now + PROBE_MS
+            probing += 1
+        }
+        if s.leads[i].stage is .Probing(_) && now > s.leads[i].until { settle(mut s, i, .Silent) }
+    }
+    let events = s.socks.wait(0) { clock_ms(origin) }
+    for event in events {
+        match event {
+            .Open { id } => {
+                let hello = room.frame.encode(room.Message.Discover { version: room.VERSION }.encode(), room.MAX_MESSAGE) ?? []
+                s.socks.send(id, hello, now)
+            },
+            .Data { id, bytes } => {
+                let .Some(at) = owner(s, id) else { continue }
+                s.leads[at].reader.push(bytes)
+                let .Some(read) = read_frame(mut s.leads[at].reader) else { continue }
+                if read is .Some(.RoomInfo { version, name, available }) && version == room.VERSION && available {
+                    s.leads[at].name = room.device_name(name)
+                    settle(mut s, at, .Found)
+                } else {
+                    settle(mut s, at, .Silent)
+                }
+            },
+            .Closed { id } | .Failed { id } | .Untrusted { id } => if owner(s, id) is .Some(at) { settle(mut s, at, .Silent) },
+            .Arrived { id, .. } => s.socks.close(id),
+        }
+    }
+}

@@ -1,0 +1,14 @@
+Package {
+    name: "net"
+    deps: [
+        Dep { name: "link", allow_ffi: true }
+        Dep { name: "peer", allow_ffi: true }
+        Dep { name: "room" }
+        Dep { name: "secure", allow_ffi: true }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
+    ]
+    ffi: Ffi {
+        symbols: ["s2g_lan_*"]
+        common: Link { c_sources: ["shim.c"], c_flags: ["-std=c23", "-Wall", "-Wextra", "-O2"] }
+    }
+}

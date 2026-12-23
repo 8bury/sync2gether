@@ -71,6 +71,19 @@ A rede e o player ficam em módulos separados da interface. A comunicação entr
 comandos e eventos. Não bloqueie a UI com acesso a disco, rede ou decodificação.
 Use libmpv para reprodução e Tokio para rede; não implemente codecs próprios.
 
+## Versão em Blood
+
+`blood/` contém o app, o relay e a página em Blood 0.0.19, descritos em
+`blood/README.md`. As releases ainda usam o código Rust, que é a referência dos
+testes de `blood/interop/`: uma mudança de comportamento ou de protocolo precisa
+ser feita nas duas versões.
+
+- Execute `bash scripts/check-blood.sh` antes de concluir mudanças em `blood/`.
+- Não rode dois comandos `blood` ao mesmo tempo no mesmo checkout.
+- O código Blood também não tem comentários, e os textos visíveis ficam em
+  `blood/words/`.
+- `blood/vendor/` é cópia do Blood oficial; não edite.
+
 ## Desenvolvimento
 
 Leia o README para dependências e comandos. Use o Rust fixado em

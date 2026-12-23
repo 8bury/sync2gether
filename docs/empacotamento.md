@@ -77,3 +77,25 @@ bash scripts/package-macos.sh arm64
 (Ou `x86_64` em Mac Intel.) Gera `target/dist/sync2gether-<versão>-macos-<arch>.dmg`.
 O pacote inclui `ffmpeg` e `ffprobe` da mesma origem. Para usar o mpv do
 MacPorts (`sudo port install mpv`), defina `SYNC2GETHER_MACOS_DEPS=macports`.
+
+## Versão em Blood
+
+`scripts/release-container-blood.sh` verifica, compila, empacota, instala e abre a
+[versão em Blood](../blood/README.md) em Arch Linux ou Ubuntu 24.04 (x86_64):
+
+```sh
+mkdir -p target/package-work-blood/ubuntu target/package-work-blood/arch
+git archive HEAD | tar -x -C target/package-work-blood/ubuntu
+git archive HEAD | tar -x -C target/package-work-blood/arch
+docker run --rm --init -v "$PWD/target/package-work-blood/ubuntu:/work" -w /work \
+  ubuntu:24.04 bash scripts/release-container-blood.sh deb
+docker run --rm --init -v "$PWD/target/package-work-blood/arch:/work" -w /work \
+  archlinux:base-devel bash scripts/release-container-blood.sh arch
+```
+
+Os resultados ficam em `target/package-work-blood/{ubuntu,arch}/target/dist-blood/`.
+Use `-e SKIP_CHECKS=1` para só gerar e testar o pacote. O nome do pacote é o mesmo
+da versão Rust, então instalar um substitui o outro. O workflow **Blood** repete
+esses passos e constrói as imagens do relay e da página. Ao mudar a versão, atualize
+`VERSION` em `blood/app/options.blood` e `pkgver` em `packaging/blood/PKGBUILD`.
+Não há pacotes para Windows ou macOS.

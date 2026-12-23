@@ -68,3 +68,23 @@ foram [Netflix](https://help.netflix.com/en/node/372),
 [Disney+](https://help.disneyplus.com/article/disneyplus-player-controls) e
 [Rave](https://rave.io/faq). A preparação com duas cópias locais e comparação de
 conteúdo é específica deste aplicativo.
+
+## Versão em Blood
+
+Validada em dezembro de 2026 em CachyOS (Wayland, sessão oculta), com mídia
+sintética e tudo em localhost:
+
+- testes dos pacotes com `scripts/check-blood.sh`;
+- dois apps com janela: criação de sala, play, pausa e saltos com cópia própria e
+  por streaming;
+- app como anfitrião de Firefox e Chrome: conversão de MKV, legendas SRT e ASS,
+  salto, troca de áudio e filme inteiro baixado;
+- os 15 testes de `tests/browser.rs` com a página em Blood, e salas misturando
+  página Rust e página Blood nos dois papéis;
+- testes de rede e de relay do Rust com as conexões e o relay em Blood;
+- pacotes instalados e abertos com um filme em containers Arch e Ubuntu 24.04,
+  com X11 virtual e Vulkan por software.
+
+Não foram testados: seletor de arquivos com um portal real, descoberta entre dois
+PCs, sala da rede local no app completo, relay publicado, streaming entre redes
+diferentes, Safari e celulares, saída física de áudio, Windows e macOS.

@@ -224,6 +224,13 @@ bash scripts/check.sh
 
 As instruções para agentes estão em [AGENTS.md](AGENTS.md).
 
+### Versão em Blood
+
+`blood/` tem uma versão experimental do app, do relay e da página escrita em
+[Blood](https://github.com/anomalyco/blood). Ela usa o mesmo protocolo e entra em
+salas da versão Rust, mas só foi testada em Linux x86_64 e não faz parte das
+releases. Veja [organização, comandos e limites](blood/README.md).
+
 ## Validação e limites
 
 As salas pela internet foram testadas com o relay em localhost, incluindo

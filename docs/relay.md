@@ -213,3 +213,10 @@ Libere `7843/tcp` em firewalls do servidor ou do provedor.
 
 Um reinício do relay derruba as conexões por alguns segundos; as salas se
 recompõem sozinhas, como descrito em [Reconexão](#reconexão).
+
+## Relay em Blood
+
+`blood/relay/Dockerfile` gera a mesma imagem a partir da [versão em
+Blood](../blood/README.md), com as mesmas opções, variáveis e portas. O TLS nativo
+dela só aceita TLS 1.3 e não é indicado para produção; use a forma 2, com um proxy
+terminando TLS. O relay publicado continua sendo o de Rust.

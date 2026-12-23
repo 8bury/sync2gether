@@ -328,8 +328,6 @@ pub struct Episodes {
     pub remove: str
     pub clear: str
     pub peer_outdated: str
-    pub drop_hint: str
-    pub drop_hint_guest: str
 }
 
 pub struct Status {

@@ -301,8 +301,6 @@ pub const PT_BR: Strings = Strings {
         remove: "Tirar da lista",
         clear: "Limpar lista",
         peer_outdated: "{} usa uma versão sem lista de episódios e precisa abrir cada um à mão.",
-        drop_hint: "Solte vídeos, pastas ou legendas aqui",
-        drop_hint_guest: "Solte vídeos ou pastas aqui",
     },
     status: Status {
         room_open: "Sala aberta, aguardando parceiro",

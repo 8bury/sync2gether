@@ -94,3 +94,20 @@ sintética e tudo em localhost:
 Não foram testados: seletor de arquivos com um portal real, descoberta entre dois
 PCs, sala da rede local no app completo, relay publicado, streaming entre redes
 diferentes, Safari e celulares, saída física de áudio, Windows e macOS.
+
+## Fila de episódios em Blood
+
+Validada em dezembro de 2026 no mesmo ambiente, com dois episódios sintéticos:
+
+- dois apps, com cópias próprias de nomes diferentes e por streaming: contagem no
+  fim, troca automática, volta pedida pelo convidado e avanço pedido pelo anfitrião;
+- app como anfitrião de Firefox e Chrome por streaming: contagem, troca automática,
+  legenda do segundo episódio e volta por clique na lista;
+- som convertido de 28 filmes sintéticos comparado com o original, inclusive nas
+  emendas, com áudio que começa tarde e que termina antes do vídeo;
+- salas com a 0.10.0 publicada nos dois papéis, com cópia própria e por streaming, e
+  como convidada de um anfitrião com fila; com a 0.9.0 como convidada por streaming.
+
+As regras de cópia própria na página, arquivo ausente, cancelamento da contagem e
+legenda compartilhada têm só testes sem janela. Não foram testados: escolha de vários
+arquivos ou de pasta com um portal real, séries longas e dois PCs em redes diferentes.

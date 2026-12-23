@@ -10,7 +10,10 @@ O MVP implementa reprodução local com libmpv, salas de duas pessoas pela
 internet (via relay, com código e criptografia de ponta a ponta) ou por TCP direto na rede local,
 verificação do conteúdo dos arquivos, play/pause/seek coordenados pelo anfitrião,
 correção de desvio e reconexão automática do convidado. Volume e seleção de
-faixas de áudio e legendas são locais.
+faixas de áudio são locais. O anfitrião pode compartilhar legendas externas
+com convidados do navegador e versões atuais do app; a presença anuncia essa
+capacidade para manter compatibilidade com versões antigas. Convidados do app
+podem abrir também um arquivo de legenda local.
 
 A sessão só permite play quando ambos carregaram arquivos com o mesmo hash
 BLAKE3 e nenhum player está bloqueado. O hash cobre o arquivo inteiro e é
@@ -23,8 +26,12 @@ Quando um player precisa aguardar cache (`paused-for-cache`), a sessão entra em
 espera de buffer (`waiting_buffer`) com indicador de carregamento nos dois PCs e
 retoma automaticamente após a estabilização do cache (ou permanece pausada se o
 usuário pausar manualmente). Após a reconexão de rede, os players mantêm o
-player aberto quando o filme não mudou, recuperam a posição do anfitrião e
-aguardam um novo play. Fechar o anfitrião encerra a sala; não há transferência
+player aberto quando o filme não mudou e recuperam a posição do anfitrião. Se a
+sala estava tocando quando a conexão caiu e ninguém pausou, buscou ou trocou de
+arquivo desde então, ela retoma sozinha pelo mesmo caminho da espera de buffer
+(com "Carregando para retomar…") assim que os dois estiverem prontos, desde que
+isso aconteça em até 60 s após a queda; caso contrário, aguarda um novo play e
+o aviso de reconexão pede para reproduzir. Fechar o anfitrião encerra a sala; não há transferência
 de coordenação. Quem sai da sala ou fecha o app envia `Bye` (com até 500 ms
 para entregá-lo) antes de fechar a conexão. Ao recebê-lo, o convidado volta ao
 início com o aviso de que o anfitrião encerrou a sala, e o anfitrião mostra que
@@ -42,7 +49,7 @@ mudança na tela, então pode ficar oculta sem travar o player.
 Com placa, a decodificação usa `hwdec=auto-safe`; se nenhum decodificador servir, o
 libmpv usa o processador. HDR e fidelidade de cor ainda precisam de validação.
 
-O modo demo permanece offline, com dezesseis cenários fictícios. Ele não inicia
+O modo demo permanece offline, com vinte e um cenários fictícios. Ele não inicia
 player, lê filmes ou abre sockets. Os testes de layout não validam áudio,
 vídeo, GPU ou sincronização entre PCs.
 
@@ -66,7 +73,9 @@ partes se ligam assim:
 - **Página:** `page` tem o convidado, o anfitrião, o cache de blocos, o planejador do
   download (até três segmentos ao mesmo tempo, prioridade para a posição atual) e o
   servidor do canal de dados. `web` exporta tudo isso para WebAssembly e `web/static/`
-  tem as telas em JavaScript. Veja [Navegador](navegador.md).
+  tem as telas em JavaScript. O MSE conserva o player e o cache durante reconexões,
+  inicia o download na posição da sala e mantém a faixa de áudio atual em buffer
+  enquanto chegam segmentos da nova. Veja [Navegador](navegador.md).
 
 ### Streaming P2P
 
@@ -86,6 +95,52 @@ cifrado da sala.
   envio do arquivo original.
 - `reel` monta as partes fMP4 e lê os quadros-chave do índice do arquivo, com a
   biblioteca [remux.blood](https://github.com/8bury/remux.blood).
+
+### Áudio contínuo no streaming para o navegador
+
+O Chrome para o vídeo quando falta áudio entre dois segmentos do MSE; o Firefox
+tolera buracos pequenos. Todo áudio convertido segue uma única grade de quadros
+AAC de 1024 amostras a 48 kHz, contada desde o início do filme. `kitchen` converte
+dois quadros a mais antes de cada segmento e `reel` os descarta, junto com o
+atraso do codificador. Assim o último quadro de um segmento é igual ao primeiro
+do seguinte e a emenda não tem buraco, repetição nem atraso. O filtro do FFmpeg
+preenche com silêncio o áudio que começa depois, termina antes ou falta no
+arquivo. A leitura começa pelo menos 0,5 s antes do segmento, porque o MKV pode
+guardar o áudio antes do quadro-chave correspondente. `tests/kitchen.sh` compara o
+som decodificado com o do filme, inclusive nas emendas; os tempos em milissegundos
+do MKV ainda deslocam cada segmento em até 1 ms.
+
+Como proteção para anfitriões antigos e arquivos com defeito, `mse.js` salta
+buracos de até 1,5 s em segmentos que já chegaram por inteiro.
+
+### Fila de episódios
+
+A fila pertence ao anfitrião e vive em `room/episodes.blood` (sem I/O):
+ordem, episódio atual, contagem regressiva e troca em andamento. O anfitrião
+anuncia tudo sem mudar a versão do protocolo: `Presence.episodes` indica que o par
+conhece a fila, `Snapshot.episodes` leva um cursor (atual, anterior, próximo,
+contagem e troca em andamento) em cada `State`, e a lista completa vai em páginas
+`Episodes` de até 16 itens, uma por ciclo, apenas para quem anunciou suporte.
+O convidado remonta as páginas em `EpisodeBook` e pede mudanças com
+`EpisodeRequest`, que nomeia o episódio de destino: dois pedidos simultâneos de
+"próximo" não pulam dois episódios.
+
+Quando o arquivo termina nos dois lados, `room/host_episodes.blood` inicia a
+contagem de 10 s e então pede que o próximo arquivo seja aberto (`LoadEpisode`).
+Durante a troca os dois continuam na tela do player. Assim que ambos estão prontos
+com o mesmo conteúdo, o anfitrião agenda o início comum, como em um play normal. Se
+ninguém ficar pronto em 60 s (prazo estendido enquanto um dos lados confere o
+arquivo), a troca termina e os dois voltam à preparação. Um salto feito fora da
+reprodução não inicia sozinho.
+
+No app, `desk` confere com antecedência o episódio atual e os dois seguintes, um
+por vez, limitado a 40 MB/s durante a reprodução e parado enquanto alguém carrega
+buffer. O convidado encontra a própria cópia pelo tamanho e confirma pelo hash;
+sem cópia, quem assistia por streaming pede o novo filme automaticamente. As
+faixas de áudio e legenda escolhidas seguem para o próximo episódio quando há uma
+equivalente, e uma legenda compartilhada é trocada pelo arquivo `.srt` ou `.vtt`
+de mesmo nome do novo episódio. Para convidados do navegador, o índice do próximo
+episódio é preparado durante o atual.
 
 ### Salas pela internet
 
@@ -114,17 +169,35 @@ A sincronização usa preparação confirmada e início agendado:
    o evento `playback-restart` do libmpv, com posição verificada.
 3. Para reproduzir, o anfitrião escolhe um instante futuro comum. A margem é
    calculada a partir do atraso e da incerteza da conexão, entre 350 ms e 5 s.
+   O convidado anuncia em `rtt_ms` uma estimativa alta do atraso (percentil 90,
+   pelo posto mais próximo, das amostras recentes de ping, que descarta um único
+   pico isolado), e não o menor atraso, para que um uplink congestionado do
+   anfitrião não faça a confirmação chegar depois do prazo. O prazo para a
+   confirmação do convidado também usa essa estimativa.
 4. O convidado confirma que recebeu e armou o agendamento. A thread de controle
    de cada player executa play no prazo local equivalente, sem esperar o
    heartbeat da rede ou um frame da interface.
 
 Seek durante reprodução passa pela mesma preparação e retoma no horário
-comum; seek em uma sessão pausada permanece pausado. Pause é imediato e
+comum; seek em uma sessão pausada permanece pausado. Um seek que cai no fim do
+filme nos dois lados termina ali, sem esperar uma retomada. Pause é imediato e
 cancela preparações e agendamentos. A interface mostra essas fases e permite
 cancelar a operação. Um novo seek substitui a operação anterior; confirmações
 antigas não iniciam reprodução. A preparação expira após 10 s. Um agendamento
 recebido tarde, não confirmado ou executado com atraso local superior a 80 ms
-é cancelado e a sessão volta a ficar pausada.
+é cancelado. Se a operação era uma retomada (play, seek durante reprodução ou
+retomada automática) e falhou por buffer, por confirmação tardia ou por início
+atrasado, a sala volta para a espera de buffer e tenta de novo após 1 s
+estável, com 500 ms a mais de margem a cada tentativa; depois de três novas
+tentativas sem sucesso ela fica pausada de verdade e mostra o aviso de início
+cancelado. O anfitrião ignora `Failed` de uma operação que já começou (a sala
+já está tocando): quem falhou alcança os outros sozinho, pela regra de
+reconciliação abaixo, sem pausar a sala. O convidado só mostra o aviso de
+início cancelado quando o estado seguinte da sala é uma pausa definitiva.
+O convidado no app tolera, como o do navegador, uma oscilação do indicador de
+buffer durante o agendamento: só desiste antes do início se o relógio ou o
+player deixarem de estar prontos ou se o player estiver bloqueado sem estar
+carregando (fim do arquivo, erro).
 
 Os relógios são monotônicos. Ping/pong usa quatro timestamps, medidos na
 recepção e no envio da rede, para descontar o processamento remoto. O filtro
@@ -133,7 +206,13 @@ válidas são necessárias antes de iniciar. Uma medição vale por 10 s: relóg
 monotônicos divergem menos de 0,1 ms por segundo, então uma retenção curta da
 rede não invalida a estimativa nem pausa o filme. A conexão é considerada
 perdida após 5 s sem receber nada do parceiro, que envia algo a cada 200 ms;
-só então os dois lados pausam e o convidado tenta reconectar. Assimetria de
+só então os dois lados pausam e o convidado tenta reconectar. Se a sala estava
+tocando (ou retomando), a sessão do anfitrião guarda a intenção de retomar por
+60 s e mantém `waiting_buffer`; quando o convidado volta, o anfitrião não faz a
+busca de recuperação e, com os dois prontos por 1 s, inicia a retomada normal.
+Um pedido de pause, de seek (que então permanece pausado), outro arquivo do
+convidado, a saída explícita (`Bye`) ou o fim do prazo cancelam essa retomada.
+Assimetria de
 rede continua sendo uma fonte de incerteza, não eliminada por esse cálculo.
 
 O player informa posição, instante da medição e velocidade efetiva a cada
@@ -142,9 +221,54 @@ sessão a cada 20 ms; posições com mais de 350 ms não provocam correções.
 Desvios filtrados acima de 80 ms iniciam correção proporcional de velocidade,
 limitada a ±2%; abaixo de 35 ms ela termina. Desvios acima de 600 ms que
 persistem por 500 ms usam seek. Pausado, o limite é 100 ms por 200 ms.
+Nos 2,5 s seguintes a um início ou a outra operação, o limite de seek cai para
+150 ms por 300 ms.
 Há intervalo mínimo de dois segundos entre seeks periódicos e um período
 para o player estabilizar após operações. Play e pause não provocam seek
 apenas por mudarem a revisão do estado.
+
+No convidado do navegador o seek é caro (um seek exato em vídeo com GOP longo
+leva de 200 a 800 ms e o elemento `<video>` para enquanto isso), e o
+`playbackRate` preserva o tom por padrão, então uma velocidade de 5% não é
+audível como mudança de tom. Por isso, nesse modo, o limite de seek após o
+início sobe para 450 ms, desvios menores são corrigidos com velocidade de até
+±5% (ganho dobrado), e os comandos de velocidade são arredondados para passos
+de 0,005, só mudam quando o valor desejado se afasta pelo menos 0,75 passo do
+atual e no máximo a cada 500 ms (voltar a 1,0 é imediato). O app mantém ±2% e
+os limites acima.
+
+Reconciliação: fora de transições, sem preparação ou agendamento pendente, com
+os dois arquivos iguais, relógio pronto e player pronto e sem buffer, se o
+player local continua pausado por mais de 1,5 s enquanto a sala toca, o driver
+reenvia `Pause { paused: false }`, antecedido de um seek para a posição da sala
+se a diferença passa de 250 ms; se o player toca por mais de 1,5 s com a sala
+pausada, reenvia `Pause { paused: true }`. A regra vale para o anfitrião e para
+o convidado, no máximo uma vez a cada 2 s, nunca nos 2,5 s após um início e
+nunca nos 2,5 s seguintes a um pedido local (play, pause ou seek enviado pelo
+convidado), para não brigar com um pedido ainda em trânsito. Enquanto o player
+diverge da sala, as correções por seek e por velocidade ficam suspensas: elas
+não servem para um player parado e, em navegadores com seek lento, reiniciavam
+a contagem de 1,5 s. Isso recupera pausas que o navegador fez sozinho com a aba
+oculta (a página não as envia à sala) e convidados cujo início falhou depois
+que a sala já tocava.
+
+Espera de buffer: cada lado mantém uma trava (`BufferLatch`) que fica ativa
+enquanto o player está realmente parado por falta de dados e só libera quando
+há folga suficiente (3 s de cache demultiplexado, ou os tempos mínimos de cada
+modo). Um seek do próprio player não conta como buffer, mesmo que o player
+informe buffer durante o seek; só um seek que fica sem resolver por mais de
+1,5 s enquanto a sala quer tocar (sala tocando, em espera de buffer ou em uma
+retomada) conta como travamento, como acontece num seek para uma região ainda
+não baixada no streaming. No convidado do app em streaming, a reconexão do
+WebRTC só conta como travamento quando o tempo de reprodução à frente (o
+`demuxer-cache-time` do libmpv menos a posição, mais os bytes contíguos do
+cache P2P que o libmpv ainda não leu, convertidos em segundos pela taxa média
+do arquivo) fica abaixo de 2 s, e a trava pode liberar durante a reconexão
+quando esse tempo chega a 3 s. Essa conta é refeita durante toda a tentativa de
+reconexão. O anfitrião só pausa a sala por buffer de um dos lados depois que ele
+persiste por 350 ms, mais que o intervalo de 200 ms entre presenças, o que
+filtra a oscilação de uma única presença sem atrasar um travamento real de
+forma perceptível.
 
 Heartbeats e posições dos participantes são enviados a cada 200 ms; mudanças
 de operação são enviadas imediatamente. A interface distingue o desvio contra

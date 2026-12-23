@@ -72,8 +72,8 @@ de `tests/` usam mídia sintética e, quando há janela, uma sessão oculta. Com
 
 | Script | O que verifica |
 | --- | --- |
-| `app.sh` | dois apps com janela, com cópia própria e por streaming |
-| `web.sh` | app como anfitrião de Firefox e Chrome reais |
+| `app.sh` | dois apps com janela, com cópia própria e por streaming, num filme e numa fila de episódios |
+| `web.sh` | app como anfitrião de Firefox e Chrome reais, num filme e numa fila de episódios |
 | `player.sh` | libmpv real sem janela, com desenho na placa e no processador |
 | `page.sh` | respostas gravadas da página e duas páginas numa sala pelo relay |
 | `films.sh [SEMENTE]` | partes de cada filme conferidas com o próprio filme, e filmes danificados |
@@ -82,12 +82,16 @@ de `tests/` usam mídia sintética e, quando há janela, uma sessão oculta. Com
 
 `tests/saved/` tem respostas gravadas da versão 0.9.0, em Rust: mensagens, códigos,
 legendas, planejamento do download, protocolo do canal de dados e as telas de uma sala
-inteira. Elas mantêm a compatibilidade com quem ainda usa essa versão.
+inteira. Elas mantêm a compatibilidade com quem ainda usa essa versão. Foram
+regravadas só onde a fila de episódios acrescentou campos e a troca da faixa de áudio
+passou a recomeçar a medição do download.
 
 ## Limites
 
 - **Windows e macOS:** não há pacote nem execução testada. O seletor de arquivos
   só existe para Linux, e o Blood não tem compilador pronto para Mac Intel.
+- **Arrastar arquivos:** o pacote `ui` do Blood ainda não entrega arquivos soltos na
+  janela; a fila usa o seletor de arquivos, o de pasta ou `--file`.
 - **TLS:** o pacote `tls` do Blood se declara impróprio para produção e só fala
   TLS 1.3. O app o usa para chegar ao relay público. No servidor, quem termina o TLS
   é o HAProxy. O conteúdo da sala continua cifrado de ponta a ponta por dentro, mas

@@ -301,8 +301,6 @@ pub const EN: Strings = Strings {
         remove: "Remove from the list",
         clear: "Clear list",
         peer_outdated: "{} uses a version without the episode list and has to open each one by hand.",
-        drop_hint: "Drop videos, folders or subtitles here",
-        drop_hint_guest: "Drop videos or folders here",
     },
     status: Status {
         room_open: "Room open, waiting for a partner",

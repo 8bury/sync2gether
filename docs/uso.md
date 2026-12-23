@@ -115,6 +115,54 @@ estreitas, abre uma janela sobre o vídeo. **Trocar filme** pausa a sessão e
 retorna à preparação. Sair da sala retorna ao início e deixa o arquivo
 carregado e pausado. Estatísticas não ficam permanentemente no player.
 
+## Assistir vários episódios
+
+Para maratonar uma série sem escolher um arquivo a cada episódio, o anfitrião
+pode montar uma fila na tela de preparação. Antes de abrir qualquer vídeo,
+**Escolher vários episódios** e **Escolher pasta** aparecem junto a **Escolher
+arquivo**; depois que um arquivo já está aberto, a seção **Episódios** oferece
+**Adicionar episódios**, **Escolher pasta** e **Limpar lista**. Pela linha de
+comando, repita `--file` para cada episódio.
+
+Os arquivos adicionados de uma vez ou lidos de uma pasta são ordenados em ordem
+natural pelo nome (por exemplo, `S01E02` antes de `S01E10` e `ep 9` antes de
+`ep 10`), até o limite de 200 episódios. Apenas o anfitrião adiciona, reordena
+ou remove itens da fila; o episódio atual não pode ser removido, e **Limpar
+lista** desfaz a fila mantendo o vídeo aberto como arquivo único. Os dois
+participantes podem pular para qualquer episódio clicando na lista (na
+preparação ou no painel da sala), pelos botões de episódio anterior e próximo no
+player ou pelos atalhos **Shift+P** e **Shift+N**.
+
+Quando um episódio termina, aparece no canto inferior direito do player um
+cartão com contagem regressiva (**Próximo episódio em 10 s**), o título do
+próximo episódio e os botões **Assistir agora** e **Cancelar**. Qualquer
+participante pode iniciar na hora ou cancelar a contagem; se ninguém cancelar, o
+próximo episódio carrega e começa sozinho. Durante a troca, o centro do vídeo
+mostra **Carregando o próximo episódio…** ou **Esperando Ana abrir o episódio…**
+assim que um lado termina de carregar antes do outro.
+
+As faixas de áudio e legenda escolhidas continuam no episódio seguinte quando
+ele tem uma equivalente. Se o anfitrião compartilhou uma legenda e cada episódio
+tem um arquivo `.srt` ou `.vtt` com o mesmo nome na pasta, a legenda
+compartilhada também troca sozinha.
+
+O convidado recebe a lista do anfitrião e pode assistir de duas formas:
+
+- **Com os próprios arquivos:** clica em **Usar meus arquivos** ou **Escolher
+  pasta**. O app confere apenas os
+  arquivos com tamanho compatível, priorizando o episódio atual e os próximos, e
+  mostra o estado de cada linha (**Pronto**, **Conferindo…**, **Encontrado**,
+  **Falta seu arquivo** ou **Conteúdo diferente**). Se faltar o arquivo do
+  episódio atual, um cartão em destaque oferece **Escolher meu arquivo** ao lado
+  da opção de streaming.
+- **Por streaming P2P:** quando o convidado já está assistindo por streaming, a
+  troca de episódio reinicia o envio automaticamente para o próximo vídeo, sem
+  precisar pedir o streaming de novo.
+
+Se a outra pessoa estiver em uma versão antiga do sync2gether sem suporte a
+fila, o anfitrião vê um aviso na seção **Episódios** e a outra pessoa escolhe
+cada episódio à mão na tela de preparação.
+
 ## Rede local ou VPN
 
 Em **Configurações** (ícone de engrenagem no cabeçalho), **Opções avançadas de
@@ -198,13 +246,17 @@ mais, o volume fica numa barra ao lado do ícone, que silencia com um clique; em
 janelas menores, o ícone abre o menu de volume. O ícone de legendas abre o menu
 de faixas; quando você é o anfitrião, esse menu e o painel da sala também
 permitem compartilhar um arquivo de legenda `.srt` ou `.vtt` (até 1 MiB) pelo
-canal cifrado da sala, carregando-o no seu player e enviando-o ao convidado no
-navegador. Com o convidado no app, a legenda não é enviada: o menu mostra
-**Abrir legenda neste PC** e cada pessoa abre o próprio arquivo. O título omite a extensão de vídeo. Avisos sobre
+canal cifrado da sala, carregando-o no seu player e enviando-o a convidados no
+navegador ou em versões atuais do app. Versões antigas do app não recebem a
+legenda: atualize o app ou abra o arquivo localmente. O convidado do app também
+pode usar **Abrir legenda neste PC**; esse arquivo fica somente no computador
+de quem abriu. O título omite a extensão de vídeo. Avisos sobre
 reconexão, preparação e falhas aparecem sobre o vídeo quando necessários;
 o estado normal da sessão fica nos detalhes da sala.
 
-Clique na imagem para reproduzir ou pausar. Os atalhos funcionam com o mouse
+Um clique na imagem reproduz ou pausa a sala depois do intervalo de clique
+duplo (cerca de 0,3 s); um clique duplo alterna a tela cheia sem pausar. O
+clique que apenas traz a janela para a frente não muda a reprodução. Os atalhos funcionam com o mouse
 sobre o vídeo, com o vídeo focado ou em tela cheia, sem interceptar a digitação
 nos campos da sala:
 
@@ -212,6 +264,8 @@ nos campos da sala:
 | --- | --- |
 | Espaço | Reproduzir, pausar ou cancelar uma operação pendente |
 | ← / → | Voltar ou avançar 10 segundos |
+| Shift+P | Episódio anterior na fila |
+| Shift+N | Próximo episódio na fila |
 | F | Alternar tela cheia |
 | Esc | Sair da tela cheia, depois de fechar menus abertos |
 | M | Silenciar ou restaurar o volume local |
@@ -227,6 +281,7 @@ Também é possível abrir um arquivo ou conectar por argumentos:
 ```sh
 sync2gether --file /caminho/filme.mkv
 sync2gether --internet --file /caminho/filme.mkv
+sync2gether --internet --file ep1.mkv --file ep2.mkv
 sync2gether --code 4821-gato-lua --file /caminho/filme.mkv
 sync2gether --host --file /caminho/filme.mkv
 sync2gether --host --port 7843

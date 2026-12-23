@@ -34,8 +34,11 @@ só repassa mensagens cifradas de ponta a ponta com uma chave derivada do códig
 Salas na rede local ou VPN, com descoberta e aprovação de entrada, continuam
 disponíveis em **Configurações → Opções avançadas de rede**.
 
-O app também verifica os arquivos, agenda o início, corrige desvios e reconecta
-o convidado sozinho. É possível abrir um filme sozinho.
+O app também verifica os arquivos, agenda o início, corrige desvios, reconecta
+o convidado sozinho e permite montar uma **fila de episódios** (escolhendo
+vários arquivos ou uma pasta) com troca automática ao
+fim de cada episódio, navegação pelo painel da sala e atalhos `Shift+P` e
+`Shift+N`. É possível abrir um filme sozinho.
 
 Quem não tem o app pode entrar como convidado **pelo navegador**, com um link
 que o anfitrião copia na sala: com a própria cópia do filme ou por streaming
@@ -134,8 +137,8 @@ O tema claro fica disponível em **Configurações**, no ícone de engrenagem do
   anfitrião encerra a sala e avisa o convidado; quando o convidado sai, o
   anfitrião vê que a outra pessoa saiu, não uma queda de conexão.
 
-Veja o [guia de uso](docs/uso.md) para conexão manual, troca de arquivos,
-controles e atalhos. Chamadas de voz podem acontecer em um aplicativo separado.
+Veja o [guia de uso](docs/uso.md) para conexão manual, fila de episódios, troca de arquivos,
+controles e atalhos (`Espaço`, `← / →`, `Shift+P` / `Shift+N`, `F`, `Esc`, `M`). Chamadas de voz podem acontecer em um aplicativo separado.
 
 ## Desenvolvimento
 

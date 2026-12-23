@@ -17,7 +17,11 @@ sem passar vídeo pelo servidor relay.
 3. O convidado abre o link e escolhe:
    - **Usar minha cópia**: o navegador lê o arquivo local, calcula a mesma
      identidade BLAKE3 do app e só libera a reprodução se as cópias forem
-     iguais;
+     iguais. Também é possível selecionar vários arquivos de uma vez ou usar
+     **Escolher pasta** (oculto onde o navegador não suporta, como no iOS) para
+     conferir automaticamente uma série inteira (inclusive contra anfitriões sem
+     fila): o navegador calcula o hash sob demanda (o episódio atual primeiro e
+     no máximo os dois seguintes) e reaproveita o cache de hashes da aba;
    - **Assistir por streaming**: disponível quando o anfitrião está no app de
      desktop ou no navegador com arquivo compatível; o navegador conecta direto
      por WebRTC e recebe o arquivo em blocos verificados (ou segmentos fMP4 via
@@ -25,7 +29,20 @@ sem passar vídeo pelo servidor relay.
 4. Com tudo conferido, os dois continuam na preparação até alguém clicar em
    **Começar a assistir**; qualquer um pode começar, e os dois entram no player
    juntos.
-5. Play, pause e mudanças de posição seguem o anfitrião, como no app.
+5. Play, pause, buscas e troca de episódio seguem o anfitrião, como no app.
+   Quando o anfitrião tem uma fila de episódios, a página exibe a lista
+   **Episódios** na preparação e no painel da sala (com o episódio atual
+   destacado, o estado da cópia local e salto por clique), botões de episódio
+   anterior e próximo nos controles e um cartão de contagem regressiva ao fim de
+   cada episódio (**Assistir agora** ou **Cancelar**) que permanece visível em
+   tela cheia e com os controles ocultos. Durante a troca, o player mostra
+   **Carregando o próximo episódio…**, ativa a cópia local pronta sem precisar
+   clicar ou acompanha o anfitrião automaticamente no streaming (mantendo a
+   faixa de áudio e a legenda embutida equivalentes por idioma/nome e limpando o
+   cache do episódio anterior somente após o novo episódio ser confirmado). Se
+   faltar a cópia local do episódio atual fora do streaming, a página oferece
+   **Escolher meu arquivo** e **Assistir por streaming**. O anfitrião pelo
+   navegador ainda não gerencia fila de episódios nesta versão.
 
 Também é possível abrir a página sem link e colar o código.
 
@@ -115,7 +132,9 @@ A página também suporta legendas via `<track>` e WebVTT:
   VobSub, DVB) não têm texto e são ignoradas na listagem.
 - **Legendas externas (`.srt` e `.vtt`)**: o convidado pode abrir um arquivo
   local (`.srt` é convertido para WebVTT na página) ou receber a legenda que o
-  anfitrião compartilhar pelo canal cifrado da sala. Quando existem faixas
+  anfitrião compartilhar pelo canal cifrado da sala. A escolha do convidado
+  fica ativa ao reconectar. Uma faixa embutida permanece em preparo até o
+  anfitrião concluir a extração. Quando existem faixas
   embutidas e arquivo compartilhado ou local ao mesmo tempo, todos aparecem
   juntos no menu de faixas, com controle para ativar, desativar e ajustar o
   atraso.
@@ -123,7 +142,13 @@ A página também suporta legendas via `<track>` e WebVTT:
 No modo MSE, a página baixa o filme inteiro enquanto vocês assistem. Ela mantém
 até três segmentos de cerca de 4 segundos pedidos ao mesmo tempo, e o
 anfitrião prepara o próximo segmento enquanto envia o atual, para a conexão
-não ficar parada entre um trecho e outro.
+não ficar parada entre um trecho e outro. O plano começa na posição atual da
+sala. Durante uma reconexão, o vídeo continua com o que já está no cache; se as
+tentativas se esgotarem, a página mantém o player aberto e tenta de novo quando a
+sala voltar. O MSE sinaliza o fim quando a reprodução chegar ao último trecho.
+Trocar a faixa de áudio preserva o trecho já reproduzido e deixa os novos
+segmentos substituir o que vem adiante; os segmentos da faixa anterior são
+removidos do cache.
 
 O app do anfitrião ajusta quanto deixa pendente no canal de dados conforme a
 vazão medida: cerca de 0,75 s de dados, entre 256 KiB e 8 MiB. Um limite
@@ -145,11 +170,17 @@ espaço livre reportado pelo navegador (limitado a 1,5 GiB em celulares e 4 GiB
 no computador) e a reserva em memória fica em 48 MiB em celulares/aparelhos com
 pouca memória e 128 MiB no computador. Quando o espaço acaba, a página descarta
 primeiro o que já foi assistido e nunca o trecho atual. Em reconexões WebRTC,
-trocas de rede, suspensão em segundo plano no celular (`pagehide`/`pageshow`) ou
-recarregamento da página, o cache permanece em disco e a reprodução retoma sem
-baixar tudo de novo. O cache do filme atual é apagado ao sair explicitamente da
-sala; caches antigos de sessões abandonadas expiram após 7 dias ou quando o
-espaço fica apertado.
+trocas de rede ou suspensão em segundo plano no celular (`pagehide`/`pageshow`),
+o cache permanece em disco e a reprodução retoma sem baixar tudo de novo. Ao
+recarregar a página no modo de streaming, o navegador reconecta à sala, reinicia
+o streaming automaticamente e reaproveita o cache em disco (o navegador pode
+exigir um toque para ativar o som ou iniciar a reprodução por política de
+autoplay). No modo com a própria cópia, o navegador exige escolher o arquivo
+local de novo por segurança, mas um cache temporário no `sessionStorage` (nome
+do arquivo sem caminho, tamanho, data de modificação e hash BLAKE3) evita
+recalcular o hash ao escolher o mesmo arquivo. O cache do filme atual é apagado
+ao sair explicitamente da sala; caches antigos de sessões abandonadas expiram
+após 7 dias ou quando o espaço fica apertado.
 
 O aviso sobre o vídeo mostra a velocidade e quanto do filme já foi baixado. Se
 a conexão for mais lenta que o filme, a página estima quanto tempo pausado
@@ -171,7 +202,24 @@ relay.
 
 Se o navegador bloquear o início com som, a página tenta começar sem som e
 mostra **Toque para ativar o som**; se nem assim conseguir, mostra **Toque para
-iniciar**.
+iniciar** (o botão some quando a reprodução começa ou ao sair da sala, e o clique
+também pede reprodução respeitando o estado da sala).
+
+No player do navegador:
+- Atalhos de teclado (`Espaço`, `←`, `→`, `F`, `M`, `Shift+N` para o próximo
+  episódio e `Shift+P` para o anterior) são ignorados quando um
+  campo de texto ou controle deslizante (volume, barra de progresso) está em
+  foco, e buscas por repetição de tecla são limitadas para não inundar a sala.
+- Em telas sensíveis ao toque, tocar sobre o vídeo mostra ou esconde os
+  controles sem pausar a sala. No computador, um clique simples alterna
+  reprodução após o intervalo de duplo clique, e dois cliques abrem ou saem da
+  tela cheia (que mantém visíveis os controles e a barra superior com presença e
+  saída).
+- Comandos externos de mídia (`MediaSession`, teclas de mídia, fone,
+  Picture-in-Picture e controles nativos de tela cheia) acionam play, pause,
+  busca e troca de episódio (`nexttrack`/`previoustrack` registrados apenas
+  quando há próximo/anterior na fila). Pausas feitas pelo navegador em aba oculta não pausam a sala
+  para a outra pessoa.
 
 ## Segurança e privacidade
 
@@ -181,7 +229,8 @@ iniciar**.
   sala.
 - No convidado, o código é lido do fragmento do link e removido da barra de
   endereço logo em seguida. Para sobreviver a um recarregamento, o estado da
-  sala (código/chave no convidado; número da sala, segredo, palavras e chave de
+  sala (código, chave, modo de streaming e cache de hash do arquivo escolhido no
+  convidado, sem caminhos de pasta; número da sala, segredo, palavras e chave de
   retomada no anfitrião) fica apenas no `sessionStorage` da aba, apagado ao sair
   ou encerrar a sala, nunca em logs ou URLs.
 - No streaming, a oferta e a resposta WebRTC (incluindo as impressões digitais
@@ -273,7 +322,8 @@ O código fica em:
 - `blood/web/`: as exportações para WebAssembly e o JavaScript que as carrega;
 - `web/static/`: a página, os tokens CSS gerados a partir de `blood/room/theme.blood`
   (`tokens.css`, conferidos por `scripts/check.sh`), o controlador do anfitrião
-  (`host.js`), o streaming WebRTC e MSE local do anfitrião (`host-stream.js`), o
+  (`host.js`), o streaming WebRTC e MSE local do anfitrião (`host-stream.js`), a fila
+  de episódios (`episodes.js`), o
   controlador MSE (`mse.js`), o armazenamento dos segmentos baixados
   (`segment-store.js`), o Worker de remux MKV (`remux-worker.js`), os controles e avisos
   sobre o vídeo (`ui.js`, `subtitles.js`, `style.css`), o adaptador do `<video>`, o Worker

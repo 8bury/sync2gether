@@ -1,0 +1,90 @@
+namespace stream.probe
+
+priv const PATIENCE_MS: f64 = 40_000.0
+
+priv fn clock(origin: u64) -> f64 needs { std.sys.Clock } { (std.sys.Clock.now() - origin).to_f64() / 1_000_000.0 }
+
+priv fn await_text(path: str, origin: u64) -> str needs { std.sys.Fs, std.sys.Clock } {
+    while clock(origin) < PATIENCE_MS {
+        let text = std.sys.Fs.read_text(path) ?? ""
+        if !text.is_empty() { return text }
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+    ""
+}
+
+priv fn put(path: str, text: str) needs { std.sys.Fs } { let _ = try std.sys.Fs.write_atomic(path, std.bytes.of_str(text)) }
+
+priv fn say(line: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out("${line}\n") }
+
+priv fn host(film: str, offer_path: str, answer_path: str, origin: u64) needs { rtc.Native, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Clock, std.sys.Stdio } {
+    let bytes = std.sys.Fs.read(film) catch { _ => return say("unreadable") }
+    let id = room.Identifier.new(room.CHUNK_SIZE)
+    id.update(bytes)
+    let (media, hashes) = id.finish()
+    let carrier = stream.Carrier.new("", .En)
+    let offer = room.WebStreamOffer { id: 1, sdp: await_text(offer_path, origin) }
+    carrier.obey(.Answer { offer, path: film.clone(), hashes, media, name: "clip.mkv", duration: 60.0, stun: false, for_browser: false }, .En, clock(origin))
+    let over = false
+    while !over && clock(origin) < PATIENCE_MS {
+        for news in carrier.pump(clock(origin)) {
+            match news {
+                .Answered { answer, .. } => put(answer_path, std.json.encode(answer)),
+                .Ended { .. } => {
+                    say("ended")
+                    over = true
+                },
+                .Failed { error, .. } => {
+                    say("failed ${error}")
+                    over = true
+                },
+                _ => {},
+            }
+        }
+        std.sys.Clock.sleep(std.time.millis(1))
+    }
+    carrier.close()
+}
+
+priv fn guest(dir: str, offer_path: str, answer_path: str, origin: u64) needs { rtc.Native, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Clock, std.sys.Stdio } {
+    let carrier = stream.Carrier.new(dir, .En)
+    carrier.obey(.Offer { id: 1, stun: false, reuse: false }, .En, clock(origin))
+    let over = false
+    while !over && clock(origin) < PATIENCE_MS {
+        for news in carrier.pump(clock(origin)) {
+            match news {
+                .Offered { offer } => {
+                    put(offer_path, offer.sdp)
+                    if (try std.json.decode<room.WebStreamAnswer>(await_text(answer_path, origin))) is .Ok(answer) { carrier.obey(.Connect { answer, reuse: false }, .En, clock(origin)) } else { over = true }
+                },
+                .Ready { url, .. } => say("ready ${url}"),
+                .Telemetry { telemetry, .. } => {
+                    if telemetry.phase is .Complete {
+                        say("complete ${telemetry.cached_bytes} ${telemetry.direct ?? "nowhere"}")
+                        over = true
+                    }
+                },
+                .Failed { error, .. } => {
+                    say("failed ${error}")
+                    over = true
+                },
+                .Disconnected { reason, .. } => {
+                    say("disconnected ${reason}")
+                    over = true
+                },
+                _ => {},
+            }
+        }
+        std.sys.Clock.sleep(std.time.millis(1))
+    }
+    carrier.close()
+}
+
+pub fn main() {
+    provide { std.sys.Host, rtc.Native } {
+        let args = std.os.args()
+        let origin = std.sys.Clock.now()
+        if args.len() != 4 { return say("usage: host FILM OFFER ANSWER | guest DIR OFFER ANSWER") }
+        if args[0] == "host" { host(args[1], args[2], args[3], origin) } else { guest(args[1], args[2], args[3], origin) }
+    }
+}

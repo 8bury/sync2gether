@@ -5,7 +5,7 @@ root=$(cd "$here/../.." && pwd)
 tree=$root/.cache/rooms-tests/tree-browser
 export BLOOD_PAGE=$root/.cache/out/page
 export CARGO_TARGET_DIR=$root/.cache/relay-tests/target
-export PATH=$HOME/.blood/bin:$PATH
+source "$root/scripts/blood-tools.sh"
 [ -n "${SKIP_BLOOD_BUILD:-}" ] || bash "$root/blood/web/build.sh" "$BLOOD_PAGE"
 mkdir -p "$tree"
 git -C "$root" archive HEAD | tar -x -C "$tree" --exclude=./blood

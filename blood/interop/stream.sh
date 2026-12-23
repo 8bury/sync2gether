@@ -5,7 +5,7 @@ root=$(cd "$here/../.." && pwd)
 tree=$root/.cache/rooms-tests/tree-stream
 export BLOOD_CARRIER=${BLOOD_CARRIER:-$root/.cache/out/carrier}
 export CARGO_TARGET_DIR=$root/.cache/relay-tests/target
-export PATH=$HOME/.blood/bin:$PATH
+source "$root/scripts/blood-tools.sh"
 [ -n "${SKIP_BLOOD_BUILD:-}" ] || (cd "$root/blood" && blood build stream.probe.main -o "$BLOOD_CARRIER" </dev/null)
 mkdir -p "$tree"
 git -C "$root" archive HEAD | tar -x -C "$tree" --exclude=./blood

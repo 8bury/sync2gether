@@ -3,7 +3,7 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 out=${1:-$root/.cache/out/page}
 relay_url=${SYNC2GETHER_WEB_RELAY_URL:-}
-export PATH=$HOME/.blood/bin:$PATH
+source "$root/scripts/blood-tools.sh"
 case $relay_url in
   '' | ws://* | wss://*) ;;
   *) echo "SYNC2GETHER_WEB_RELAY_URL precisa começar com ws:// ou wss://" >&2; exit 2 ;;

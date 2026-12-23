@@ -6,7 +6,7 @@ sides=${SIDES:-both}
 tree=$root/.cache/rooms-tests/tree-$sides
 export BLOOD_TALKER=${BLOOD_TALKER:-$root/.cache/out/talker}
 export CARGO_TARGET_DIR=$root/.cache/relay-tests/target
-export PATH=$HOME/.blood/bin:$PATH
+source "$root/scripts/blood-tools.sh"
 [ -n "${SKIP_BLOOD_BUILD:-}" ] || (cd "$root/blood" && blood build talker.main -o "$BLOOD_TALKER" </dev/null)
 mkdir -p "$tree"
 git -C "$root" archive HEAD | tar -x -C "$tree" --exclude=./blood

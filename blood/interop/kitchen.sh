@@ -6,7 +6,7 @@ tree=$root/.cache/rooms-tests/tree-stream
 export KITCHEN_FILMS=$root/.cache/kitchen-tests
 export BLOOD_KITCHEN=${BLOOD_KITCHEN:-$root/.cache/out/kitchen}
 export CARGO_TARGET_DIR=$root/.cache/relay-tests/target
-export PATH=$HOME/.blood/bin:$PATH
+source "$root/scripts/blood-tools.sh"
 [ -n "${SKIP_BLOOD_BUILD:-}" ] || (cd "$root/blood" && blood build kitchen.check.main -o "$BLOOD_KITCHEN" </dev/null)
 make_film() {
   local out=$KITCHEN_FILMS/$1

@@ -159,6 +159,7 @@ typedef struct LinuxShell {
     struct wl_surface    *cur_surf;
     uint32_t              ptr_serial;
     struct wl_cursor_theme *cur_theme;
+    int32_t               cur_scale;
     void                 *cur_images[UI_CURSOR_SHAPES];
     struct xdg_surface   *xdg_surf;
     struct xdg_toplevel  *xdg_top;
@@ -317,7 +318,7 @@ UI_LINUX_INTERNAL bool     wayland_frame_ready(LinuxShell *s);
 UI_LINUX_INTERNAL uint64_t wayland_set_visible(LinuxShell *s);
 UI_LINUX_INTERNAL uint64_t wayland_toggle_fullscreen(LinuxShell *s);
 UI_LINUX_INTERNAL uint64_t wayland_apply_cursor(LinuxShell *s, uint32_t kind);
-UI_LINUX_INTERNAL void     wayland_cursor_theme_drop(struct wl_cursor_theme *theme);
+UI_LINUX_INTERNAL void     wayland_cursor_forget(LinuxShell *s);
 UI_LINUX_INTERNAL bool     wayland_idle_available(LinuxShell *s);
 UI_LINUX_INTERNAL uint64_t wayland_set_idle_inhibit(LinuxShell *s, bool on);
 UI_LINUX_INTERNAL void     wayland_set_title(LinuxShell *s);

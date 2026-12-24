@@ -804,8 +804,7 @@ UI_LINUX_INTERNAL void teardown_wayland(LinuxShell *s) {
     s->has_active_out = false;
     if (s->deco_mgr) { zxdg_decoration_manager_v1_destroy(s->deco_mgr); s->deco_mgr = NULL; }
     if (s->cur_surf) { wl_surface_destroy(s->cur_surf); s->cur_surf = NULL; }
-    if (s->cur_theme) { wayland_cursor_theme_drop(s->cur_theme); s->cur_theme = NULL; }
-    for (uint32_t i = 0u; i < UI_CURSOR_SHAPES; i++) s->cur_images[i] = NULL;
+    wayland_cursor_forget(s);
     if (s->wl_shm) { wl_shm_destroy(s->wl_shm); s->wl_shm = NULL; }
     s->ptr_serial = 0u;
 #if UI_LINUX_HAS_IDLE_INHIBIT
@@ -1083,19 +1082,31 @@ static void wayland_cursor_load(void) {
     g_wl_cursor.loaded = true;
 }
 
-UI_LINUX_INTERNAL void wayland_cursor_theme_drop(struct wl_cursor_theme *theme) {
-    if (g_wl_cursor.loaded && theme) g_wl_cursor.theme_destroy(theme);
+UI_LINUX_INTERNAL void wayland_cursor_forget(LinuxShell *s) {
+    if (s->cur_theme && g_wl_cursor.loaded) g_wl_cursor.theme_destroy(s->cur_theme);
+    s->cur_theme = NULL;
+    for (uint32_t i = 0u; i < UI_CURSOR_SHAPES; i++) s->cur_images[i] = NULL;
+}
+
+static int cursor_size(void) {
+    const char *raw = getenv("XCURSOR_SIZE");
+    long size = raw ? strtol(raw, NULL, 10) : 0;
+    return size > 0 && size <= 256 ? (int)size : 24;
 }
 
 static struct wl_cursor *cursor_of(LinuxShell *s, uint32_t kind) {
     if (kind >= UI_CURSOR_SHAPES) kind = UI_CURSOR_DEFAULT;
     if (!g_wl_cursor.loaded || !s->wl_shm) return NULL;
-    if (!s->cur_theme) s->cur_theme = g_wl_cursor.theme_load(NULL, 24, s->wl_shm);
-    if (!s->cur_theme) return NULL;
-    if (!s->cur_images[kind]) {
-        s->cur_images[kind] = g_wl_cursor.theme_get_cursor(s->cur_theme, k_cursor_names[kind].name);
-        if (!s->cur_images[kind]) g_wl_cursor.theme_get_cursor(s->cur_theme, k_cursor_names[kind].alias);
+    int32_t scale = s->wl_buffer_scale > 0 && s->wl_comp_ver >= 3u ? s->wl_buffer_scale : 1;
+    if (s->cur_scale != scale) wayland_cursor_forget(s);
+    if (!s->cur_theme) {
+        const char *name = getenv("XCURSOR_THEME");
+        s->cur_theme = g_wl_cursor.theme_load(name && *name ? name : NULL, cursor_size() * scale, s->wl_shm);
+        s->cur_scale = scale;
     }
+    if (!s->cur_theme) return NULL;
+    if (!s->cur_images[kind]) s->cur_images[kind] = g_wl_cursor.theme_get_cursor(s->cur_theme, k_cursor_names[kind].name);
+    if (!s->cur_images[kind]) s->cur_images[kind] = g_wl_cursor.theme_get_cursor(s->cur_theme, k_cursor_names[kind].alias);
     return (struct wl_cursor *)s->cur_images[kind];
 }
 
@@ -1112,10 +1123,13 @@ UI_LINUX_INTERNAL uint64_t wayland_apply_cursor(LinuxShell *s, uint32_t kind) {
     struct wl_cursor_image *image = cursor->images[0];
     if (!s->cur_surf && s->wl_comp) s->cur_surf = wl_compositor_create_surface(s->wl_comp);
     if (!s->cur_surf) return 0u;
+    int32_t scale = s->cur_scale > 0 ? s->cur_scale : 1;
+    if (image->width % (uint32_t)scale != 0u || image->height % (uint32_t)scale != 0u) scale = 1;
+    if (s->wl_comp_ver >= 3u) wl_surface_set_buffer_scale(s->cur_surf, scale);
     wl_surface_attach(s->cur_surf, g_wl_cursor.image_buffer(image), 0, 0);
     wl_surface_damage(s->cur_surf, 0, 0, (int32_t)image->width, (int32_t)image->height);
     wl_surface_commit(s->cur_surf);
-    wl_pointer_set_cursor(s->wl_ptr, s->ptr_serial, s->cur_surf, (int32_t)image->hotspot_x, (int32_t)image->hotspot_y);
+    wl_pointer_set_cursor(s->wl_ptr, s->ptr_serial, s->cur_surf, (int32_t)image->hotspot_x / scale, (int32_t)image->hotspot_y / scale);
     wl_display_flush(s->wl_dpy);
     return 1u;
 }

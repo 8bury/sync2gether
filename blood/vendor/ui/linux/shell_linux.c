@@ -273,17 +273,22 @@ UI_LINUX_INTERNAL void drain_wake(LinuxShell *s) {
     ui_shell_wake_clear(&s->core.wake);
 }
 
-// Keyboard focus reaching or leaving the window, sent once per change as the Mac's key-window events.
+static bool cursor_hidable(const LinuxShell *s) {
+    if (s->kind == UI_SURFACE_WAYLAND) return s->ptr_serial != 0u;
+    return s->focused;
+}
+
 UI_LINUX_INTERNAL uint64_t linux_apply_cursor(LinuxShell *s) {
     if (!s || s->dead) return 0u;
     if (s->kind == UI_SURFACE_HEADLESS) return 1u;
     uint32_t kind = s->cursor_kind;
-    if (kind == UI_CURSOR_HIDDEN && !s->focused) kind = UI_CURSOR_DEFAULT;
+    if (kind == UI_CURSOR_HIDDEN && !cursor_hidable(s)) kind = UI_CURSOR_DEFAULT;
     if (s->kind == UI_SURFACE_WAYLAND) return wayland_apply_cursor(s, kind);
     if (s->kind == UI_SURFACE_XCB) return x11_apply_cursor(s, kind);
     return 0u;
 }
 
+// Keyboard focus reaching or leaving the window, sent once per change as the Mac's key-window events.
 UI_LINUX_INTERNAL void set_focus(LinuxShell *s, bool on) {
     if (s->focused == on) return;
     s->focused = on;

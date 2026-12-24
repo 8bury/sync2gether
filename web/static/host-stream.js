@@ -7,6 +7,9 @@ const LOW_WATER = 256 * 1024;
 const MAX_SEND_BYTES = 16 * 1024 * 1024;
 const THROUGHPUT_MS = 500;
 const SEGMENT_CACHE_BYTES = 64 * 1024 * 1024;
+const SEGMENT_CACHE_PER_VIEWER = 32 * 1024 * 1024;
+const SEGMENT_CACHE_LIMIT = 256 * 1024 * 1024;
+const MAX_PREPARING = 2;
 
 class SegmentCache {
   constructor(limit) {
@@ -15,36 +18,32 @@ class SegmentCache {
     this.kept = new Map();
   }
 
-  async get(key, make) {
-    const known = this.kept.get(key);
-    if (known) {
+  get(key) {
+    const bytes = this.kept.get(key);
+    if (!bytes) return null;
+    this.kept.delete(key);
+    this.kept.set(key, bytes);
+    return bytes;
+  }
+
+  put(key, bytes) {
+    if (this.kept.has(key)) return;
+    this.kept.set(key, bytes);
+    this.size += bytes.byteLength;
+    this.trim();
+  }
+
+  trim() {
+    for (const key of this.kept.keys()) {
+      if (this.size <= this.limit || this.kept.size <= 1) return;
+      this.size -= this.kept.get(key).byteLength;
       this.kept.delete(key);
-      this.kept.set(key, known);
-      return known.bytes;
-    }
-    const entry = { bytes: make(), size: 0 };
-    this.kept.set(key, entry);
-    try {
-      const bytes = await entry.bytes;
-      if (this.kept.get(key) === entry) {
-        entry.size = bytes.byteLength;
-        this.size += entry.size;
-        this.trim(key);
-      }
-      return bytes;
-    } catch (error) {
-      if (this.kept.get(key) === entry) this.kept.delete(key);
-      throw error;
     }
   }
 
-  trim(newest) {
-    for (const [key, entry] of this.kept) {
-      if (this.size <= this.limit) return;
-      if (key === newest || !entry.size) continue;
-      this.kept.delete(key);
-      this.size -= entry.size;
-    }
+  setLimit(limit) {
+    this.limit = limit;
+    this.trim();
   }
 
   clear() {
@@ -58,6 +57,8 @@ export class RemuxBridge {
     this.worker = null;
     this.nextId = 1;
     this.pending = new Map();
+    this.jobs = [];
+    this.current = null;
     this.segments = new SegmentCache(SEGMENT_CACHE_BYTES);
     this.mse = null;
     this.skippedAudio = [];
@@ -87,7 +88,7 @@ export class RemuxBridge {
     return worker;
   }
 
-  request(payload) {
+  post(payload) {
     const worker = this.ensureWorker();
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
@@ -96,13 +97,62 @@ export class RemuxBridge {
     });
   }
 
+  submit(key, payload, priority, owner) {
+    const known = this.jobs.find((job) => job.key === key);
+    if (known) return new Promise((resolve, reject) => known.waiters.push({ resolve, reject }));
+    const job = { key, payload, priority, owner, waiters: [] };
+    const promise = new Promise((resolve, reject) => job.waiters.push({ resolve, reject }));
+    this.jobs.push(job);
+    this.drain();
+    return promise;
+  }
+
+  drain() {
+    if (this.current || this.jobs.length === 0) return;
+    let pick = 0;
+    for (let i = 1; i < this.jobs.length; i += 1) {
+      if (this.jobs[i].priority < this.jobs[pick].priority) pick = i;
+    }
+    const job = this.jobs.splice(pick, 1)[0];
+    this.current = job;
+    this.post(job.payload).then(
+      (msg) => { this.current = null; this.settle(job, null, msg); this.drain(); },
+      (error) => { this.current = null; this.settle(job, error, null); this.drain(); },
+    );
+  }
+
+  settle(job, error, msg) {
+    const waiters = job.waiters;
+    job.waiters = [];
+    for (const waiter of waiters) {
+      if (error) waiter.reject(error);
+      else waiter.resolve(msg);
+    }
+  }
+
+  forget(owner) {
+    const kept = [];
+    for (const job of this.jobs) {
+      if (job.owner !== owner) {
+        kept.push(job);
+        continue;
+      }
+      this.settle(job, "Remux cancelado.", null);
+    }
+    this.jobs = kept;
+  }
+
+  setCacheLimit(limit) {
+    this.segments.setLimit(limit);
+  }
+
   async open(file) {
     this.mse = null;
     this.segments.clear();
     this.skippedAudio = [];
     this.error = null;
     try {
-      const res = await this.request({ type: "open", file });
+      const res = await this.post({ type: "open", file });
       this.mse = res.mse;
       this.skippedAudio = res.skippedAudio || [];
       return { ok: true, mse: this.mse, skippedAudio: this.skippedAudio };
@@ -112,26 +162,33 @@ export class RemuxBridge {
     }
   }
 
-  async index() {
-    const res = await this.request({ type: "index" });
+  async index(priority, owner) {
+    const res = await this.submit("index", { type: "index" }, priority, owner);
     return res.bytes;
   }
 
-  async init(track) {
-    const res = await this.request({ type: "init", track });
+  async init(track, priority, owner) {
+    const res = await this.submit(`init:${track}`, { type: "init", track }, priority, owner);
     return res.bytes;
   }
 
-  segment(track, segment) {
-    return this.segments.get(`${track}:${segment}`, async () => {
-      const res = await this.request({ type: "segment", track, segment });
-      return res.bytes;
-    });
+  segment(track, segment, priority, owner) {
+    const key = `segment:${track}:${segment}`;
+    const cached = this.segments.get(key);
+    if (cached) return Promise.resolve(cached);
+    return this.submit(key, { type: "segment", track, segment }, priority, owner)
+      .then((res) => {
+        this.segments.put(key, res.bytes);
+        return res.bytes;
+      });
   }
 
   close() {
     for (const entry of this.pending.values()) entry.reject("Remux encerrado.");
     this.pending.clear();
+    for (const job of this.jobs) this.settle(job, "Remux encerrado.", null);
+    this.jobs = [];
+    this.current = null;
     this.segments.clear();
     if (this.worker) {
       try { this.worker.postMessage({ type: "close" }); } catch {}
@@ -219,13 +276,13 @@ export class HostLocalMse {
     if (this.closed || !this.server) return;
     try {
       if (action.kind === "remux_index") {
-        const bytes = await this.remux.index();
+        const bytes = await this.remux.index(0, this);
         if (!this.closed) this.server.provide_mse_index(bytes);
       } else if (action.kind === "remux_init") {
-        const bytes = await this.remux.init(action.track);
+        const bytes = await this.remux.init(action.track, 0, this);
         if (!this.closed) this.server.provide_mse_init(action.track, bytes);
       } else if (action.kind === "remux_segment") {
-        const bytes = await this.remux.segment(action.track, action.segment);
+        const bytes = await this.remux.segment(action.track, action.segment, 0, this);
         if (!this.closed) this.server.provide_mse_segment(action.track, action.segment, bytes);
       }
     } catch {
@@ -253,7 +310,8 @@ class HostStreamSession {
     this.id = id;
     this.pc = null;
     this.dc = null;
-    this.busy = false;
+    this.running = 0;
+    this.generation = 0;
     this.closed = false;
     this.phase = "connecting";
     this.lastBpsAt = owner.now();
@@ -287,6 +345,7 @@ class HostStreamSession {
         this.owner.fail(this, "O convidado enviou um pedido de streaming inválido.");
         return;
       }
+      if (this.server.take_cancel()) this.generation += 1;
       this.pump();
     };
     dc.onclose = () => {
@@ -340,14 +399,19 @@ class HostStreamSession {
       this.owner.finish(this);
       return;
     }
-    if (this.busy) return;
+    if (this.running >= MAX_PREPARING) return;
     const action = JSON.parse(this.server.next_action());
     if (!action) return;
-    this.busy = true;
+    this.running += 1;
     this.run(action).finally(() => {
-      this.busy = false;
+      this.running -= 1;
       this.pump();
     });
+  }
+
+  priority() {
+    const seconds = this.server.need();
+    return seconds === null ? Number.MAX_SAFE_INTEGER : seconds;
   }
 
   measure() {
@@ -363,23 +427,25 @@ class HostStreamSession {
   async run(action) {
     const { owner } = this;
     const { file, remux } = owner;
+    const generation = this.generation;
+    const stale = () => this.closed || generation !== this.generation;
     try {
       if (action.kind === "read_chunk") {
         const end = Math.min(file.size, action.offset + action.length);
         const bytes = new Uint8Array(await file.slice(action.offset, end).arrayBuffer());
-        if (!this.closed) this.server.provide_chunk(action.index, bytes);
+        if (!stale()) this.server.provide_chunk(action.index, bytes);
       } else if (action.kind === "remux_index") {
-        const bytes = await remux.index();
-        if (!this.closed) this.server.provide_mse_index(bytes);
+        const bytes = await remux.index(this.priority(), this);
+        if (!stale()) this.server.provide_mse_index(bytes);
       } else if (action.kind === "remux_init") {
-        const bytes = await remux.init(action.track);
-        if (!this.closed) this.server.provide_mse_init(action.track, bytes);
+        const bytes = await remux.init(action.track, this.priority(), this);
+        if (!stale()) this.server.provide_mse_init(action.track, bytes);
       } else if (action.kind === "remux_segment") {
-        const bytes = await remux.segment(action.track, action.segment);
-        if (!this.closed) this.server.provide_mse_segment(action.track, action.segment, bytes);
+        const bytes = await remux.segment(action.track, action.segment, this.priority(), this);
+        if (!stale()) this.server.provide_mse_segment(action.track, action.segment, bytes);
       }
     } catch {
-      if (this.closed) return;
+      if (stale()) return;
       if (action.kind === "read_chunk") this.server.fail_chunk(action.index);
       else if (action.kind === "remux_index") this.server.fail_mse_index();
       else if (action.kind === "remux_init") this.server.fail_mse_init(action.track);
@@ -390,6 +456,8 @@ class HostStreamSession {
   close() {
     if (this.closed) return;
     this.closed = true;
+    this.generation += 1;
+    this.owner.remux?.forget?.(this);
     if (this.dc) {
       this.dc.onopen = null;
       this.dc.onmessage = null;
@@ -435,6 +503,7 @@ export class HostStreamController {
     this.hashTable = hashTable || null;
     this.remux = remux || null;
     this.error = null;
+    this.remux?.setCacheLimit?.(this.cacheLimit());
   }
 
   active() {
@@ -465,7 +534,7 @@ export class HostStreamController {
     this.error = null;
     const session = new HostStreamSession(this, id);
     this.sessions.set(id, session);
-    this.onStateChange?.();
+    this.changed();
     await session.answer(sdp);
   }
 
@@ -474,11 +543,22 @@ export class HostStreamController {
     if (!session) return;
     this.sessions.delete(id);
     session.close();
-    this.onStateChange?.();
+    this.changed();
   }
 
   pump() {
     for (const session of Array.from(this.sessions.values())) session.pump();
+  }
+
+  cacheLimit() {
+    const viewers = Math.max(1, this.sessions.size);
+    const bytes = SEGMENT_CACHE_BYTES + SEGMENT_CACHE_PER_VIEWER * (viewers - 1);
+    return Math.min(bytes, SEGMENT_CACHE_LIMIT);
+  }
+
+  changed() {
+    this.remux?.setCacheLimit?.(this.cacheLimit());
+    this.onStateChange?.();
   }
 
   least() {
@@ -495,7 +575,7 @@ export class HostStreamController {
     if (this.sessions.get(session.id) === session) this.sessions.delete(session.id);
     session.close();
     this.onOver?.(session.id);
-    this.onStateChange?.();
+    this.changed();
   }
 
   fail(session, message) {
@@ -503,12 +583,13 @@ export class HostStreamController {
     session.close();
     this.error = message;
     this.onFail?.(session.id);
-    this.onStateChange?.();
+    this.changed();
   }
 
   stopAll() {
     for (const session of this.sessions.values()) session.close();
     this.sessions.clear();
+    this.changed();
   }
 
   metrics() {

@@ -441,6 +441,48 @@ test "a session that is running out is never held back" {
     assert s.take_fragment(1001.0, .Some(4)).is_some()
 }
 
+test "a read that fails answers for that item and the session goes on" {
+    let s = server(4, true)
+    ask(mut s, .Chunk(2), 0.0)?
+    assert s.next_task() == .Some(.ReadChunk { index: 2, offset: 2 * BLOCK, length: BLOCK.to_u32() })
+    s.refuse(.Chunk(2))
+    assert s.cooking.is_none()
+    assert s.take_fragment(1000.0, .None) == .Some(room.data.failure(.Chunk(2)))
+    ask(mut s, .Chunk(3), 0.0)?
+    assert s.next_task() == .Some(.ReadChunk { index: 3, offset: 3 * BLOCK, length: BLOCK.to_u32() })
+    s.provide(.Chunk(3), Vec.filled(BLOCK, 0u8))
+    assert s.take_fragment(1000.0, .None).is_some()
+}
+
+test "a cancel forgets what was cancelled and answers the next request" {
+    let s = server(8, true)
+    ask(mut s, .Chunk(1), 0.0)?
+    ask(mut s, .Chunk(2), 0.0)?
+    assert s.next_task() is .Some(.ReadChunk { index: 1, .. })
+    ask(mut s, .Cancel, 0.0)?
+    assert s.take_cancel() && !s.take_cancel()
+    assert s.queue.is_empty() && s.cooking.is_none() && !s.has_outgoing()
+    s.provide(.Chunk(1), Vec.filled(BLOCK, 0u8))
+    assert !s.has_outgoing()
+    ask(mut s, .Chunk(1), 0.0)?
+    assert s.next_task() is .Some(.ReadChunk { index: 1, .. })
+    s.provide(.Chunk(1), Vec.filled(BLOCK, 0u8))
+    assert s.has_outgoing()
+}
+
+test "a request for something already on its way is not queued twice" {
+    let s = server(8, true)
+    ask(mut s, .Chunk(1), 0.0)?
+    ask(mut s, .Chunk(1), 0.0)?
+    assert s.queue.len() == 1
+    assert s.next_task() is .Some(.ReadChunk { index: 1, .. })
+    ask(mut s, .Chunk(1), 0.0)?
+    assert s.queue.is_empty()
+    s.provide(.Chunk(1), Vec.filled(BLOCK, 0u8))
+    ask(mut s, .Chunk(1), 0.0)?
+    assert s.queue.is_empty() && s.outgoing.len() == 1
+}
+
 priv struct FakePlayer {
     position: f64 = 0.0
     paused: bool = true

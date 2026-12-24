@@ -7,6 +7,7 @@ pub const KEEPALIVE_MS: f64 = 15_000.0
 pub const CONTROL_SILENCE_MS: f64 = 45_000.0
 pub const INITIAL_BACKOFF_MS: f64 = 1_000.0
 pub const MAX_BACKOFF_MS: f64 = 10_000.0
+pub const TAKEN_WAIT_MS: f64 = 30_000.0
 
 priv const MAX_PENDING_ACCEPTS: u64 = 8
 priv const MAX_GUESTS: u64 = room.MAX_PEOPLE - 1
@@ -103,6 +104,7 @@ pub struct HostLink {
     priv control_last_received: f64
     priv control_last_alive: f64
     priv backoff_ms: f64
+    priv taken_since: Option<f64>
     priv next_conn: u64
     priv conns: Vec<Conn>
     priv farewells: Vec<Farewell>
@@ -158,6 +160,7 @@ pub fn HostLink.new(name: str, move identity: Identity) -> HostLink needs { secu
         control_last_received: 0.0,
         control_last_alive: 0.0,
         backoff_ms: INITIAL_BACKOFF_MS,
+        taken_since: .None,
         next_conn: 1,
         conns: [],
         farewells: [],
@@ -284,13 +287,17 @@ priv fn control_reply(mut l: HostLink, reply: room.relay.Reply, now: f64, mut ev
             l.control_last_received = now
             l.control_last_alive = now
             l.backoff_ms = INITIAL_BACKOFF_MS
+            l.taken_since = .None
             events.push(.RoomCode(room.Code.from_indices(number, l.words).text()))
         }
         .Taken => {
-            l.room = .None
+            let since = l.taken_since ?? now
+            l.taken_since = .Some(since)
+            if now - since >= TAKEN_WAIT_MS { l.room = .None }
             l.control = .Closed
             l.commands.push(.CloseControl)
-            l.commands.push(.ConnectControl(now))
+            l.commands.push(.ConnectControl(now + l.backoff_ms))
+            l.backoff_ms = (l.backoff_ms * 2.0).min(MAX_BACKOFF_MS)
         }
         .Outdated(_) => {
             end_all(mut l)

@@ -250,10 +250,62 @@ test "control reconnect reclaims the room and handles taken" {
         let request = std.json.decode_bytes<room.relay.Request>(sent[0])?
         assert request is .Host { room: .Some(number), .. } && number == "4821"
         assert l.control_data(reply(.Taken), 1105.0).is_empty()
-        assert l.room().is_none()
+        assert l.room() is .Some(number) && number == "4821"
         let again = l.take_commands()
         assert again.len() == 2 && again[0] is .CloseControl
-        assert again[1] is .ConnectControl { at } && at == 1105.0
+        assert again[1] is .ConnectControl { at } && at == 3105.0
+    }
+}
+
+test "the host keeps its number while the relay says taken" {
+    provide { secure.Sodium } {
+        let l = host(.Some("4821"))?
+        let _ = hosting(mut l, 0.0)
+        assert l.control_closed(50.0) is .Some(.RelayOffline)
+        let _ = l.take_commands()
+        let now: f64 = 100.0
+        let asked: u64 = 0
+        loop {
+            l.control_open(now)
+            let sent = frames(l.take_control_output(), room.relay.MAX_CONTROL)
+            let request = std.json.decode_bytes<room.relay.Request>(sent[0])?
+            assert request is .Host { room: .Some(number), .. } && number == "4821"
+            asked += 1
+            assert l.control_data(reply(.Taken), now).is_empty()
+            if l.room().is_none() { break }
+            let commands = l.take_commands()
+            now = match commands[1] {
+                .ConnectControl { at } => at,
+                _ => 0.0,
+            }
+            assert now > 100.0
+        }
+        assert asked == 6 && now - 100.0 >= TAKEN_WAIT_MS
+        let _ = l.take_commands()
+        l.control_open(now)
+        let sent = frames(l.take_control_output(), room.relay.MAX_CONTROL)
+        let request = std.json.decode_bytes<room.relay.Request>(sent[0])?
+        assert request is .Host { room: .None, .. }
+    }
+}
+
+test "a reclaimed number clears the wait for a taken one" {
+    provide { secure.Sodium } {
+        let l = host(.Some("4821"))?
+        let _ = hosting(mut l, 0.0)
+        assert l.control_closed(50.0) is .Some(.RelayOffline)
+        let _ = l.take_commands()
+        l.control_open(100.0)
+        let _ = l.take_control_output()
+        assert l.control_data(reply(.Taken), 100.0).is_empty()
+        assert l.taken_since is .Some(_)
+        let _ = l.take_commands()
+        l.control_open(200.0)
+        let _ = l.take_control_output()
+        let events = l.control_data(reply(.Hosting("4821")), 300.0)
+        assert events.len() == 1
+        assert events[0] is .RoomCode(_)
+        assert l.taken_since.is_none()
     }
 }
 

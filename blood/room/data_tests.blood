@@ -57,6 +57,9 @@ test "empty payloads and failures are explicit" {
     assert fragment_count(0) == 1
     let empty = decode(fragment(.HashTable, b"", 0))?
     assert empty.item == .HashTable && empty.total == 0
+    let assembly = Assembly.new(.HashTable)
+    assert assembly.push(empty.clone(), 1024)? == .Some([])
+    assert (try assembly.push(empty, 1024)).is_err()
     let failed = decode(failure(.Chunk(3)))?
     assert !failed.ok && failed.item == .Chunk(3)
     assert (try decode(b"\x00\x02\x00")).is_err()

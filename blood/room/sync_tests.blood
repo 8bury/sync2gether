@@ -45,6 +45,19 @@ test "clock uncertainty stays inside the bound that presence accepts" {
     assert Presence { rtt_ms: c.rtt_ms, uncertainty_ms: c.uncertainty_ms, ..Presence.empty() }.valid()
 }
 
+test "clock ignores samples whose offset overflows f64" {
+    let c = Clock.new()
+    c.sample(1e308, -1e308, -1e308, 1e308)
+    assert c.offset_ms == .None
+    assert c.uncertainty_ms.is_finite()
+    c.sample(0.0, 100.0, 100.0, 10.0)
+    let before = c.offset_ms
+    c.sample(1e308, -1e308, -1e308, 1e308)
+    assert c.offset_ms == before
+    assert (c.offset_ms ?? 0.0).is_finite()
+    assert c.uncertainty_ms.is_finite()
+}
+
 priv fn seeks_to(c: Correction, target: f64) -> bool { c is .Seek(p) && p == target }
 
 test "proportional speed has hysteresis and large errors need persistence" {

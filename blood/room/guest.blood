@@ -326,7 +326,7 @@ priv fn guest_transition(mut g: Guest, t: Transition, now: f64) {
     let host_now = g.clock.host_now(now)
     if g.driver.prepared != .Some(t.id) {
         let early = match host_now {
-            .Some(at) => web && start > at + MIN_SCHEDULE_LEAD_MS,
+            .Some(at) => start > at + MIN_SCHEDULE_LEAD_MS,
             .None => false,
         }
         if !early { guest_failed(mut g, t.id, now) }
@@ -338,8 +338,7 @@ priv fn guest_transition(mut g: Guest, t: Transition, now: f64) {
         return
     }
     let lead = start - at
-    let earliest = if web { -LATE_START_MS } else { MIN_SCHEDULE_LEAD_MS }
-    if lead < earliest || lead > MAX_SCHEDULE_LEAD_MS {
+    if lead < -LATE_START_MS || lead > MAX_SCHEDULE_LEAD_MS {
         guest_failed(mut g, t.id, now)
         return
     }

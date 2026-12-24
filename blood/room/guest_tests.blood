@@ -178,6 +178,30 @@ test "a countdown that arrives before preparing is given a chance" {
     assert g.take_outputs().any { o => o is .Player(.Schedule { at_ms, .. }) && (at_ms - 9_000.0).abs() < 1.0 }
 }
 
+test "an app guest is given the same start tolerance as the browser" {
+    let soon = loaded_guest(false)
+    soon.clock = Clock.host()
+    soon.receive_message(.State(resume_start(4, 9_000.0)), 0.0, 0.0)
+    assert soon.driver.requested == .Some(4)
+    assert soon.driver.failed.is_none()
+
+    let late = loaded_guest(false)
+    late.clock = Clock.host()
+    late.driver.requested = .Some(5)
+    late.driver.prepared = .Some(5)
+    late.receive_message(.State(Snapshot { revision: 10, ..resume_start(5, 9_940.0) }), 10_000.0, 10_000.0)
+    assert late.driver.failed.is_none()
+    assert late.driver.scheduled == .Some(5)
+    assert late.take_outputs().any { o => o is .Player(.Schedule { at_ms, .. }) && at_ms == 10_000.0 }
+
+    let gone = loaded_guest(false)
+    gone.clock = Clock.host()
+    gone.driver.requested = .Some(6)
+    gone.driver.prepared = .Some(6)
+    gone.receive_message(.State(Snapshot { revision: 11, ..resume_start(6, 9_700.0) }), 10_000.0, 10_000.0)
+    assert gone.driver.failed == .Some(6)
+}
+
 test "a start already in the past is cancelled" {
     let g = loaded_guest(true)
     g.clock = Clock.host()

@@ -51,8 +51,8 @@ os nomes dos arquivos nem os comandos. Os PCs só precisam de TCP de saída para
 o filme não chegou e oferece **Tentar de novo**; ter o próprio arquivo sempre funciona.
 Detalhes em [Salas pela internet e relay](relay.md).
 
-Quando a sala foi aberta no navegador, ou quando alguém usa uma versão anterior à 0.9.0,
-pode ser preciso ter o próprio arquivo. O app mostra **Escolher meu arquivo** nesse caso.
+Quando alguém usa uma versão antiga do app, o filme não vai pela sala e cada um precisa do
+próprio arquivo. O app mostra **Escolher meu arquivo** nesse caso.
 
 ### Durante o filme
 
@@ -264,8 +264,7 @@ sync2gether --join 192.168.1.10:7842 --file /caminho/filme.mkv
 `--relay nome:porta`, ou a variável `SYNC2GETHER_RELAY`, troca o servidor das
 salas pela internet. Para testes locais, `--host 127.0.0.1:7842` abre uma sala com aprovação nesse
 endereço, sem consultar qualquer VPN. `--join` solicita aprovação, sem código.
-Na rede local, os dois apps precisam usar o protocolo 5. O streaming P2P entre
-apps exige uma versão posterior à 0.8.4 nos dois lados; com uma versão mais
+Na rede local, os dois apps precisam ser da mesma versão. Pela internet, com uma versão
 antiga do outro lado, cada um precisa ter o próprio arquivo.
 
 A biblioteca `libmpv.so.2` é carregada em execução. Se ela faltar, o app exibe

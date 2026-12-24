@@ -73,8 +73,8 @@ A reprodução usa o `<video>` do navegador, sem decodificação própria:
   contêineres como AVI, TS e FLV), áudio **AC-3, E-AC-3 ou DTS**, ou arquivos
   com **múltiplas faixas de áudio**, o app do anfitrião reempacota o fluxo sob
   demanda para **MP4 fragmentado (fMP4)** usando os executáveis `ffmpeg` e
-  `ffprobe` junto com o muxer compartilhado `core::remux`, **sem recodificar o
-  vídeo** e convertendo apenas o áudio incompatível para AAC estéreo. A página
+  `ffprobe` junto com `blood/reel`, o mesmo código que monta os trechos na página,
+  **sem recodificar o vídeo** e convertendo apenas o áudio incompatível para AAC estéreo. A página
   reproduz o fluxo por **Media Source Extensions (MSE)**, usa um índice de
   quadros-chave para buscar qualquer posição rapidamente e permite escolher a
   faixa de áudio no menu de faixas do player sem perder a sincronia da sala.
@@ -106,20 +106,26 @@ A página também suporta legendas via `<track>` e WebVTT:
 No modo MSE, a página baixa o filme inteiro enquanto vocês assistem. Ela mantém
 até três segmentos de cerca de 4 segundos pedidos ao mesmo tempo, e o
 anfitrião prepara o próximo segmento enquanto envia o atual, para a conexão
-não ficar parada entre um trecho e outro. O plano começa na posição atual da
-sala. Durante uma reconexão, o vídeo continua com o que já está no cache; se as
-tentativas se esgotarem, a página mantém o player aberto e tenta de novo quando a
-sala voltar. O MSE sinaliza o fim quando a reprodução chegar ao último trecho.
+não ficar parada entre um trecho e outro. Cada segmento é montado em pedaços de
+0,5 s, e a página entrega ao player cada pedaço que chega, sem esperar o segmento
+inteiro; por isso o começo e os saltos ficam rápidos mesmo em conexões lentas. O plano
+começa na posição atual da sala. Durante uma reconexão, o vídeo continua com o que já
+está no cache, e a página tenta de novo até conseguir (depois de 0,3, 1, 2 e 4 s, e então
+a cada 8 s). Um segmento que o anfitrião não consegue preparar é pulado; três seguidos
+encerram o envio com um aviso. O MSE sinaliza o fim quando a reprodução chegar ao último
+trecho.
 Trocar a faixa de áudio preserva o trecho já reproduzido e deixa os novos
 segmentos substituir o que vem adiante; os segmentos da faixa anterior são
 removidos do cache.
 
-O app do anfitrião ajusta quanto deixa pendente no canal de dados conforme a
-vazão medida: cerca de 0,75 s de dados, entre 256 KiB e 8 MiB. Um limite
-fixo de 128 KiB deixaria a vazão em uns 128 KiB por ida e volta, cerca de 5 Mbit/s com 200 ms,
-menos que um filme 1080p comum. Uma janela fixa grande atrasaria a resposta a
-uma busca em conexões lentas, porque os dados já enfileirados saem antes do
-trecho novo. A ordem é: os próximos 8 segmentos a
+Quem recebe confirma, a cada 50 ms ou 256 KiB, os bytes que chegaram e quantos segundos
+de filme tem à frente. Com isso quem envia, no app ou na página, mede a vazão e o menor
+atraso e deixa a caminho só o necessário, entre 128 KiB e 8 MiB (`blood/room/pace.blood`).
+Uma fila fixa pequena limitaria a vazão numa conexão distante: 128 KiB com 200 ms de ida e
+volta são cerca de 5 Mbit/s, menos que um filme 1080p comum. Uma fila grande atrasaria a
+resposta a um salto, porque o que já saiu chega antes do trecho novo. Sem nenhuma
+confirmação por 20 s, o envio termina e quem recebe reconecta. A ordem é: os próximos 8
+segmentos a
 partir da posição atual, depois o resto do filme até o fim, depois o que ficou
 para trás. Numa busca para um trecho que ainda não chegou, os pedidos em
 andamento são cancelados e o download recomeça na nova posição.
@@ -305,7 +311,7 @@ O código fica em:
 Testes:
 
 - `blood test page`: papéis, download, cache e protocolo do canal de dados;
-- `tests/page.sh`: a página compilada contra respostas gravadas da 0.9.0, partes de cada
+- `tests/page.sh`: a página compilada contra respostas gravadas, partes de cada
   filme iguais às do app e duas páginas numa sala pelo relay (código errado, início em
   sincronia, pausa, salto, filme recebido, queda e volta de cada lado), e as regras das
   últimas sessões;
@@ -313,7 +319,8 @@ Testes:
   troca de filme, sala acabada e **Continuar** no minuto certo;
 - `tests/web.sh`: app como anfitrião de Firefox e Chrome reais, com um MKV sintético com
   duas faixas AC-3 e legendas SRT e ASS: conversão, início em sincronia, legendas, salto,
-  troca de áudio e filme inteiro baixado.
+  troca de áudio e filme inteiro baixado; depois várias páginas na mesma sala, uma fila de
+  episódios e, no sentido contrário, uma sala aberta no navegador com o app assistindo.
 
 ## Validação
 

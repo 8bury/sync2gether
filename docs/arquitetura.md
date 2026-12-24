@@ -50,6 +50,12 @@ janela, e a imagem pronta é copiada para a janela Vulkan. A imagem é limitada 
 e o áudio ficam em outra thread, e a janela só redesenha quando há imagem nova ou
 mudança na tela, então pode ficar oculta sem travar o player.
 
+O libmpv entrega cada imagem cerca de um quadro antes da hora e diz quando ela deve
+aparecer. O app a copia para a placa assim que chega e só a troca na tela no momento
+marcado: duas texturas se revezam (`Reel`, em `app/live.blood`), e a janela dorme até a
+próxima troca (`Stage.pause`, em `app/window.blood`). O ritmo do filme não depende, assim,
+de quanto demorou desenhar ou copiar cada imagem.
+
 Com placa, a decodificação usa `hwdec=auto-safe`; se nenhum decodificador servir, o
 libmpv usa o processador. HDR e fidelidade de cor ainda precisam de validação.
 
@@ -103,16 +109,18 @@ cifrado da sala.
   congestionamento do SCTP: a perda isolada de um pacote, comum em Wi-Fi, não derruba
   mais a vazão pela metade.
 - Cada pessoa tem a própria transmissão, com início, fim e falhas independentes. Os
-  trechos convertidos ficam num cache comum (24 trechos no app, 64 MB na página), então
-  quem está no mesmo ponto recebe a mesma conversão. O envio de quem abriu a sala
+  trechos convertidos ficam num cache comum (24 trechos no app; na página, 64 MB mais 32 MB
+  por pessoa, até 256 MB), então quem está no mesmo ponto recebe a mesma conversão. O envio de quem abriu a sala
   cresce com o número de pessoas que assistem por streaming.
 - `kitchen` prepara filmes que o navegador não abre direto (MKV, áudio AC-3/E-AC-3/DTS,
   `.ts` ou várias faixas de áudio), chamando os programas `ffmpeg` e `ffprobe`: copia o
   vídeo, converte só o áudio incompatível para AAC e extrai legendas de texto (SRT, ASS,
   WebVTT, `mov_text`). Legendas em imagem são ignoradas. Sem os programas, volta ao
   envio do arquivo original.
-- `reel` monta as partes fMP4 e lê os quadros-chave do índice do arquivo, com a
-  biblioteca [remux.blood](https://github.com/8bury/remux.blood).
+- `reel` monta as partes fMP4, em pedaços de 0,5 s, e lê os quadros-chave do índice do
+  arquivo, com a biblioteca [remux.blood](https://github.com/8bury/remux.blood).
+- Os identificadores das transmissões vão até 2^53 - 1: acima disso o JavaScript arredonda
+  o número, e a página não reconheceria a própria resposta.
 
 ### Áudio contínuo no streaming para o navegador
 
@@ -127,6 +135,10 @@ arquivo. A leitura começa pelo menos 0,5 s antes do segmento, porque o MKV pode
 guardar o áudio antes do quadro-chave correspondente. `tests/kitchen.sh` compara o
 som decodificado com o do filme, inclusive nas emendas; os tempos em milissegundos
 do MKV ainda deslocam cada segmento em até 1 ms.
+
+O som que termina antes do início do filme fica de fora. No Firefox, um quadro de áudio
+que não ocupa tempo nenhum na linha do tempo faz o player descartar o vídeo até o próximo
+quadro-chave.
 
 Como proteção para anfitriões antigos e arquivos com defeito, `mse.js` salta
 buracos de até 1,5 s em segmentos que já chegaram por inteiro.

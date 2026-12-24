@@ -43,6 +43,7 @@ pub struct Desk {
     priv notice_seen: Option<str>
     priv notice_until: f64
     priv local_media: Option<LocalMedia>
+    priv film_keys: Vec<f64>
     priv leftover: bool
     priv next_id: u64
     priv stream: StreamDesk
@@ -88,6 +89,7 @@ pub fn Desk.new(language: words.Language, seed: u64) -> Desk {
         notice_seen: .None,
         notice_until: 0.0,
         local_media: .None,
+        film_keys: [],
         leftover: false,
         next_id: seed | 1,
         stream: StreamDesk {},

@@ -202,3 +202,46 @@ test "a guest asks for the film as soon as the host has it" {
     assert d.view.stream.active
     assert d.streams.any { order => order is .Offer { .. } }
 }
+
+priv fn asked_keys(d: Desk) -> Option<(str, u64)> {
+    let last: Option<(str, u64)> = .None
+    for job in d.files { if job is .ListKeys { path, generation } { last = .Some((path.clone(), generation)) } }
+    last
+}
+
+test "jumps land where a picture starts once the film told where" {
+    let d = chosen("aurora.mkv")
+    assert asked_keys(d) == .Some(("/films/aurora.mkv", d.generation))
+    plays(mut d, 0.0, false)
+    d.command(.Control(.Seek(1000.0)))
+    assert d.host.snapshot is .Some(state) && state.position == 1000.0
+    d.filed(.Keys { generation: d.generation + 1, keys: [0.0, 1995.0] })
+    d.command(.Control(.Seek(2000.0)))
+    assert d.host.snapshot is .Some(state) && state.position == 2000.0
+    d.filed(.Keys { generation: d.generation, keys: [0.0, 2995.0, 3010.0] })
+    d.command(.Control(.Seek(3000.0)))
+    assert d.host.snapshot is .Some(state) && state.position == 2995.0 + room.KEY_NUDGE
+}
+
+test "a film that is already open lends its pictures to a new room" {
+    let d = Desk.new(.En, 7)
+    d.open(.Some("/films/aurora.mkv"))
+    load_film(mut d, "aurora.mkv")
+    d.filed(.Keys { generation: d.generation, keys: [0.0, 2995.0] })
+    plays(mut d, 0.0, false)
+    d.begin_host()
+    d.command(.Control(.Seek(3000.0)))
+    assert d.host.snapshot is .Some(state) && state.position == 2995.0 + room.KEY_NUDGE
+}
+
+test "continuing starts at the picture before the saved minute" {
+    let d = Desk.new(.En, 7)
+    d.use_sittings([sitting(3, "aurora.mkv", 4360.0)])
+    d.command(.ContinueSitting { id: 3, relay: RELAY })
+    d.filed(.Found { scan: last_search(d).0, wanted: .None, files: [on_disk("aurora.mkv")] })
+    load_film(mut d, "aurora.mkv")
+    d.filed(.Keys { generation: d.generation, keys: [0.0, 4352.0, 4361.0] })
+    plays(mut d, 0.0, false)
+    assert d.view.resumed_from == .Some(4352.0 + room.KEY_NUDGE)
+    assert d.host.snapshot is .Some(state) && state.position == 4352.0 + room.KEY_NUDGE
+}

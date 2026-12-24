@@ -127,6 +127,6 @@ pub fn run(work: Work, places: Places, cancelled: std.sync.Atomic<u64>, say: |de
             if places.config is .Some(dir) { let _ = try save_preferences(dir, language, name) }
         },
         .SaveSittings { sittings, at } => { if places.config is .Some(dir) { let _ = try save_sittings(dir, sittings, at) } },
-        .CancelIdentify | .Hash { .. } | .Warm(_) => {},
+        .CancelIdentify | .Hash { .. } | .Warm(_) | .ListKeys { .. } => {},
     }
 }

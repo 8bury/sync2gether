@@ -169,8 +169,9 @@ priv fn resume(mut d: Desk) {
     if !d.host.session.has_film() || d.view.player.status.duration <= 0.0 { return }
     d.table.resume_at = .None
     if at <= 0.0 || at >= d.view.player.status.duration { return }
-    d.view.resumed_from = .Some(at)
-    d.control(.Seek(at))
+    let place = d.host.session.key_before(at)
+    d.view.resumed_from = .Some(place)
+    d.control(.Seek(place))
 }
 
 pub fn Desk.note_sitting(mut d: Desk) {

@@ -13,6 +13,9 @@ pub const GROUP_WAIT_MS: f64 = 4_000.0
 pub const NEWCOMER_WAIT_MS: f64 = 8_000.0
 pub const WAIT_AGAIN_MS: f64 = 180_000.0
 pub const TOGETHER_SECS: f64 = 1.0
+pub const KEY_NUDGE: f64 = 0.05
+pub const KEY_REACH: f64 = 8.0
+priv const KEY_SHARE: f64 = 0.25
 
 pub struct Seat {
     pub id: u64
@@ -40,6 +43,7 @@ pub struct Session {
     pub name: str = ""
     pub seats: Vec<Seat> = []
     pub switching: bool = false
+    pub keys: Vec<f64> = []
     priv moods: Vec<Mood> = []
     priv host_prepared: bool = false
     priv prepare_since: f64 = 0.0
@@ -137,6 +141,29 @@ priv fn accepts(s: Session, command: Control, now: f64) -> bool {
     }
 }
 
+priv fn just_after(key: f64) -> f64 { if key <= 0.0 { 0.0 } else { key + KEY_NUDGE } }
+
+pub fn Session.key_before(s: Session, target: f64) -> f64 {
+    let next = std.slice.partition_point(s.keys, |key| just_after(key) <= target)
+    if next == 0 { target } else { just_after(s.keys[next - 1]) }
+}
+
+priv fn landing(s: Session, from: f64, target: f64) -> f64 {
+    let last = (s.state.host.duration - END_SLACK).max(0.0)
+    let wanted = target.min(last)
+    let next = std.slice.partition_point(s.keys, |key| key < wanted)
+    let best: Option<f64> = .None
+    let reach = ((wanted - from).abs() * KEY_SHARE).min(KEY_REACH)
+    for at in (if next == 0 { 0 } else { next - 1 })..std.num.min(next + 1, s.keys.len()) {
+        let off = (s.keys[at] - wanted).abs()
+        let place = just_after(s.keys[at])
+        if off > reach || place > last { continue }
+        if best is .Some(known) && (known - wanted).abs() <= (place - wanted).abs() { continue }
+        best = .Some(place)
+    }
+    best ?? wanted
+}
+
 pub fn Session.apply(mut s: Session, command: Control, now: f64) -> bool {
     if !accepts(s, command, now) { return false }
     let position = s.position(now)
@@ -145,7 +172,7 @@ pub fn Session.apply(mut s: Session, command: Control, now: f64) -> bool {
         .None => !s.state.paused || s.state.waiting_buffer,
     }
     s.state.position = match command {
-        .Seek(target) => target.min((s.state.host.duration - END_SLACK).max(0.0)),
+        .Seek(target) => landing(s, position, target),
         .Play | .Pause => position,
     }
     s.state.host_ms = now

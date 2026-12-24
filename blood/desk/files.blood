@@ -97,7 +97,9 @@ pub fn Desk.activate(mut d: Desk, file: Identified, name: str) {
     }
     d.view.file = .Some(name.clone())
     d.view.player = Playing {}
+    d.film_keys = []
     d.player.push(PlayerOrder.Load { path: file.path.clone(), generation: d.generation })
+    d.files.push(FileJob.ListKeys { path: file.path.clone(), generation: d.generation })
 }
 
 priv fn another_film(d: Desk, media: room.Media) -> bool {
@@ -136,6 +138,11 @@ priv fn aside(mut d: Desk, news: FileNews) {
         .HashProgress { job, verification } => d.hash_progress(job, verification),
         .Hashed { job, file } => d.hashed(job, file),
         .Written { id, path } => d.caption_written(id, path),
+        .Keys { generation, keys } => {
+            if generation != d.generation { return }
+            d.film_keys = keys.clone()
+            if d.view.role is .Host { d.host.use_keys(keys.clone()) }
+        },
         _ => d.subtitled(news),
     }
 }

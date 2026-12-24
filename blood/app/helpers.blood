@@ -3,6 +3,11 @@ namespace app
 pub fn file_work(w: Wires, work: std.sync.Channel<jobs.Work>, places: jobs.Places) needs { dialog.Portal, std.sys.Fs, std.sys.Clock } {
     while true {
         let next = work.recv() catch { _ => return }
+        if next.job is .ListKeys { path, generation } {
+            let _ = w.filed.try_send(desk.FileNews.Keys { generation, keys: kitchen.quick_keys(path) })
+            w.ring()
+            continue
+        }
         jobs.run(next, places, w.dismissed) { news =>
             let _ = w.filed.try_send(news.clone())
             w.ring()

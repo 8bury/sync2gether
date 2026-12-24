@@ -266,6 +266,7 @@ priv fn stream_ready(mut d: Desk, url: str, media: room.Media, name: str, digest
     d.view.stream = telemetry.clone()
     d.cancel_open()
     d.local_media = .None
+    d.film_keys = []
     d.reset_operation()
     d.new_generation()
     d.view.file = .Some(name.clone())

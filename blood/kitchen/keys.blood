@@ -1,0 +1,29 @@
+namespace kitchen
+
+priv const OPENING_PACKETS: u64 = 64
+
+priv fn beginning(media: remux.Media, picture: u64) -> Option<f64> needs { remux.Source } {
+    let packets = media.packets()
+    let first: Option<f64> = .None
+    for _ in 0..(if media.container is .Mp4 { OPENING_PACKETS } else { 1 }) {
+        let .Ok(.Some(packet)) = try packets.next(media) else { break }
+        let kind = media.tracks[packet.track].kind
+        if packet.track != picture && !(kind is .Audio) && media.container is .Mp4 { continue }
+        let at = media.tracks[packet.track].time_base.seconds(packet.pts)
+        first = .Some(std.num.min(first ?? at, at))
+    }
+    first
+}
+
+priv fn listed_keys() -> Vec<f64> needs { remux.Source } fails { remux.Error } {
+    let media = remux.open()?
+    let .Some(found) = media.tracks.find_index { track => track.kind is .Video } else { return [] }
+    let marks = media.indexed_keyframes(found) ?? return []
+    let zero = std.num.max(beginning(media, found) ?? 0.0, 0.0)
+    marks.map { mark => std.num.max(media.tracks[found].time_base.seconds(mark) - zero, 0.0) }
+}
+
+pub fn quick_keys(path: str) -> Vec<f64> needs { std.sys.Fs } {
+    let found: Option<Vec<f64>> = try { provide { remux.file.OnDisk(path) } { listed_keys()? } }
+    found ?? []
+}

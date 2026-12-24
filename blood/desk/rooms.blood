@@ -28,6 +28,7 @@ priv fn drop_leftover(mut d: Desk) {
     if d.leftover {
         d.unload_movie()
         d.local_media = .None
+        d.film_keys = []
     }
     d.leftover = false
 }
@@ -84,6 +85,7 @@ pub fn Desk.begin_host(mut d: Desk) {
     d.view.role = .Host
     d.host = room.Host.new(d.view.player.status.position, d.now)
     d.host.session.name = d.name.clone()
+    d.host.use_keys(d.film_keys.clone())
     d.feed_host()
     if d.view.player.status.loaded {
         d.host.player_status(d.view.player.status, d.now)

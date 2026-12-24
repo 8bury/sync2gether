@@ -133,6 +133,8 @@ pub fn Host.set_generation(mut h: Host, generation: u64) {
 
 pub fn Host.reset_buffer_latch(mut h: Host) { h.buffer.reset() }
 
+pub fn Host.use_keys(mut h: Host, move keys: Vec<f64>) { h.session.keys = move keys }
+
 pub fn Host.begin_loading(mut h: Host, generation: u64, now: f64) {
     h.generation = generation
     h.player_failed = false
@@ -140,6 +142,7 @@ pub fn Host.begin_loading(mut h: Host, generation: u64, now: f64) {
     h.buffer.reset()
     h.control(.Pause, 0, now)
     h.reset_operation(now)
+    h.session.keys = []
     h.presence.ready = false
     h.presence.media = .None
     h.presence.file_name = .None
@@ -151,6 +154,7 @@ pub fn Host.set_media_loaded(mut h: Host, move media: Media, now: f64) {
     let _ = h.session.apply(.Pause, now)
     h.session.state.position = 0.0
     h.session.state.host_ms = now
+    h.session.keys = []
     h.reset_operation(now)
     h.player_failed = false
     h.presence.media = .Some(move media)

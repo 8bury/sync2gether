@@ -334,6 +334,7 @@ pub enum FileJob {
     WriteSubtitle { id: u64, text: str }
     RemoveFile(str)
     Warm(str)
+    ListKeys { path: str, generation: u64 }
     CancelIdentify
     LoadSubtitle { path: Option<str>, id: u64 }
     ExtractSubtitle { track: u8, id: u64 }
@@ -378,6 +379,7 @@ pub enum FileNews {
     HashProgress { job: u64, verification: room.Verification }
     Hashed { job: u64, file: Option<Identified> }
     Written { id: u64, path: Option<str> }
+    Keys { generation: u64, keys: Vec<f64> }
 }
 
 pub struct CacheStats {

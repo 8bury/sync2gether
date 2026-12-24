@@ -15,6 +15,7 @@ pub struct ShelfFile {
     pub subtitle: Option<str> = .None
     pub identity: Option<Identity> = .None
     pub failed: bool = false
+    pub fails: u64 = 0
     pub wanted: Option<u64> = .None
 }
 
@@ -75,6 +76,7 @@ pub fn Shelf.remember(mut s: Shelf, file: Identified) {
         s.files[at].identity = .Some(identity)
         s.files[at].stamp = file.stamp
         s.files[at].failed = false
+        s.files[at].fails = 0
     }
 }
 
@@ -166,6 +168,7 @@ pub fn Desk.hashed(mut d: Desk, id: u64, found: Option<Identified>) {
     let .Some(at) = d.shelf.at(job.key) else { return }
     d.shelf.files[at].failed = found.is_none()
     if found is .Some(file) {
+        d.shelf.files[at].fails = 0
         d.shelf.files[at].stamp = file.stamp
         d.shelf.files[at].identity = .Some(Identity { media: file.media.clone(), hashes: file.hashes.clone() })
     }

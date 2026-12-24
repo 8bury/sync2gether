@@ -71,6 +71,42 @@ test "going to the next episode opens its file and keeps its identity for later"
     assert d.presence.media == .Some(media_of("a", 10))
 }
 
+test "an episode that failed to open once is tried again when it is clicked" {
+    let d = host_with_queue()
+    verify(mut d, verified("a", "E1.mkv", 10), "E1.mkv")
+    let second = d.host.episodes.entries[1].episode.id
+    d.play_episode(second)
+    d.filed(.Unidentified { generation: d.generation, fault: .Unreadable })
+    assert !d.switching_episode()
+    d.files.clear()
+    d.play_episode(second)
+    assert d.switching_episode()
+    assert d.files.any { f => f is .Identify { path, .. } && path == .Some("/s/E2.mkv") }
+    verify(mut d, verified("b", "E2.mkv", 20), "E2.mkv")
+    assert last_load(d) == .Some("/s/E2.mkv")
+    d.refresh()
+    assert d.view.episodes is .Some(shown) && shown.rows[1].copy == .Some(.Ready) && shown.current() == .Some(1)
+}
+
+test "an episode refused twice is skipped by the queue and still tried by a click" {
+    let d = host_with_queue()
+    verify(mut d, verified("a", "E1.mkv", 10), "E1.mkv")
+    let second = d.host.episodes.entries[1].episode.id
+    let third = d.host.episodes.entries[2].episode.id
+    d.play_episode(second)
+    d.filed(.Unidentified { generation: d.generation, fault: .Unreadable })
+    d.play_episode(second)
+    d.filed(.Unidentified { generation: d.generation, fault: .Unreadable })
+    assert d.host.episodes.next() == .Some(third)
+    d.files.clear()
+    d.play_episode(second)
+    assert d.files.any { f => f is .Identify { path, .. } && path == .Some("/s/E2.mkv") }
+    verify(mut d, verified("b", "E2.mkv", 20), "E2.mkv")
+    assert last_load(d) == .Some("/s/E2.mkv")
+    d.refresh()
+    assert d.view.episodes is .Some(shown) && shown.current() == .Some(1) && shown.rows[1].copy == .Some(.Ready)
+}
+
 test "an episode that cannot be opened is marked and leaves the switch" {
     let d = host_with_queue()
     verify(mut d, verified("a", "E1.mkv", 10), "E1.mkv")

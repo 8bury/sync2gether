@@ -1,0 +1,401 @@
+diff --git a/usrsctplib/netinet/sctp_cc_functions.c b/usrsctplib/netinet/sctp_cc_functions.c
+index 176338a..3802f89 100755
+--- a/usrsctplib/netinet/sctp_cc_functions.c
++++ b/usrsctplib/netinet/sctp_cc_functions.c
+@@ -2394,6 +2394,304 @@ sctp_htcp_cwnd_update_after_ecn_echo(struct sctp_tcb *stcb,
+ 	}
+ }
+ 
++/*
++ * Steady: congestion control for one long transfer that must not stall.
++ * The window follows the measured delivery rate and the shortest round trip,
++ * with a little room to find more bandwidth. A lost packet alone changes
++ * nothing; only a round that loses a real share of its packets does.
++ */
++#define STEADY_ROOM_US 40000		/* standing queue allowed on top of the path */
++#define STEADY_REST_EVERY_US 10000000	/* how often the shortest round trip is measured again */
++#define STEADY_SHORT_ROUND_US 8000
++#define STEADY_BURST_US 5000
++#define STEADY_QUEUE_US 15000		/* a round trip this much longer means the path is full */
++#define STEADY_SAMPLES 8
++#define STEADY_LOSS_PERCENT 8
++#define STEADY_MIN_LOST 6
++#define STEADY_MIN_CHUNKS 8
++#define STEADY_MAX_WINDOW 0x3fffffff
++#define STEADY_CROWDED_US 20000		/* longer than our own queue by this much: somebody else fills it */
++#define STEADY_CROWDED_ROUNDS 3
++#define STEADY_RIVAL_CHUNKS 24		/* growth per second next to somebody else */
++
++static uint64_t
++sctp_steady_now(void)
++{
++	struct timeval now;
++
++	SCTP_GETPTIME_TIMEVAL(&now);
++	return ((uint64_t)now.tv_sec * 1000000 + (uint64_t)now.tv_usec);
++}
++
++static uint32_t
++sctp_steady_window(struct sctp_nets *net)
++{
++	struct steady_cc *s = &net->cc_mod.steady;
++	uint64_t least = (uint64_t)net->mtu * STEADY_MIN_CHUNKS;
++	uint64_t window;
++
++	if (s->rival > 0) {
++		window = s->best * (s->floor + s->floor / 4 + STEADY_ROOM_US) / 1000000;
++		if (window < s->rival) {
++			window = s->rival;
++		}
++		if (s->resting) {
++			window = s->best * (s->floor / 2) / 1000000;
++		}
++	} else if (s->starting) {
++		window = s->best * (s->shortest * 2 + STEADY_ROOM_US) / 1000000;
++		least *= 8;
++	} else if (s->resting) {
++		window = s->best * (s->shortest / 2) / 1000000;
++	} else {
++		window = s->best * (s->shortest + s->shortest / 4 + STEADY_ROOM_US) / 1000000;
++	}
++	if ((s->ceiling > 0) && (window > s->ceiling)) {
++		window = s->ceiling;
++	}
++	if (window < least) {
++		window = least;
++	}
++	return ((window > STEADY_MAX_WINDOW) ? STEADY_MAX_WINDOW : (uint32_t)window);
++}
++
++static void
++sctp_steady_set_initial_cc_param(struct sctp_tcb *stcb, struct sctp_nets *net)
++{
++	sctp_set_initial_cc_param(stcb, net);
++	net->cwnd = max(net->cwnd, (net->mtu - sizeof(struct sctphdr)) * SCTP_BASE_SYSCTL(sctp_initial_cwnd));
++	net->ssthresh = STEADY_MAX_WINDOW;
++	stcb->asoc.use_precise_time = 1;
++	memset(&net->cc_mod.steady, 0, sizeof(net->cc_mod.steady));
++	net->cc_mod.steady.starting = 1;
++	net->cc_mod.steady.window = net->cwnd;
++	net->cc_mod.steady.round_tsn = stcb->asoc.sending_seq;
++}
++
++static void
++sctp_steady_tsn_acknowledged(struct sctp_nets *net, struct sctp_tmit_chunk *tp1)
++{
++	struct steady_cc *s = &net->cc_mod.steady;
++	uint64_t now, sent, trip;
++
++	s->round_bytes += tp1->send_size;
++	if (SCTP_TSN_GE(tp1->rec.data.tsn, s->round_tsn)) {
++		s->round_over = 1;
++	}
++	if (tp1->snd_count != 1) {
++		return;
++	}
++	now = sctp_steady_now();
++	sent = (uint64_t)tp1->sent_rcv_time.tv_sec * 1000000 + (uint64_t)tp1->sent_rcv_time.tv_usec;
++	if (now <= sent) {
++		return;
++	}
++	if ((s->sent_first == 0) || (sent < s->sent_first)) {
++		s->sent_first = sent;
++	}
++	if (sent > s->sent_last) {
++		s->sent_last = sent;
++	}
++	trip = now - sent;
++	s->round_trips++;
++	if ((s->round_trip == 0) || (trip < s->round_trip)) {
++		s->round_trip = trip;
++	}
++	if ((s->shortest == 0) || (trip <= s->shortest)) {
++		s->shortest = trip;
++		s->shortest_at = now;
++	}
++	if ((s->floor == 0) || (trip < s->floor)) {
++		s->floor = trip;
++	}
++	if ((s->resting == 2) && SCTP_TSN_GE(tp1->rec.data.tsn, s->rest_tsn)) {
++		s->shortest = trip;
++		s->shortest_at = now;
++		s->resting = 0;
++	}
++}
++
++static void
++sctp_steady_round(struct sctp_association *asoc, struct sctp_nets *net, uint64_t now)
++{
++	struct steady_cc *s = &net->cc_mod.steady;
++	uint64_t elapsed = (now > s->round_began) ? now - s->round_began : STEADY_SHORT_ROUND_US;
++	uint64_t lost = (uint64_t)s->round_lost * net->mtu;
++	uint64_t rate;
++	uint8_t i;
++
++	/* Acknowledgements can arrive in a bunch, but no faster than the data was sent. */
++	if (s->sent_last - s->sent_first > elapsed) {
++		elapsed = s->sent_last - s->sent_first;
++	}
++	rate = s->round_bytes * 1000000 / elapsed;
++	if ((s->round_lost >= STEADY_MIN_LOST) && (lost * 100 > (s->round_bytes + lost) * STEADY_LOSS_PERCENT)) {
++		uint64_t held = rate * max(s->round_trip, s->shortest) / 1000000;
++
++		held = min(held - held / 10, STEADY_MAX_WINDOW);
++		s->ceiling = max((uint32_t)held, net->mtu * STEADY_MIN_CHUNKS);
++		s->starting = 0;
++	} else if (s->ceiling > 0) {
++		s->ceiling += max(net->mtu, s->ceiling / 16);
++		if (s->ceiling > STEADY_MAX_WINDOW) {
++			s->ceiling = 0;
++		}
++	}
++	/*
++	 * A queue longer than the one this window can build belongs to somebody
++	 * else. Yielding to it would starve the transfer, so take a share the way
++	 * they do: grow slowly, give up a part when something is lost.
++	 */
++	if (s->round_trip > s->floor + s->floor / 4 + STEADY_ROOM_US + STEADY_CROWDED_US) {
++		if (s->crowded < STEADY_CROWDED_ROUNDS) {
++			s->crowded++;
++		} else if (s->rival == 0) {
++			s->rival = s->window;
++			s->rival_cut = 0;
++			s->starting = 0;
++		} else if (s->round_lost > 0) {
++			s->rival = max(s->rival - s->rival / 5, net->mtu * STEADY_MIN_CHUNKS);
++			s->rival_cut = 1;
++		} else if (!s->idle && !s->resting) {
++			uint64_t growth = (uint64_t)net->mtu * STEADY_RIVAL_CHUNKS + s->rival / (s->rival_cut ? 50 : 3);
++
++			s->rival += (uint32_t)(growth * min(elapsed, 1000000) / 1000000);
++		}
++	} else if (s->round_trips > 0) {
++		s->crowded = 0;
++		s->rival = 0;
++	}
++	if (s->starting && !s->idle) {
++		if (rate > s->best + s->best / 4) {
++			s->flat = 0;
++		} else if (++s->flat >= 3) {
++			s->starting = 0;
++		}
++	}
++	if ((!s->idle && !s->resting) || (rate >= s->best)) {
++		s->rates[s->slot] = rate;
++		s->slot = (s->slot + 1) % STEADY_ROUNDS;
++		s->best = 0;
++		for (i = 0; i < STEADY_ROUNDS; i++) {
++			if (s->rates[i] > s->best) {
++				s->best = s->rates[i];
++			}
++		}
++	}
++	if ((s->resting == 0) && !s->starting && !s->idle && (now - s->shortest_at > STEADY_REST_EVERY_US)) {
++		s->resting = 1;
++	}
++	s->round_began = now;
++	s->round_tsn = asoc->sending_seq;
++	s->round_bytes = 0;
++	s->round_lost = 0;
++	s->round_over = 0;
++	s->idle = 0;
++	s->sent_first = 0;
++	s->sent_last = 0;
++	s->round_trip = 0;
++	s->round_trips = 0;
++}
++
++static void
++sctp_steady_after_sack(struct sctp_tcb *stcb, struct sctp_association *asoc,
++                       int accum_moved SCTP_UNUSED, int reneged_all SCTP_UNUSED, int will_exit SCTP_UNUSED)
++{
++	struct sctp_nets *net;
++	uint64_t now = sctp_steady_now();
++
++	TAILQ_FOREACH(net, &asoc->nets, sctp_next) {
++		struct steady_cc *s = &net->cc_mod.steady;
++		uint32_t window;
++
++		if (net->net_ack == 0) {
++			continue;
++		}
++		/*
++		 * Repairing a loss takes two round trips, longer than the timer.
++		 * While anything is acknowledged the path works, so keep it from firing.
++		 */
++		if ((now < s->alive_at) || (now - s->alive_at > s->shortest / 8)) {
++			s->alive_at = now;
++			sctp_timer_stop(SCTP_TIMER_TYPE_SEND, stcb->sctp_ep, stcb, net,
++			                SCTP_FROM_SCTP_CC_FUNCTIONS + SCTP_LOC_1);
++			if (net->flight_size > 0) {
++				sctp_timer_start(SCTP_TIMER_TYPE_SEND, stcb->sctp_ep, stcb, net);
++			}
++		}
++		if (asoc->total_output_queue_size <= asoc->total_flight + net->mtu) {
++			s->idle = 1;
++		}
++		if (s->round_began == 0) {
++			s->round_began = now;
++			s->round_bytes = 0;
++			s->round_tsn = asoc->sending_seq;
++			s->round_over = 0;
++		} else if (s->round_over && ((now < s->round_began) || (now - s->round_began >= STEADY_SHORT_ROUND_US))) {
++			sctp_steady_round(asoc, net, now);
++		}
++		if (s->starting && (s->round_trips >= STEADY_SAMPLES) &&
++		    (s->round_trip > s->shortest + max(s->shortest / 8, STEADY_QUEUE_US))) {
++			s->starting = 0;
++		}
++		window = sctp_steady_window(net);
++		if ((s->resting == 1) && (net->flight_size <= window + net->mtu)) {
++			s->resting = 2;
++			s->rest_tsn = asoc->sending_seq;
++		}
++		s->window = min(s->window + net->net_ack, window);
++		net->cwnd = s->window;
++		sctp_enforce_cwnd_limit(asoc, net);
++	}
++}
++
++static void
++sctp_steady_after_fr(struct sctp_tcb *stcb SCTP_UNUSED, struct sctp_association *asoc)
++{
++	struct sctp_nets *net;
++
++	TAILQ_FOREACH(net, &asoc->nets, sctp_next) {
++		struct steady_cc *s = &net->cc_mod.steady;
++
++		s->round_lost += net->net_ack;
++	}
++}
++
++static void
++sctp_steady_after_timeout(struct sctp_tcb *stcb SCTP_UNUSED, struct sctp_nets *net)
++{
++	net->cwnd = net->mtu * 4;
++	net->cc_mod.steady.window = net->cwnd;
++	net->cc_mod.steady.resting = 0;
++	net->cc_mod.steady.idle = 1;
++}
++
++/*
++ * When a hole is filled a large part of the window opens at once. Sending it
++ * at twice the rate of the path, instead of all together, keeps the buffers of
++ * the routers from overflowing.
++ */
++static void
++sctp_steady_after_output(struct sctp_tcb *stcb SCTP_UNUSED, struct sctp_nets *net, int burst_limit)
++{
++	struct steady_cc *s = &net->cc_mod.steady;
++	uint64_t now = sctp_steady_now();
++	uint64_t since = (now > s->output_at) ? now - s->output_at : 0;
++	uint64_t allowed;
++
++	s->output_at = now;
++	if (s->starting) {
++		return;
++	}
++	if (since > STEADY_BURST_US) {
++		since = STEADY_BURST_US;
++	}
++	allowed = (uint64_t)net->mtu * (uint64_t)burst_limit / 4 + s->best * 2 * since / 1000000;
++	if ((uint64_t)net->flight_size + allowed < net->cwnd) {
++		net->cwnd = net->flight_size + (uint32_t)allowed;
++	}
++}
++
+ const struct sctp_cc_functions sctp_cc_functions[] = {
+ {
+ #if defined(_WIN32) && !defined(__MINGW32__)
+@@ -2475,20 +2773,15 @@ const struct sctp_cc_functions sctp_cc_functions[] = {
+ 	sctp_cwnd_rtcc_socket_option,
+ 	sctp_rtt_rtcc_calculated
+ #else
+-	.sctp_set_initial_cc_param = sctp_set_rtcc_initial_cc_param,
+-	.sctp_cwnd_update_after_sack = sctp_cwnd_update_rtcc_after_sack,
++	.sctp_set_initial_cc_param = sctp_steady_set_initial_cc_param,
++	.sctp_cwnd_update_after_sack = sctp_steady_after_sack,
+ 	.sctp_cwnd_update_exit_pf = sctp_cwnd_update_exit_pf_common,
+-	.sctp_cwnd_update_after_fr = sctp_cwnd_update_after_fr,
+-	.sctp_cwnd_update_after_timeout = sctp_cwnd_update_after_timeout,
+-	.sctp_cwnd_update_after_ecn_echo = sctp_cwnd_update_rtcc_after_ecn_echo,
++	.sctp_cwnd_update_after_fr = sctp_steady_after_fr,
++	.sctp_cwnd_update_after_timeout = sctp_steady_after_timeout,
++	.sctp_cwnd_update_after_ecn_echo = sctp_cwnd_update_after_ecn_echo,
+ 	.sctp_cwnd_update_after_packet_dropped = sctp_cwnd_update_after_packet_dropped,
+-	.sctp_cwnd_update_after_output = sctp_cwnd_update_after_output,
+-	.sctp_cwnd_update_packet_transmitted = sctp_cwnd_update_rtcc_packet_transmitted,
+-	.sctp_cwnd_update_tsn_acknowledged = sctp_cwnd_update_rtcc_tsn_acknowledged,
+-	.sctp_cwnd_new_transmission_begins = sctp_cwnd_new_rtcc_transmission_begins,
+-	.sctp_cwnd_prepare_net_for_sack = sctp_cwnd_prepare_rtcc_net_for_sack,
+-	.sctp_cwnd_socket_option = sctp_cwnd_rtcc_socket_option,
+-	.sctp_rtt_calculated = sctp_rtt_rtcc_calculated
++	.sctp_cwnd_update_after_output = sctp_steady_after_output,
++	.sctp_cwnd_update_tsn_acknowledged = sctp_steady_tsn_acknowledged
+ #endif
+ }
+ };
+diff --git a/usrsctplib/netinet/sctp_structs.h b/usrsctplib/netinet/sctp_structs.h
+index 894137a..97964fc 100755
+--- a/usrsctplib/netinet/sctp_structs.h
++++ b/usrsctplib/netinet/sctp_structs.h
+@@ -305,6 +305,38 @@ struct rtcc_cc {
+ 	uint8_t  last_inst_ind; /* Last saved inst indication */
+ };
+ 
++#define STEADY_ROUNDS 10
++
++struct steady_cc {
++	uint64_t rates[STEADY_ROUNDS];	/* delivery rate of the last rounds, bytes per second */
++	uint64_t best;			/* the highest of them */
++	uint64_t round_began;		/* all times are in microseconds */
++	uint64_t round_bytes;		/* delivered in this round */
++	uint64_t shortest;		/* shortest round trip */
++	uint64_t shortest_at;
++	uint64_t floor;			/* the shortest ever */
++	uint64_t round_trip;		/* shortest round trip in this round */
++	uint64_t sent_first;		/* when the oldest and the newest chunk of this round were sent */
++	uint64_t sent_last;
++	uint64_t output_at;		/* when data was last offered to the path */
++	uint64_t alive_at;		/* when the retransmission timer was restarted */
++	uint32_t round_tsn;		/* the round ends when this one is acknowledged */
++	uint32_t rest_tsn;
++	uint32_t round_trips;		/* how many were measured in this round */
++	uint32_t round_lost;		/* chunks */
++	uint32_t window;		/* the window without the limit on bursts */
++	uint32_t ceiling;		/* window that overflowed the path, 0 when unknown */
++	uint32_t rival;			/* window next to somebody else's queue, 0 when alone */
++	uint8_t rival_cut;		/* that window has lost something already */
++	uint8_t crowded;
++	uint8_t round_over;
++	uint8_t slot;
++	uint8_t flat;			/* rounds without growth */
++	uint8_t starting;
++	uint8_t idle;			/* the sender had nothing to send during this round */
++	uint8_t resting;		/* 1 waiting for the queue to drain, 2 measuring */
++};
++
+ struct sctp_nets {
+ 	TAILQ_ENTRY(sctp_nets) sctp_next;	/* next link */
+ 
+@@ -342,6 +374,7 @@ struct sctp_nets {
+ 	union cc_control_data {
+ 		struct htcp htcp_ca; 	/* JRS - struct used in HTCP algorithm */
+ 		struct rtcc_cc rtcc;    /* rtcc module cc stuff  */
++		struct steady_cc steady;
+ 	} cc_mod;
+ 	int ref_count;
+ 
+diff --git a/usrsctplib/netinet/sctp_sysctl.h b/usrsctplib/netinet/sctp_sysctl.h
+index fb77a3a..7c0d267 100755
+--- a/usrsctplib/netinet/sctp_sysctl.h
++++ b/usrsctplib/netinet/sctp_sysctl.h
+@@ -462,7 +462,7 @@ struct sctp_sysctl {
+ /* JRS - default congestion control module sysctl */
+ #define SCTPCTL_DEFAULT_CC_MODULE_DESC		"Default congestion control module"
+ #define SCTPCTL_DEFAULT_CC_MODULE_MIN		0
+-#define SCTPCTL_DEFAULT_CC_MODULE_MAX		2
++#define SCTPCTL_DEFAULT_CC_MODULE_MAX		3
+ #define SCTPCTL_DEFAULT_CC_MODULE_DEFAULT	0
+ 
+ /* RS - default stream scheduling module sysctl */

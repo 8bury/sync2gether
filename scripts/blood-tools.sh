@@ -1,5 +1,6 @@
 # Uso: source scripts/blood-tools.sh [app]
-# Põe no PATH o Blood fixado e, com "app", o wgpu-native e o libdatachannel.
+# Põe no PATH o Blood fixado e, com "app", o wgpu-native e o libdatachannel, que é
+# compilado aqui com o controle de velocidade de blood/rtc/steady.patch.
 # Baixa para .cache/blood-tools o que faltar, sempre conferindo o conteúdo.
 blood_version=0.0.20
 wgpu_version=v29.0.1.1
@@ -7,7 +8,8 @@ datachannel_version=v0.24.5
 tools_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 tools_dir=$tools_root/.cache/blood-tools
 tools_wgpu_home=$tools_dir/wgpu-$wgpu_version
-tools_channel_home=$tools_dir/datachannel-$datachannel_version
+tools_channel_patch=$tools_root/blood/rtc/steady.patch
+tools_channel_home=$tools_dir/datachannel-$datachannel_version-$(sha256sum "$tools_channel_patch" | cut -c1-12)
 
 tools_fetch() {
   local url=$1 sum=$2 file=$3
@@ -69,7 +71,7 @@ tools_wgpu() {
 
 tools_datachannel() {
   local home=$tools_channel_home
-  [[ -e /usr/include/rtc/rtc.h || -f $home/lib/libdatachannel.so ]] && return
+  [[ -f $home/LICENSE ]] && return
   local source=$tools_dir/datachannel-source
   rm -rf "$source"
   git -c advice.detachedHead=false clone --quiet --depth 1 --branch "$datachannel_version" --recurse-submodules --shallow-submodules \
@@ -78,18 +80,28 @@ tools_datachannel() {
     echo "Commit inesperado no libdatachannel $datachannel_version" >&2
     return 1
   }
-  cmake -S "$source" -B "$source/build" -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$home" \
-    -DCMAKE_INSTALL_LIBDIR=lib -DNO_EXAMPLES=ON -DNO_TESTS=ON -DNO_WEBSOCKET=ON -DBUILD_SHARED_LIBS=ON >/dev/null
-  cmake --build "$source/build" -j"$(nproc)" >/dev/null
-  cmake --install "$source/build" >/dev/null
-  install -Dm644 "$source/LICENSE" "$home/LICENSE"
+  git -C "$source/deps/usrsctp" apply "$tools_channel_patch" &&
+    cmake -S "$source" -B "$source/build" -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$home" \
+      -DCMAKE_INSTALL_LIBDIR=lib -DNO_EXAMPLES=ON -DNO_TESTS=ON -DNO_WEBSOCKET=ON -DNO_MEDIA=ON -DBUILD_SHARED_LIBS=ON >/dev/null &&
+    cmake --build "$source/build" -j"$(nproc)" >/dev/null &&
+    cmake --install "$source/build" >/dev/null || {
+    echo 'Não foi possível compilar o libdatachannel' >&2
+    return 1
+  }
+  local part
+  for part in LICENSE deps/usrsctp/LICENSE.md deps/libjuice/LICENSE deps/plog/LICENSE; do
+    printf '%s\n\n' "== $part"
+    cat "$source/$part"
+    printf '\n'
+  done >"$home/LICENSE.part"
+  mv "$home/LICENSE.part" "$home/LICENSE"
+  rm -rf "$source"
 }
 
 tools_linker() {
   local wgpu=$tools_wgpu_home channel=$tools_channel_home
   local rpath=${SYNC2GETHER_RPATH:-$wgpu/lib:$channel/lib}
-  local flags="-I$wgpu/include -L$wgpu/lib -Wl,-rpath,$rpath"
-  [[ -d $channel ]] && flags+=" -I$channel/include -L$channel/lib"
+  local flags="-I$wgpu/include -L$wgpu/lib -I$channel/include -L$channel/lib -Wl,-rpath,$rpath"
   local wrapper=$tools_dir/clang${SYNC2GETHER_RPATH:+-package}
   printf '#!/bin/sh\nexec %s %s -Wno-unused-command-line-argument "$@"\n' "${SYNC2GETHER_CLANG:-clang}" "$flags" >"$wrapper"
   chmod +x "$wrapper"

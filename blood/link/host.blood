@@ -5,8 +5,7 @@ pub const CODE_LOCK_MS: f64 = 10_000.0
 pub const MAX_CODE_LOCK_MS: f64 = 300_000.0
 pub const KEEPALIVE_MS: f64 = 15_000.0
 pub const CONTROL_SILENCE_MS: f64 = 45_000.0
-pub const INITIAL_BACKOFF_MS: f64 = 1_000.0
-pub const MAX_BACKOFF_MS: f64 = 10_000.0
+pub const PROBE_MS: f64 = 3_000.0
 pub const TAKEN_WAIT_MS: f64 = 30_000.0
 
 priv const MAX_PENDING_ACCEPTS: u64 = 8
@@ -103,7 +102,8 @@ pub struct HostLink {
     priv control_since: f64
     priv control_last_received: f64
     priv control_last_alive: f64
-    priv backoff_ms: f64
+    priv retries: u32
+    priv probe_since: Option<f64>
     priv taken_since: Option<f64>
     priv next_conn: u64
     priv conns: Vec<Conn>
@@ -159,7 +159,8 @@ pub fn HostLink.new(name: str, move identity: Identity) -> HostLink needs { secu
         control_since: 0.0,
         control_last_received: 0.0,
         control_last_alive: 0.0,
-        backoff_ms: INITIAL_BACKOFF_MS,
+        retries: 0,
+        probe_since: .None,
         taken_since: .None,
         next_conn: 1,
         conns: [],
@@ -286,7 +287,8 @@ priv fn control_reply(mut l: HostLink, reply: room.relay.Reply, now: f64, mut ev
             l.control = .Hosting
             l.control_last_received = now
             l.control_last_alive = now
-            l.backoff_ms = INITIAL_BACKOFF_MS
+            l.retries = 0
+            l.probe_since = .None
             l.taken_since = .None
             events.push(.RoomCode(room.Code.from_indices(number, l.words).text()))
         }
@@ -296,8 +298,8 @@ priv fn control_reply(mut l: HostLink, reply: room.relay.Reply, now: f64, mut ev
             if now - since >= TAKEN_WAIT_MS { l.room = .None }
             l.control = .Closed
             l.commands.push(.CloseControl)
-            l.commands.push(.ConnectControl(now + l.backoff_ms))
-            l.backoff_ms = (l.backoff_ms * 2.0).min(MAX_BACKOFF_MS)
+            l.commands.push(.ConnectControl(now + retry_ms(l.retries, l.name)))
+            l.retries += 1
         }
         .Outdated(_) => {
             end_all(mut l)
@@ -343,9 +345,18 @@ pub fn HostLink.accept_data(mut l: HostLink, id: u64, bytes: [u8], now: f64) -> 
     events
 }
 
-pub fn HostLink.accept_closed(mut l: HostLink, id: u64) -> Option<HostEvent> {
+pub fn HostLink.accept_closed(mut l: HostLink, id: u64, now: f64) -> Option<HostEvent> {
     let gone = l.conns.try_remove(conn_index(l, id)?)?
-    .Some(.Disconnected(gone.member?))
+    let who = gone.member?
+    doubt_control(mut l, now)
+    .Some(.Disconnected(who))
+}
+
+priv fn doubt_control(mut l: HostLink, now: f64) {
+    if l.ended || l.control != .Hosting || l.probe_since is .Some(_) { return }
+    l.probe_since = .Some(now)
+    l.control_last_alive = now
+    push_json(mut l.control_out, std.json.encode<room.relay.Request>(.Alive))
 }
 
 priv fn seal(mut l: HostLink, i: u64, message: room.Message) needs { secure.Sodium } fails { Error } {
@@ -380,6 +391,13 @@ priv fn tick_control(mut l: HostLink, now: f64) -> bool {
         .Opening => now - l.control_since <= STEP_MS,
         .Hosting => {
             if now - l.control_last_received > CONTROL_SILENCE_MS { return false }
+            if l.probe_since is .Some(sent) {
+                if l.control_last_received > sent {
+                    l.probe_since = .None
+                } else if now - sent > PROBE_MS {
+                    return false
+                }
+            }
             if now - l.control_last_alive >= KEEPALIVE_MS {
                 l.control_last_alive = now
                 push_json(mut l.control_out, std.json.encode<room.relay.Request>(.Alive))
@@ -401,7 +419,11 @@ pub fn HostLink.tick(mut l: HostLink, now: f64) -> Vec<HostEvent> {
         let limit = if c.state is .Open(_) { SILENCE_MS } else { STEP_MS }
         if now - c.since > limit { expired.push(c.id) }
     }
-    for id in expired { drop_conn(mut l, id, mut events) }
+    for id in expired {
+        let member: Option<u64> = if conn_index(l, id) is .Some(i) { l.conns[i].member } else { .None }
+        drop_conn(mut l, id, mut events)
+        if member is .Some(_) { doubt_control(mut l, now) }
+    }
     events
 }
 
@@ -523,6 +545,7 @@ priv fn host_open(mut l: HostLink, i: u64, move channel: Channel, frame: [u8], n
         if move gone is .Some(conn) {
             l.commands.push(.CloseAccept(conn.id))
             if conn.member is .Some(who) {
+                doubt_control(mut l, now)
                 l.passes.retain { p => p.member != who }
                 events.push(.PeerLeft(who))
             }
@@ -571,8 +594,8 @@ priv fn control_lost(mut l: HostLink, now: f64) {
     l.control_out.clear()
     l.commands.push(.CloseControl)
     if !l.ended {
-        l.commands.push(.ConnectControl(now + l.backoff_ms))
-        l.backoff_ms = (l.backoff_ms * 2.0).min(MAX_BACKOFF_MS)
+        l.commands.push(.ConnectControl(now + retry_ms(l.retries, l.name)))
+        l.retries += 1
     }
 }
 

@@ -3,7 +3,6 @@ namespace link
 pub const JOIN_REPLY_MS: f64 = 15_000.0
 pub const FIRST_ENTRY_MS: f64 = 30_000.0
 pub const GONE_MS: f64 = 130_000.0
-pub const RETRY_MS: f64 = 1_000.0
 
 @derive(Copy, Eq, Show)
 pub enum GuestFatal {
@@ -68,6 +67,7 @@ pub struct GuestLink {
     priv code: room.Code
     priv name: str
     priv key: Option<[u8; 32]>
+    priv retries: u32
     priv reader: room.frame.Reader
     priv step: Step
     priv since: f64
@@ -84,6 +84,7 @@ pub fn GuestLink.new(move code: room.Code, name: str) -> GuestLink {
         code: move code,
         name: room.device_name(name),
         key: .None,
+        retries: 0,
         reader: room.frame.Reader.new(),
         step: .Closed,
         since: 0.0,
@@ -106,6 +107,12 @@ pub fn GuestLink.resume_with(mut l: GuestLink, key: [u8; 32]) {
 }
 
 pub fn GuestLink.is_open(l: GuestLink) -> bool { l.step is .Open(_) }
+
+pub fn GuestLink.retry_at(mut l: GuestLink, now: f64) -> f64 {
+    let at = now + retry_ms(l.retries, l.name)
+    l.retries += 1
+    at
+}
 
 pub fn GuestLink.is_active(l: GuestLink) -> bool { !(l.step is .Closed) }
 
@@ -234,6 +241,7 @@ priv fn guest_advance(mut l: GuestLink, frame: [u8], now: f64) -> Option<GuestEv
             l.last_received = now
             l.gone_since = .None
             l.stored_key = false
+            l.retries = 0
             .Some(.Connected(room.device_name(peer)))
         }
         .Open(channel) => {
@@ -309,7 +317,7 @@ priv fn reentry_fatal(mut l: GuestLink, failure: Failure, now: f64) -> Option<Gu
 priv fn guest_fail(mut l: GuestLink, failure: Failure, now: f64) -> GuestEvent {
     l.step = .Closed
     if l.ended { return .Closed }
-    if failure is .Later { return .Retry(now + RETRY_MS) }
+    if failure is .Later { return .Retry(l.retry_at(now)) }
     if l.stored_key && failure == .WrongKey {
         l.stored_key = false
         l.key = .None
@@ -321,6 +329,6 @@ priv fn guest_fail(mut l: GuestLink, failure: Failure, now: f64) -> GuestEvent {
             l.ended = true
             .Fatal(reason)
         }
-        .None => .Retry(now + RETRY_MS),
+        .None => .Retry(l.retry_at(now)),
     }
 }

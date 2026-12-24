@@ -167,7 +167,7 @@ pub fn Host.accept_data(mut h: Host, id: u64, bytes: [u8], now: f64) needs { sec
 
 pub fn Host.accept_closed(mut h: Host, id: u64, now: f64) needs { secure.Sodium } {
     h.now = now
-    if move h.link.accept_closed(id) is .Some(event) { h.on_event(move event) }
+    if move h.link.accept_closed(id, now) is .Some(event) { h.on_event(move event) }
     h.drain()
 }
 

@@ -90,6 +90,18 @@ priv fn snapshot() -> room.Snapshot {
     room.Snapshot { revision: 1, position: 0.0, paused: false, host_ms: 0.0, transition: .None, host: presence.clone(), guest: presence }
 }
 
+test "a connection attempt is abandoned at its deadline" {
+    provide { std.sys.Host, peer.PeerName } {
+        assert DIAL_MS == 2_000.0
+        let socks = Sockets.new()?
+        defer socks.close_all()
+        let id = seat(mut socks, Wire.Absent, .Dialing, 1_999.0)
+        assert socks.wait(0) { 1_998.0 }.is_empty()
+        let events = socks.wait(0) { 1_999.0 }
+        assert events.len() == 1 && events[0] is .Failed { id: failed } && failed == id
+    }
+}
+
 test "a full queue drops only the room state" {
     let state: room.Message = .State { value: snapshot() }
     let pong: room.Message = .Pong { sent_ms: 1.0, received_ms: 2.0, sent_host_ms: 3.0 }

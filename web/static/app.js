@@ -22,6 +22,7 @@ import {
   centreState,
   formatTime,
   hex,
+  inRoom,
   mediaTitle,
   metricsText,
   speedText,
@@ -430,7 +431,7 @@ function myName() {
 }
 
 function live(view) {
-  return Boolean(view?.matched && (view.role === "host" || view.connected));
+  return Boolean(view?.matched && (view.role === "host" || inRoom(view)));
 }
 
 function safeDecode(value) {
@@ -1323,7 +1324,7 @@ function closeConfirmLeave() {
 
 function askToLeave() {
   const view = app.view;
-  if (!view || !view.connected) {
+  if (!inRoom(view)) {
     leave();
     return;
   }
@@ -1467,7 +1468,7 @@ function updateControlsVisibility(view) {
     || app.subtitleMenuOpen
     || app.dragging
     || !view.playing
-    || !view.connected
+    || (view.role !== "host" && !inRoom(view))
     || view.buffering
     || view.host_buffering
     || view.guest_buffering
@@ -1564,7 +1565,7 @@ function render(force) {
 function filmOver(view) {
   if (!view.watching || !view.loaded || !view.paused || view.episodes?.next || view.episodes?.switching) return false;
   const moving = view.preparing || view.scheduled || view.waiting_buffer;
-  const stopped = view.connected && !view.paused_by && !moving && view.host_duration > 0 && view.position + LAST_SECOND >= view.host_duration;
+  const stopped = inRoom(view) && !view.paused_by && !moving && view.host_duration > 0 && view.position + LAST_SECOND >= view.host_duration;
   return player.status().ended || stopped;
 }
 

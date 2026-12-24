@@ -13,7 +13,7 @@ export function people(view) {
   if (view?.people?.length) return view.people;
   const hosting = view?.role === "host";
   const list = [{ id: view?.me ?? 0, name: view?.name || "Você", mood: "here" }];
-  if (view?.peer) list[hosting ? "push" : "unshift"]({ id: hosting ? 1 : 0, name: view.peer, mood: view.connected ? "here" : "away" });
+  if (view?.peer) list[hosting ? "push" : "unshift"]({ id: hosting ? 1 : 0, name: view.peer, mood: view.connected || view.blinking ? "here" : "away" });
   if (!hosting) list[list.length - 1].id = view?.me || 1;
   return list;
 }

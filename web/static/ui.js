@@ -35,10 +35,12 @@ function pausedTitle(view) {
   return view.paused_by === (view.role === "host" ? "Host" : "Guest") ? "Você pausou" : "Pausado";
 }
 
+export const inRoom = (view) => Boolean(view && (view.connected || view.blinking));
+
 export function centreState(view, { stream, over }) {
   const guest = view.role !== "host";
   if (view.error) return null;
-  if (guest && !view.connected) return { dim: "lost", title: "Conexão perdida", detail: "Voltando para a sala…", spinner: true };
+  if (guest && !inRoom(view)) return { dim: "lost", title: "Conexão perdida", detail: "Voltando para a sala…", spinner: true };
   if (stream?.phase === "failed" && (view.paused || !view.loaded)) {
     return { dim: "lost", title: "O filme parou de chegar", detail: stream.error || "", retry: true };
   }

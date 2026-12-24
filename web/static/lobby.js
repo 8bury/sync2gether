@@ -1,5 +1,5 @@
 import { drawCircles, hostName, joined, others } from "./people.js";
-import { formatTime, lengthLabel, mediaTitle } from "./ui.js";
+import { formatTime, inRoom, lengthLabel, mediaTitle } from "./ui.js";
 
 const $ = (id) => document.getElementById(id);
 const state = (note, tone, main) => ({ note, tone, main });
@@ -7,7 +7,7 @@ const state = (note, tone, main) => ({ note, tone, main });
 export function canStart(view) {
   if (!view.matched || !view.ready) return false;
   if (view.role === "host") return true;
-  return view.connected
+  return inRoom(view)
     && view.host_ready
     && view.clock_ready
     && !view.blocked
@@ -24,7 +24,7 @@ function hostNeeds(view, { checking, refused }) {
 }
 
 function guestNeeds(view, { checking, stream, wantStream }) {
-  if (!view.connected) return state("Voltando para a sala…", "busy", "wait");
+  if (!inRoom(view)) return state("Voltando para a sala…", "busy", "wait");
   if (view.matched) return null;
   const missing = view.episodes?.rows.find((row) => row.id === view.episodes.missing);
   const offered = Boolean(view.host_web_stream && view.host_media);

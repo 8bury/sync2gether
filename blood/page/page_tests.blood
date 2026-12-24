@@ -953,6 +953,23 @@ test "a stream is offered, answered and stopped" {
     }
 }
 
+test "a page that waits for the film says it is coming and keeps its own file if it never comes" {
+    provide { secure.Sodium } {
+        let p = party()?
+        p.host.set_stream_capability(true, true, p.now)
+        let mine = room.Media { hash: std.text.repeat("ef", 32), bytes: 1024 }
+        let _ = p.guest.set_media(.Some(mine.clone()), .Some("outro.mkv"))
+        steps(mut p, 100)
+        assert !p.host.view().guest_streaming
+        assert p.guest.stream_offer(1, SDP, p.now)
+        steps(mut p, 100)
+        assert p.host.view().guest_streaming
+        p.guest.stop_stream(p.now)
+        steps(mut p, 100)
+        assert !p.host.view().guest_streaming && p.guest.view().guest_media == .Some(mine)
+    }
+}
+
 test "a retry while connected clears the connection" {
     provide { secure.Sodium } {
         let p = party()?

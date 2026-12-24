@@ -1,4 +1,4 @@
-import { drawCircles, hostName, joined, others } from "./people.js";
+import { drawCircles, hostName, joined, others, stranded } from "./people.js";
 import { formatTime, inRoom, lengthLabel, mediaTitle } from "./ui.js";
 
 const $ = (id) => document.getElementById(id);
@@ -46,9 +46,11 @@ export function readiness(view, ctx) {
   const needs = hosting ? hostNeeds(view, ctx) : guestNeeds(view, ctx);
   if (needs) return needs;
   if (!canStart(view)) return state("Preparando…", "busy", "wait");
-  if (hosting) return state("", "muted", "start");
-  const advice = ctx.stream?.advice();
+  const advice = hosting ? null : ctx.stream?.advice();
   if (advice) return state(advice, "warning", "start");
+  const without = stranded(view);
+  if (without) return state(without, "warning", "start");
+  if (hosting) return state("", "muted", "start");
   return state(ctx.stream ? "" : "Usando o seu arquivo", "muted", "start");
 }
 

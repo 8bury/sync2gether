@@ -71,6 +71,7 @@ pub struct Guest {
     priv now: f64
     priv orders: Vec<Order>
     priv stream: Option<Streaming>
+    priv shows_stream: bool
     priv follow_stream: bool
     priv last_streamed: Option<room.Media>
     priv streamed_for: Option<StreamKey>
@@ -95,6 +96,7 @@ pub fn Guest.new(code: str, name: str) -> Option<Guest> {
         now: 0.0,
         orders: [],
         stream: .None,
+        shows_stream: false,
         follow_stream: false,
         last_streamed: .None,
         streamed_for: .None,
@@ -255,6 +257,7 @@ pub fn Guest.stream_offer(mut g: Guest, id: u64, sdp: str, now: f64) -> bool nee
     g.follow_stream = true
     if film is .Some(media) { g.streamed_for = .Some(StreamKey { episode: g.current_episode(), media: media.clone() }) }
     g.stream = .Some(Streaming { id, media: .None })
+    g.core.presence.streaming = true
     g.send(.WebStreamOffer(move offer))
     true
 }
@@ -268,6 +271,7 @@ pub fn Guest.stream_started(mut g: Guest, media: room.Media, file_name: str) -> 
     let id: Option<u64> = .None
     if g.stream is .Some(stream) { id = .Some(stream.id) }
     if id is .Some(known) { g.stream = .Some(Streaming { id: known, media: .Some(media.clone()) }) }
+    g.shows_stream = true
     g.core.presence.streaming = true
     generation
 }
@@ -293,10 +297,11 @@ pub fn Guest.request_subtitle(mut g: Guest, track: u8, now: f64) needs { secure.
 }
 
 priv fn Guest.end_stream(mut g: Guest) {
-    let was = g.core.presence.streaming
+    let shown = g.shows_stream
+    g.shows_stream = false
     g.core.presence.streaming = false
     g.core.presence.stream_progress = .None
-    if was { let _ = g.show_media(.None, .None) }
+    if shown { let _ = g.show_media(.None, .None) }
 }
 
 priv fn Guest.leave_stream(mut g: Guest) needs { secure.Sodium } {

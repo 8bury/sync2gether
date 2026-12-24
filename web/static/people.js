@@ -1,5 +1,5 @@
 const SHADES = [0, 17, 34, 45];
-const STRAYS = new Set(["awaited", "behind", "away"]);
+const STRAYS = new Set(["awaited", "behind", "away", "stranded"]);
 const MOODS = {
   here: ["Na sala", "Em sincronia"],
   awaited: ["Carregando", "Carregando"],
@@ -7,6 +7,7 @@ const MOODS = {
   arriving: ["Entrando", "Entrando"],
   away: ["Sem conexão", "Sem conexão"],
   idle: ["Sem este filme", "Sem este filme"],
+  stranded: ["Sem este filme", "Sem este filme"],
 };
 
 export function people(view) {
@@ -41,6 +42,11 @@ export function waitedFor(view) {
   return (view?.people || [])
     .filter((person) => person.id !== view.me && (person.mood === "awaited" || person.mood === "away"))
     .map((person) => person.name);
+}
+
+export function stranded(view) {
+  const names = (view?.people || []).filter((person) => person.id !== view.me && person.mood === "stranded").map((person) => person.name);
+  return names.length ? `${joined(names)} ${names.length > 1 ? "estão" : "está"} sem o filme` : "";
 }
 
 export function awaitsMe(view) {
@@ -108,6 +114,7 @@ const NEWS = {
   caught_up: "alcançou",
   dropped: "perdeu a conexão",
   returned: "voltou",
+  stranded: "está sem o filme",
 };
 
 export function newsText({ name, change }) {

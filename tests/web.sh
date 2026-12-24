@@ -21,7 +21,7 @@ own=$work/own.mkv
 bash "$here/episodes-films.sh" "$root/.cache/episodes"
 [ -n "${SKIP_BUILD:-}" ] || bash "$root/scripts/build-web.sh" "$out/page"
 status=0
-port=47431
+port=27431
 for steps in web group queue host; do
   script=web
   films=("$film")

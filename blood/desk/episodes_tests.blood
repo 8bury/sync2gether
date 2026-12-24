@@ -355,6 +355,40 @@ test "a guest that was receiving the film receives the next one by itself" {
     assert d.streams.any { o => o is .Offer { reuse, .. } && !reuse }
 }
 
+test "a host that does not send the film is asked three times, and then the guest is told" {
+    let d = guest_of(media_of("a", 10), "E1.mkv")
+    d.ask_for_stream()
+    for _ in 0..2u64 {
+        d.stream_stopped(d.stream.id, false)
+        assert !(d.view.stream.phase is .Error(_))
+        d.now += 999.0
+        d.follow_host()
+        assert !d.view.stream.active
+        d.now += 1.0
+        d.follow_host()
+        assert d.view.stream.active
+    }
+    d.stream_stopped(d.stream.id, false)
+    assert d.view.stream.phase is .Error(why) && why == d.text().stream_errors.not_sent
+    d.now += 60_000.0
+    d.follow_host()
+    assert !d.view.stream.active
+    d.ask_for_stream()
+    assert d.view.stream.active && d.view.stream.phase == .Connecting
+}
+
+test "a guest the host cannot reach is told so at once" {
+    let d = guest_of(media_of("a", 10), "E1.mkv")
+    d.ask_for_stream()
+    d.stream.running = true
+    let id = d.stream.id
+    d.stream_stopped(id, false)
+    assert d.view.stream.phase is .Error(why) && why == d.text().stream_errors.guest_nat
+    d.stream_stopped(id, false)
+    d.follow_host()
+    assert !d.view.stream.active
+}
+
 test "the host ending the stream on the same film stops following" {
     let d = guest_of(media_of("a", 10), "E1.mkv")
     d.view.file = .Some("E1.mkv")

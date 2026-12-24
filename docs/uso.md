@@ -47,8 +47,9 @@ O filme vai de um computador para o outro, sem passar pelo servidor. Por isso **
 na sala consegue ver o IP dos outros**; o app lembra disso antes de entrar e antes de
 convidar. As mensagens são cifradas de ponta a ponta, e o relay não vê o código completo,
 os nomes dos arquivos nem os comandos. Os PCs só precisam de TCP de saída para
-`relay.pedrosales.dev:7843`. Se duas redes não permitirem a conexão direta, a tela diz que
-o filme não chegou e oferece **Tentar de novo**; ter o próprio arquivo sempre funciona.
+`relay.pedrosales.dev:7843`. Se duas redes não permitirem a conexão direta, em menos de 20
+segundos a tela explica o motivo e oferece **Tentar de novo**; ter o próprio arquivo sempre
+funciona. Quem abriu a sala vê o aviso **Ana está sem o filme** e pode começar mesmo assim.
 Detalhes em [Salas pela internet e relay](relay.md).
 
 Quando alguém usa uma versão antiga do app, o filme não vai pela sala e cada um precisa do

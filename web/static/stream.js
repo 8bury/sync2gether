@@ -5,12 +5,16 @@ import { ICE_SERVERS, RTC_LABEL as LABEL, speedText, waitIceGathered } from "./u
 
 const GATHER_MS = 4000;
 const ANSWER_MS = 20000;
-const CONNECT_MS = 18000;
+const CONNECT_MS = 15000;
 const DISCONNECT_MS = 5000;
 const STORE_OPEN_MS = 5000;
 const STALL_MS = 15000;
 const MAX_SEND_BYTES = 4 * 1024 * 1024;
 const BACKOFF_MS = [300, 1000, 2000, 4000, 8000];
+const MOST_UNANSWERED = 2;
+const UNREACHABLE = "Não foi possível conectar direto ao anfitrião. A rede ou o firewall pode estar bloqueando; tente na rede local, no IPv6 ou numa VPN.";
+const UNANSWERED = "Quem abriu a sala não respondeu a tempo.";
+const NOT_SENT = "Quem abriu a sala não está enviando o filme agora.";
 const SILENT_MS = 3000;
 const LOOK_AGAIN_MS = 2000;
 const SPEEDS = 8;
@@ -233,6 +237,8 @@ class Stream {
     this.reconnectAttempts = 0;
     this.waitingAnswer = false;
     this.awaitingOpen = false;
+    this.opened = false;
+    this.unanswered = 0;
     this.closed = false;
     this.purgeStore = false;
     this.transportGen = 0;
@@ -264,7 +270,7 @@ class Stream {
     } catch {}
     try {
       const sent = await this.negotiate(streamId());
-      if (!sent) throw new Error("Quem abriu a sala não está enviando o filme agora.");
+      if (!sent) throw new Error(NOT_SENT);
     } catch (error) {
       this.fail(String(error && error.message || error), true);
     }
@@ -354,6 +360,7 @@ class Stream {
     this.clearAnswerTimer();
     this.waitingAnswer = false;
     this.awaitingOpen = false;
+    this.opened = true;
     this.reconnectAttempts = 0;
     this.lastArrival = this.now();
     this.heardBytes = 0;
@@ -414,9 +421,22 @@ class Stream {
     }, DISCONNECT_MS);
   }
 
+  hopeless(reason) {
+    if (this.opened || !this.relayConnected()) return null;
+    if (this.awaitingOpen) return UNREACHABLE;
+    if (reason === "answer timeout") this.unanswered += 1;
+    if (this.unanswered >= MOST_UNANSWERED) return UNANSWERED;
+    return this.reconnectAttempts >= BACKOFF_MS.length ? NOT_SENT : null;
+  }
+
   scheduleReconnect(reason) {
     if (this.closed || this.phase === "failed") return;
     if (this.reconnectTimer !== null) return;
+    const why = this.hopeless(reason);
+    if (why) {
+      this.fail(why, true);
+      return;
+    }
     this.clearAnswerTimer();
     this.clearConnectTimer();
     this.clearDisconnectTimer();
@@ -536,6 +556,10 @@ class Stream {
 
   stopped(ended) {
     if (this.closed || this.phase === "failed") return;
+    if (!ended && !this.opened && this.awaitingOpen) {
+      this.fail(UNREACHABLE, false);
+      return;
+    }
     if (ended) {
       this.fail("Quem abriu a sala parou de enviar o filme.", false);
       return;

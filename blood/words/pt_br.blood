@@ -99,6 +99,8 @@ pub const PT_BR: Strings = Strings {
         many_dropped: "{} perderam a conexão",
         one_returned: "{} voltou",
         many_returned: "{} voltaram",
+        one_stranded: "{} está sem o filme",
+        many_stranded: "{} estão sem o filme",
     },
     lobby: Lobby {
         choose: "Escolha o filme",
@@ -352,6 +354,7 @@ pub const PT_BR: Strings = Strings {
     },
     stream_errors: StreamErrors {
         negotiation_timeout: "O outro computador não respondeu a tempo.",
+        not_sent: "O outro computador não enviou o filme.",
         hash_table_size: "A lista de trechos do filme tem um tamanho inesperado",
         hash_table_integrity: "A lista de trechos do filme chegou corrompida",
         invalid_chunk_size: "Tamanho de trecho inválido",

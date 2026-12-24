@@ -15,7 +15,7 @@ episodes=$root/.cache/episodes
 bash "$here/episodes-films.sh" "$episodes"
 mkdir -p "$root/.cache/app-tests"
 status=0
-port=47391
+port=27391
 turn() {
   local pids=() names=()
   while [ $# -gt 0 ]; do

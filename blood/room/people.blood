@@ -11,6 +11,7 @@ pub enum Mood {
     Arriving
     Away
     Idle
+    Stranded
 }
 
 @derive(std.Json, Eq)
@@ -31,6 +32,7 @@ pub enum Change {
     CaughtUp
     Dropped
     Returned
+    Stranded
 }
 
 @derive(std.Json, Eq)
@@ -73,6 +75,7 @@ pub fn awaited(people: Vec<Person>, me: u64) -> Vec<str> {
 
 priv fn change(old: Mood, new: Mood) -> Option<Change> {
     if new == .Away && old != .Away { return .Some(.Dropped) }
+    if new == .Stranded && old != .Stranded { return .Some(.Stranded) }
     if old == .Away && new != .Away { return .Some(.Returned) }
     if new == .Behind && old != .Behind { return .Some(.FellBehind) }
     if new == .Here && old == .Behind { return .Some(.CaughtUp) }

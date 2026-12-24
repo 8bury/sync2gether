@@ -169,9 +169,9 @@ e a tabela de hashes também são persistidos no mesmo armazenamento em disco e
 reaproveitados em buscas e reconexões.
 
 Não há servidor TURN. Quando as duas redes bloqueiam conexão direta (NAT
-simétrico nos dois lados, por exemplo), a página diz que o filme não chegou, oferece
-**Tentar de novo** e aceita o arquivo da própria pessoa. O vídeo nunca passa pelo
-relay.
+simétrico nos dois lados, por exemplo), a página explica o motivo em menos de 20
+segundos, oferece **Tentar de novo** e aceita o arquivo da própria pessoa. Quem abriu a
+sala é avisado de quem está sem o filme. O vídeo nunca passa pelo relay.
 
 Se o navegador bloquear o início com som, a página tenta começar sem som e
 mostra **Toque para ativar o som**; se nem assim conseguir, mostra **Toque para
@@ -321,7 +321,8 @@ Testes:
 - `tests/group.sh`: quatro páginas numa sala; em outra, arquivo próprio, arquivo diferente,
   troca de filme, sala acabada e **Continuar** no minuto certo;
 - `tests/web.sh`: app como anfitrião de Firefox e Chrome reais, com um MKV sintético com
-  duas faixas AC-3 e legendas SRT e ASS: conversão, início em sincronia, legendas, salto,
+  duas faixas AC-3 e legendas SRT e ASS: conexão direta bloqueada e refeita com **Tentar de
+  novo**, conversão, início em sincronia, legendas, salto,
   troca de áudio e filme inteiro baixado; depois várias páginas na mesma sala, uma fila de
   episódios e, no sentido contrário, uma sala aberta no navegador com o app assistindo.
 

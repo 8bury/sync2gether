@@ -115,6 +115,10 @@ cifrado da sala.
   mais a vazão pela metade. O mesmo patch faz a biblioteca guardar só um pouco mais do que
   cabe na janela atual. O resto fica em `stream`, onde um salto ainda pode descartar o que
   não saiu.
+- Não há servidor TURN: sem caminho direto entre os dois computadores, o filme não chega.
+  O app desiste 12 s depois da resposta de quem abriu a sala e a página, 15 s, ou antes, se
+  o navegador avisar que a conexão falhou. A tela mostra o motivo e **Tentar de novo**.
+  Uma conexão que já funcionou e caiu é refeita sozinha enquanto a sala existir.
 - Cada pessoa tem a própria transmissão, com início, fim e falhas independentes. Os
   trechos convertidos ficam num cache comum (24 trechos no app; na página, 64 MB mais 32 MB
   por pessoa, até 256 MB), então quem está no mesmo ponto recebe a mesma conversão. O envio de quem abriu a sala
@@ -189,7 +193,11 @@ pausar e saltar. Quem chega com a sala cheia recebe um aviso.
   preparação e confirmação próprias. O início espera quem está acompanhando o filme.
 - **Quem chega depois** não interrompe os outros: carrega o filme, recebe o ponto atual
   e entra tocando. Numa sala parada, espera-se por essa pessoa por até 4 s (8 s se ela é
-  a única convidada).
+  a única convidada). Quem acabou de entrar conta como a caminho mesmo antes de avisar que
+  está recebendo o filme.
+- **Quem fica sem o filme:** depois de 3 s sem o filme da sala e sem estar recebendo, a
+  pessoa aparece como `stranded`, e os outros leem **Ana está sem o filme**. O início não
+  espera por ela.
 - **Internet ruim com duas pessoas:** a sala pausa e espera o tempo que for preciso, como
   sempre foi.
 - **Internet ruim com três ou mais:** a sala espera até 4 s e segue. Quem ficou para trás

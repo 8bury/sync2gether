@@ -140,7 +140,8 @@ pub fn Desk.served(mut d: Desk, news: StreamNews) {
             let _ = d.release(who)
             d.send_to(who, .StreamStop { id, ended: false })
             let text = d.text().stream_errors
-            if error != text.dropped && error != text.stalled { tell(mut d, error, LONG_NOTICE_MS) }
+            let shown_by_people = error == text.dropped || error == text.stalled || error == text.guest_unreachable
+            if !shown_by_people { tell(mut d, error, LONG_NOTICE_MS) }
         },
         _ => {},
     }

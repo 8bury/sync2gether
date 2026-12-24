@@ -747,6 +747,47 @@ test "play waits a moment for a person who is still loading" {
     assert s.state.resuming() && mood_of(s, 1) == .Arriving
 }
 
+priv fn newcomer() -> Session {
+    let s = ready_session()
+    s.leave(1, 0.0)
+    let _ = s.advance(10_000.0)
+    s.join(2, "Bia")
+    let _ = s.advance(10_050.0)
+    s
+}
+
+test "play waits for a person who has just come in and has not spoken yet" {
+    let s = newcomer()
+    assert mood_of(s, 2) == .Arriving
+    assert s.request(.Play, 0, 10_100.0)
+    assert s.state.waiting_buffer && mood_of(s, 2) == .Awaited
+    s.seats[0].announced = true
+    let _ = s.advance(10_300.0)
+    assert s.state.waiting_buffer
+    s.seats[0].presence = Presence { streaming: true, ..Presence.empty() }
+    let _ = s.advance(10_500.0)
+    s.seats[0].presence = Presence { media: film("a"), ready: true, duration: 120.0, clock_ready: true, ..Presence.empty() }
+    let _ = s.advance(11_500.0)
+    let _ = s.advance(11_500.0 + AUTO_RESUME_STABLE_MS)
+    assert s.seats[0].joined && s.state.resuming() && !s.state.waiting_buffer
+}
+
+test "play goes on alone when the person who came in never takes the film" {
+    let s = newcomer()
+    s.seats[0].announced = true
+    assert s.request(.Play, 0, 10_100.0)
+    let _ = s.advance(10_050.0 + STRANDED_MS - 1.0)
+    assert s.state.waiting_buffer
+    let _ = s.advance(10_050.0 + STRANDED_MS)
+    assert s.state.resuming() && !s.state.waiting_buffer && !s.seats[0].joined
+    assert mood_of(s, 2) == .Stranded
+
+    let mute = newcomer()
+    let _ = mute.advance(10_050.0 + STRANDED_MS)
+    assert mute.request(.Play, 0, 14_000.0)
+    assert mute.state.resuming() && !mute.state.waiting_buffer
+}
+
 test "a slow answer to a start leaves one person behind but not the group" {
     let s = group(["Bia"])
     let _ = s.request(.Play, 0, 10.0)
@@ -782,6 +823,40 @@ test "a change of mood counts as a change of state" {
     let _ = s.advance(2.0)
     assert mood_of(s, 1) == .Idle
     assert s.state.revision > before
+}
+
+test "someone who stays without the film is told apart, and the others hear it once" {
+    let s = group(["Bia"])
+    start_group(mut s, 10.0)
+    let playing = s.people()
+    s.seats[1].presence = Presence { clock_ready: true, streaming: true, ..Presence.empty() }
+    let _ = s.advance(1_000.0)
+    let _ = s.advance(1_000.0 + STRANDED_MS)
+    assert mood_of(s, 2) != .Stranded && mood_of(s, 2) != .Idle
+    s.seats[1].presence.streaming = false
+    let _ = s.advance(5_000.0)
+    let _ = s.advance(5_000.0 + STRANDED_MS - 1.0)
+    assert mood_of(s, 2) == .Idle
+    assert people_news(playing, s.people(), 0).is_empty()
+    let before = s.people()
+    let _ = s.advance(5_000.0 + STRANDED_MS)
+    assert mood_of(s, 2) == .Stranded && mood_of(s, 1) == .Here
+    let news = people_news(before, s.people(), 0)
+    assert news.len() == 1 && news[0].name == "Bia" && news[0].change == .Stranded
+    let _ = s.advance(9_000.0)
+    assert people_news(s.people(), s.people(), 0).is_empty()
+    s.seats[1].presence = s.seats[0].presence.clone()
+    let _ = s.advance(9_100.0)
+    assert mood_of(s, 2) != .Stranded
+}
+
+test "nobody is without the film while there is none to have" {
+    let s = group(["Bia"])
+    s.state.host = Presence.empty()
+    s.seats[1].presence = Presence.empty()
+    let _ = s.advance(1_000.0)
+    let _ = s.advance(60_000.0)
+    assert mood_of(s, 2) == .Idle
 }
 
 test "leaving lets the others go on and the last one leaving pauses" {

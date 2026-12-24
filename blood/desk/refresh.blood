@@ -69,6 +69,7 @@ priv fn show_state(mut d: Desk, state: room.Snapshot, clock: room.Clock) {
     let outdated = if hosting { d.host.guest_outdated() } else { d.guest.host_outdated() }
     d.view.peer_outdated = d.view.connected && !(d.view.role is .Local) && outdated
     d.view.can_stream = !hosting && d.view.connected && !d.view.stream.active && can_send_film(state.host)
+    d.view.stream_given_up = !hosting && !d.shelf.follows_stream
     d.view.peer_ready = peer.ready
     d.view.matched = if hosting { d.host.session.has_film() } else { d.view.in_room() && d.guest.has_the_film() }
     let both = if hosting { d.host.session.can_play() } else { state.host.at_ease() && d.guest.presence.at_ease() }

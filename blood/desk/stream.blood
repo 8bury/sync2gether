@@ -223,8 +223,12 @@ pub fn Desk.stream_stopped(mut d: Desk, id: u64, ended: bool) {
         let _ = d.halt_stream()
         return show_phase(mut d, .Complete)
     }
-    if !ended && d.streaming_the_host_movie() { return schedule_reconnect(mut d, d.text().stream_errors.interrupted) }
+    let text = d.text().stream_errors
+    if !ended && d.streaming_the_host_movie() { return schedule_reconnect(mut d, text.interrupted) }
+    let never_came = !ended && d.stream.session.is_none()
+    let why = if d.stream.running { text.guest_nat } else { text.not_sent }
     d.stop_stream(false)
+    if never_came { show_failure(mut d, why) }
 }
 
 priv fn tell_ahead(mut d: Desk) {

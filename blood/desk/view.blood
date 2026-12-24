@@ -193,6 +193,7 @@ pub struct View {
     pub stream: Telemetry = Telemetry {}
     pub peer_stream: Option<room.StreamProgress> = .None
     pub can_stream: bool = false
+    pub stream_given_up: bool = false
     pub peer_streaming: bool = false
     pub peer_web: bool = false
     pub peer_subtitles: bool = false

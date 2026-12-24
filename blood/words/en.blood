@@ -99,6 +99,8 @@ pub const EN: Strings = Strings {
         many_dropped: "{} lost the connection",
         one_returned: "{} is back",
         many_returned: "{} are back",
+        one_stranded: "{} is without the movie",
+        many_stranded: "{} are without the movie",
     },
     lobby: Lobby {
         choose: "Choose the movie",
@@ -352,6 +354,7 @@ pub const EN: Strings = Strings {
     },
     stream_errors: StreamErrors {
         negotiation_timeout: "The other computer did not answer in time.",
+        not_sent: "The other computer did not send the movie.",
         hash_table_size: "The list of movie pieces has an unexpected size",
         hash_table_integrity: "The list of movie pieces arrived corrupted",
         invalid_chunk_size: "Invalid piece size",

@@ -87,6 +87,13 @@ pub fn host_name(t: words.Strings, v: desk.View) -> str {
 
 pub fn waited_for(v: desk.View) -> Vec<str> { room.awaited(v.people, v.me) }
 
+pub fn stranded(t: words.Strings, v: desk.View) -> Option<str> {
+    let names: Vec<str> = []
+    for person in v.people { if person.id != v.me && person.mood == .Stranded { names.push(person.name.clone()) } }
+    if names.is_empty() { return .None }
+    .Some(words.fill(if names.len() > 1 { t.people.many_stranded } else { t.people.one_stranded }, joined(t, names)))
+}
+
 pub fn mood_words(t: words.People, mood: room.Mood, watching: bool) -> str {
     match mood {
         .Here => if watching { t.here.clone() } else { t.ready.clone() },
@@ -94,7 +101,7 @@ pub fn mood_words(t: words.People, mood: room.Mood, watching: bool) -> str {
         .Behind => t.behind.clone(),
         .Arriving => t.arriving.clone(),
         .Away => t.away.clone(),
-        .Idle => t.idle.clone(),
+        .Idle | .Stranded => t.idle.clone(),
     }
 }
 
@@ -106,6 +113,7 @@ priv fn news_words(t: words.People, change: room.Change, many: bool) -> str {
         .CaughtUp => (t.one_caught_up.clone(), t.many_caught_up.clone()),
         .Dropped => (t.one_dropped.clone(), t.many_dropped.clone()),
         .Returned => (t.one_returned.clone(), t.many_returned.clone()),
+        .Stranded => (t.one_stranded.clone(), t.many_stranded.clone()),
     }
     if many { more } else { one }
 }
@@ -127,7 +135,7 @@ pub struct Ring {
 
 priv const SHADES: [f32; 4] = [0.0, 0.17, 0.34, 0.45]
 
-priv fn strays(mood: room.Mood) -> bool { mood == .Awaited || mood == .Behind || mood == .Away }
+priv fn strays(mood: room.Mood) -> bool { mood == .Awaited || mood == .Behind || mood == .Away || mood == .Stranded }
 
 priv struct Spotted {
     person: room.Person

@@ -2,6 +2,7 @@ import { run, seek, sleep, starts, text, until, video, visit } from "./browser.m
 
 const link = "document.getElementById('copy-invite').dataset.link";
 const playing = video("!v.paused && v.currentTime > 1 && v.readyState >= 3");
+const received = "document.querySelectorAll('#lobby-people .circle[data-mood=here]').length > 1";
 
 async function together(what) {
   await sleep(2500);
@@ -16,7 +17,7 @@ await visit(async (page) => {
   await page.pick("/film", "film.mkv");
   await until("choosing the film opens the room", `${link}?.split('-').length === 3`);
   console.log(`invite ${(await page.evaluate(link)).split("#")[1]}`);
-  await until("the film reaches the app", starts, 30);
+  await until("the film reaches the app", `${starts} && ${received}`, 30);
   await run("document.getElementById('start-watching').click()");
   await until("the browser plays", playing);
   await together("the app plays with it");

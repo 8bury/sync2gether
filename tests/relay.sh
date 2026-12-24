@@ -3,7 +3,7 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 image=${1:-sync2gether-relay}
-port=${RELAY_PORT:-47443}
+port=${RELAY_PORT:-27443}
 certs=$(mktemp -d)
 name=sync2gether-relay-test-$$
 finish() {

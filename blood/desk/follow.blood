@@ -63,7 +63,8 @@ pub fn Desk.follow_after_stop(mut d: Desk, id: u64, ended: bool) -> bool {
         d.shelf.follows_stream = false
         return false
     }
-    if id != d.stream.id || d.stream.session.is_some() || !d.switching_episode() { return false }
+    let answered = d.stream.running && !d.switching_episode()
+    if id != d.stream.id || d.stream.session.is_some() || answered { return false }
     d.shelf.stream_attempts += 1
     if d.shelf.stream_attempts >= STREAM_ATTEMPTS { return false }
     d.stop_stream(false)

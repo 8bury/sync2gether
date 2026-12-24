@@ -42,7 +42,7 @@ export function centreState(view, { stream, over }) {
   if (view.error) return null;
   if (guest && !inRoom(view)) return { dim: "lost", title: "Conexão perdida", detail: "Voltando para a sala…", spinner: true };
   if (stream?.phase === "failed" && (view.paused || !view.loaded)) {
-    return { dim: "lost", title: "O filme parou de chegar", detail: stream.error || "", retry: true };
+    return { dim: "lost", title: view.loaded ? "O filme parou de chegar" : "O filme não chegou até aqui", detail: stream.error || "", retry: true };
   }
   const names = joined(waitedFor(view));
   if (view.episodes?.switching) {

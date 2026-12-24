@@ -1,4 +1,4 @@
-import json, os, subprocess, sys, time
+import json, os, socket, subprocess, sys, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from pointer import Pointer
 
@@ -73,9 +73,22 @@ def until(name, seen, limit=8.0):
     return None
 
 
+def listens(place):
+    host, number = place.rsplit(":", 1)
+    with socket.socket() as probe:
+        return probe.connect_ex((host, int(number))) == 0
+
+
 def start_relay(*more):
     os.makedirs(out, exist_ok=True)
-    return subprocess.Popen([f"{root}/.cache/out/relay", "--listen", f"127.0.0.1:{port}", *more], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    command = [f"{root}/.cache/out/relay", "--listen", f"127.0.0.1:{port}", *more]
+    relay = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    end = time.monotonic() + 5
+    while not all(listens(place) for place in command[2::2]):
+        if relay.poll() is not None or time.monotonic() > end:
+            raise SystemExit("FAILED: the relay did not start")
+        time.sleep(0.05)
+    return relay
 
 
 def copied():

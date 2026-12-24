@@ -130,6 +130,7 @@ body.in-player.controls-hidden .top {
 .circles .circle[data-mood="awaited"],
 .circles .circle[data-mood="behind"],
 .circles .circle[data-mood="away"],
+.circles .circle[data-mood="stranded"],
 .circles .circle.is-empty {
   margin-left: calc(var(--size) * 0.12 - var(--edge));
 }

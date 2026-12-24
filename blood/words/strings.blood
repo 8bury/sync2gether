@@ -122,6 +122,8 @@ pub struct People {
     pub many_dropped: str
     pub one_returned: str
     pub many_returned: str
+    pub one_stranded: str
+    pub many_stranded: str
 }
 
 pub struct Lobby {
@@ -386,6 +388,7 @@ pub struct Errors {
 
 pub struct StreamErrors {
     pub negotiation_timeout: str
+    pub not_sent: str
     pub hash_table_size: str
     pub hash_table_integrity: str
     pub invalid_chunk_size: str

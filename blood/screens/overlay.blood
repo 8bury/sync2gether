@@ -74,7 +74,7 @@ priv fn centre_words(a: App, at: Centre) -> Notice {
         .Waiting => Notice { title: words.fill(t.waiting_for, joined(strings, waited_for(a.view))) },
         .Loading => Notice { title: loading_title(strings, a.view), detail: if receives(a.view) { flow_line(strings, a.view) ?? "" } else { "" }, mark: .Some(.Spinner) },
         .Lost => Notice { title: t.connection_lost.clone(), detail: t.coming_back.clone(), mark: .Some(.Spinner) },
-        .Stopped => Notice { title: t.film_stopped.clone(), detail: if a.view.stream.phase is .Error(why) { why.clone() } else { "" } },
+        .Stopped => Notice { title: if a.view.player.status.loaded { t.film_stopped.clone() } else { strings.lobby.cannot_receive.clone() }, detail: if a.view.stream.phase is .Error(why) { why.clone() } else { "" } },
         .Nothing | .Ended => Notice { title: "" },
     }
 }

@@ -38,8 +38,9 @@ priv fn guest_waits(strings: words.Strings, v: desk.View) -> Option<Readiness> {
     if v.stream.phase is .Error(why) { return .Some(state("${t.cannot_receive}. ${why}", .Warning, if v.can_stream { .Retry } else { .ChooseCopy })) }
     if v.episodes is .Some(q) && q.missing is .Some(id) { return .Some(state(words.fill(strings.episodes.missing_title, episode_title(q, .Some(id))), .Muted, .PickEpisode(id))) }
     if !v.peer_verified || v.peer_loading { return .Some(state("", .Muted, .Wait)) }
-    if v.stream.active || v.can_stream { return .Some(state(t.opening, .Busy, .Wait)) }
+    if v.stream.active || (v.can_stream && !v.stream_given_up) { return .Some(state(t.opening, .Busy, .Wait)) }
     if v.verified { return .Some(state(words.fill(t.different, host_name(strings, v)), .Warning, .ChooseCopy)) }
+    if v.can_stream { return .Some(state(strings.player.film_stopped, .Warning, .Retry)) }
     .Some(state(t.needs_file, .Muted, .ChooseCopy))
 }
 
@@ -55,6 +56,7 @@ pub fn readiness(strings: words.Strings, v: desk.View) -> Readiness {
     let alone = v.role == desk.Role.Local && p.loaded
     if !v.ready && !alone { return state(t.settling, .Busy, .Wait) }
     if v.role == desk.Role.Guest && v.stream.advice is .Prebuffer(seconds) { return state(words.fill(t.slow_link, "${(seconds + 59) / 60}"), .Warning, .Start) }
+    if stranded(strings, v) is .Some(who) { return state(who, .Warning, .Start) }
     state(if v.role == desk.Role.Guest && !v.stream.active { t.own_file } else { "" }, .Muted, .Start)
 }
 
@@ -219,6 +221,11 @@ priv fn lobby_choices(a: App, mut v: ui.View<Msg>, c: Palette) {
     }
 }
 
+priv fn unsaid(v: desk.View) -> Option<str> {
+    let said = !v.matched && v.stream.phase is .Error(why) && v.notice is .Some(notice) && notice == why
+    if said { .None } else { v.notice.clone() }
+}
+
 priv fn lobby_warnings(a: App, mut v: ui.View<Msg>, r: Room, c: Palette) {
     let strings = a.text()
     let view = a.view
@@ -241,9 +248,10 @@ priv fn lobby_warnings(a: App, mut v: ui.View<Msg>, r: Room, c: Palette) {
         space(mut v, "offline-gap", 8.0)
         centred(mut v, "offline", strings.common.relay_offline, 13.0, c.warning, r.width)
     }
-    if view.error.is_some() || view.notice.is_some() {
+    let notice = unsaid(view)
+    if view.error.is_some() || notice.is_some() {
         space(mut v, "messages-gap", 10.0)
-        v.col("messages", ui.Box { w: pt(std.num.min<f32>(r.width, 460.0)), h: .Hug, gap: 8.0 }) { mut v => messages(mut v, view.error, view.notice, strings, c) }
+        v.col("messages", ui.Box { w: pt(std.num.min<f32>(r.width, 460.0)), h: .Hug, gap: 8.0 }) { mut v => messages(mut v, view.error, notice, strings, c) }
     }
     if view.role == desk.Role.Host && view.internet && alone {
         space(mut v, "seen-gap", 12.0)

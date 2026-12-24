@@ -4,7 +4,7 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/.." && pwd)
 out=$root/.cache/out
-port=${PAGE_PORT:-47411}
+port=${PAGE_PORT:-27411}
 source "$root/scripts/blood-tools.sh"
 if [ -z "${SKIP_BUILD:-}" ]; then
   (cd "$root/blood" && blood build relay.main -o "$out/relay" </dev/null && blood build compare.main -o "$out/compare" </dev/null)

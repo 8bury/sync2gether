@@ -590,6 +590,60 @@ test "a movie that does not arrive is asked for again, or replaced by a copy" {
     assert b.asked() == "open"
 }
 
+priv fn times(b: Bench, words: str) -> u64 { std.text.split(shown(b), words).len() - 1 }
+
+test "why a movie did not arrive is said once" {
+    let b = Bench.new()
+    let view = example(.EpisodeMissing)
+    view.episodes = .None
+    view.stream.phase = .Error("No route")
+    view.notice = .Some("No route")
+    view.can_stream = true
+    b.adopt(view.clone())
+    assert times(b, "No route") == 1
+    view.notice = .Some("Someone tried a wrong code")
+    b.adopt(view.clone())
+    assert times(b, "No route") == 1 && shown(b).contains("Someone tried a wrong code")
+    view.watching = true
+    view.notice = .None
+    b.adopt(view.clone())
+    assert shown(b).contains("The movie did not reach you")
+    view.player.status.loaded = true
+    b.adopt(view)
+    assert shown(b).contains("The movie stopped arriving")
+}
+
+test "a movie that nobody is sending can be asked for" {
+    let b = Bench.new()
+    let view = example(.EpisodeMissing)
+    view.episodes = .None
+    view.can_stream = true
+    b.adopt(view.clone())
+    assert shown(b).contains("Opening the movie") && !b.has("Try again")
+    view.stream_given_up = true
+    b.adopt(view)
+    assert !shown(b).contains("Opening the movie")
+    assert b.click("Try again")
+    assert b.asked() == "stream"
+}
+
+test "everyone hears who is without the movie, and can start all the same" {
+    let t = words.Language.En.text()
+    let b = Bench.new()
+    let view = example(.Ready)
+    b.adopt(view.clone())
+    assert !shown(b).contains("without the movie")
+    view.people[2].mood = .Stranded
+    b.adopt(view.clone())
+    assert shown(b).contains("Léo is without the movie")
+    assert b.click("Start")
+    assert b.asked() == "play"
+    view.people[1].mood = .Stranded
+    b.adopt(view)
+    assert shown(b).contains("Ana and Léo are without the movie")
+    assert news_text(t, [desk.Headline { serial: 1, name: "Léo", change: .Stranded, at: 0.0 }]) == .Some("Léo is without the movie")
+}
+
 test "the middle of the picture says what is being waited for" {
     let t = words.Language.En.text()
     assert centre(example(.Watching)) == Centre.Nothing

@@ -6,7 +6,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/.." && pwd)
 out=$root/.cache/out
 work=$root/.cache/group-tests
-port=47461
+port=27461
 mkdir -p "$work"
 film=$work/film.mkv
 [ -f "$film" ] || ffmpeg -v error -y -f lavfi -i testsrc2=size=640x360:rate=24:duration=40 -f lavfi -i sine=duration=40 \

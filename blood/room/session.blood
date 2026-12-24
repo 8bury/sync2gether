@@ -15,6 +15,7 @@ pub const WAIT_AGAIN_MS: f64 = 180_000.0
 pub const TOGETHER_SECS: f64 = 1.0
 pub const BLINK_MS: f64 = 15_000.0
 pub const WELCOME_MS: f64 = 5_000.0
+pub const STRANDED_MS: f64 = 3_000.0
 pub const KEY_NUDGE: f64 = 0.05
 pub const KEY_REACH: f64 = 8.0
 priv const KEY_SHARE: f64 = 0.25
@@ -33,6 +34,8 @@ pub struct Seat {
     priv trusted_until: Option<f64> = .None
     priv quiet_since: Option<f64> = .None
     priv slow_since: Option<f64> = .None
+    priv lacking_since: Option<f64> = .None
+    priv stranded: bool = false
     priv sent_revision: u64 = 0
     priv sent_at: Option<f64> = .None
     priv outbox: EpisodeOutbox = EpisodeOutbox {}
@@ -93,11 +96,15 @@ priv fn heard_standing(s: Session, seat: Seat) -> Standing {
     if !seat.connected || !seat.announced { return .Stuck }
     let p = seat.presence
     let same = p.media.is_some() && p.media == s.state.host.media
-    if !same { return if p.loading || p.streaming || s.switching { .Stuck } else { .Lost } }
+    if !same { return if p.loading || p.streaming || s.switching || may_still_come(s, seat) { .Stuck } else { .Lost } }
     if p.ended { return .Stuck }
     if p.blocked && !p.buffering { return .Lost }
     if p.ready && p.clock_ready && !p.buffering { .Fine } else { .Stuck }
 }
+
+priv fn just_arrived(seat: Seat) -> bool { !seat.known && !seat.stranded }
+
+priv fn may_still_come(s: Session, seat: Seat) -> bool { s.has_film() && just_arrived(seat) && seat.presence.media.is_none() }
 
 priv fn all_joined(s: Session, wanted: Standing) -> bool { s.seats.all { seat => !seat.joined || standing(s, seat) == wanted } }
 
@@ -113,8 +120,10 @@ pub fn Session.position(s: Session, now: f64) -> f64 { s.state.position_at(now) 
 
 priv fn gather(mut s: Session, waiting: bool) {
     for i in 0..s.seats.len() {
-        let stands = standing(s, s.seats[i])
-        let comes = stands == .Fine || (waiting && stands == .Stuck && s.seats[i].connected && s.seats[i].announced)
+        let seat = s.seats[i]
+        let stands = standing(s, seat)
+        let on_the_way = stands == .Stuck && seat.connected && (seat.announced || just_arrived(seat))
+        let comes = stands == .Fine || (waiting && on_the_way)
         if comes { s.seats[i].joined = true }
         if stands == .Lost { s.seats[i].joined = false }
     }
@@ -430,7 +439,7 @@ priv fn alone(s: Session) -> bool { !s.seats.any { seat => seat.joined } }
 
 priv fn advance_waiting(mut s: Session, now: f64) {
     let had_company = !alone(s)
-    let lost_someone = s.seats.any { seat => seat.joined && standing(s, seat) == .Lost }
+    let lost_someone = s.seats.any { seat => seat.joined && seat.known && standing(s, seat) == .Lost }
     let excused = excuse(mut s, .Fine, now - s.hold_since, now)
     if s.at_end() || (s.state.host.media.is_none() && !s.state.host.loading) { return stop_waiting(mut s) }
     if had_company && alone(s) && lost_someone { return stop_waiting(mut s) }
@@ -521,6 +530,20 @@ priv fn settle_paused(mut s: Session) {
     }
 }
 
+priv fn lacks_film(s: Session, seat: Seat) -> bool {
+    let p = seat.presence
+    let coming = p.loading || p.streaming || s.switching
+    s.has_film() && seat.connected && (!seat.announced || (!coming && p.media != s.state.host.media))
+}
+
+priv fn mark_stranded(mut s: Session, now: f64) {
+    for i in 0..s.seats.len() {
+        let since: Option<f64> = if lacks_film(s, s.seats[i]) { .Some(s.seats[i].lacking_since ?? now) } else { .None }
+        s.seats[i].lacking_since = since
+        s.seats[i].stranded = since is .Some(at) && now - at >= STRANDED_MS
+    }
+}
+
 priv fn notice_moods(mut s: Session) {
     let moods = s.people().map { person => person.mood }
     if moods == s.moods { return }
@@ -532,6 +555,7 @@ pub fn Session.advance(mut s: Session, now: f64) -> bool {
     settle_trust(mut s, now)
     mark_quiet(mut s, now)
     forget_absent(mut s, now)
+    mark_stranded(mut s, now)
     let timed_out = if s.state.transition is .Some(t) {
         advance_transition(mut s, t, now)
     } else {
@@ -595,7 +619,7 @@ priv fn mood(s: Session, seat: Seat) -> Mood {
     let stands = standing(s, seat)
     let held = s.state.waiting_buffer || s.state.transition is .Some(_)
     match stands {
-        .Lost => .Idle,
+        .Lost => if seat.stranded { .Stranded } else { .Idle },
         .Fine => {
             if seat.joined || s.state.paused { return .Here }
             if seat.known { .Behind } else { .Arriving }

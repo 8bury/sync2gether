@@ -1,7 +1,20 @@
 import { cue, run, seek, sleep, starts, text, until, video, visit } from "./browser.mjs";
 
+const blocked = `(() => {
+  const Plain = window.RTCPeerConnection;
+  window.RTCPeerConnection = class extends Plain {
+    get connectionState() { return this.walled ? "failed" : super.connectionState; }
+    async setRemoteDescription() { this.walled = true; setTimeout(() => this.onconnectionstatechange?.(), 200); }
+  };
+  window.unblock = () => { window.RTCPeerConnection = Plain; };
+})()`;
+
 await visit(async (page) => {
+  await until("the page opens", "document.getElementById('join')?.hidden === false");
+  await run(blocked);
   await page.enter("Ana");
+  await until("a blocked connection is explained", "document.getElementById('lobby-note').textContent.includes('Não foi possível conectar direto') && document.getElementById('start-watching').textContent === 'Tentar de novo'");
+  await run("window.unblock(); document.getElementById('start-watching').click()");
   await until("the converted film arrives by itself", starts);
   await until("both audio tracks are listed", "document.querySelectorAll('#audio-list button').length === 2");
   await until("both subtitles are listed", "document.querySelectorAll('#embedded-subtitle-list button').length === 2");

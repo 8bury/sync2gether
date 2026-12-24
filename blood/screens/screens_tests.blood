@@ -542,6 +542,15 @@ test "initials are upper case, accents included" {
     assert initial("") == "?"
 }
 
+test "initials keep the first whole character, even when it is several code points" {
+    assert initial("李雷") == "李"
+    assert initial("😀 ana") == "😀"
+    assert initial("👨\u{200D}👩\u{200D}👧 ana") == "👨\u{200D}👩\u{200D}👧"
+    assert initial("👍\u{1F3FD} ana") == "👍\u{1F3FD}"
+    assert initial("🇧🇷 ana") == "🇧🇷"
+    assert initial("e\u{301}rica") == "E\u{301}"
+}
+
 test "whoever is not following stands apart in the row" {
     let ring = Ring { size: 100.0, edge: 0.0, back: ui.Color.clear() }
     assert circles_width([], ring) == 0.0

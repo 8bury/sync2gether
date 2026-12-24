@@ -379,7 +379,6 @@ pub struct Errors {
     pub no_valid_ca: str
     pub relay_format: str
     pub invalid_tls_name: str
-    pub too_many_attempts: str
     pub no_room: str
     pub wrong_code: str
     pub relay_busy: str

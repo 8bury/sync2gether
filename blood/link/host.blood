@@ -1,6 +1,8 @@
 namespace link
 
 pub const MAX_WRONG_CODES: u32 = 3
+pub const CODE_LOCK_MS: f64 = 10_000.0
+pub const MAX_CODE_LOCK_MS: f64 = 300_000.0
 pub const KEEPALIVE_MS: f64 = 15_000.0
 pub const CONTROL_SILENCE_MS: f64 = 45_000.0
 pub const INITIAL_BACKOFF_MS: f64 = 1_000.0
@@ -13,13 +15,11 @@ priv const MAX_PASSES: u64 = 32
 @derive(Copy, Eq, Show)
 pub enum HostFatal {
     Outdated
-    TooManyAttempts
 }
 
 pub fn HostFatal.pt_br_web(f: HostFatal) -> str {
     match f {
         .Outdated => "Esta página ficou antiga. Recarregue para atualizar.",
-        .TooManyAttempts => "A sala fechou. Alguém errou o código vezes demais.",
     }
 }
 
@@ -94,6 +94,8 @@ pub struct HostLink {
     priv passes: Vec<Pass>
     priv next_member: u64
     priv wrong: u32
+    priv code_lock: f64
+    priv lock_until: Option<f64>
     priv control: ControlState
     priv control_reader: room.frame.Reader
     priv control_out: Vec<u8>
@@ -147,6 +149,8 @@ pub fn HostLink.new(name: str, move identity: Identity) -> HostLink needs { secu
         passes,
         next_member,
         wrong: 0,
+        code_lock: CODE_LOCK_MS,
+        lock_until: .None,
         control: .Closed,
         control_reader: room.frame.Reader.new(),
         control_out: [],
@@ -395,7 +399,7 @@ pub fn HostLink.tick(mut l: HostLink, now: f64) -> Vec<HostEvent> {
 }
 
 priv fn spawn_accept(mut l: HostLink, ticket: u64, now: f64) {
-    if l.ended || l.wrong >= MAX_WRONG_CODES || l.conns.len() - l.members().len() >= MAX_PENDING_ACCEPTS { return }
+    if l.ended || l.conns.len() - l.members().len() >= MAX_PENDING_ACCEPTS { return }
     let .Some(number) = l.room else { return }
     let id = l.next_conn
     l.next_conn += 1
@@ -417,9 +421,20 @@ priv fn host_frame(mut l: HostLink, i: u64, bytes: [u8]) fails { Dropped } {
     room.frame.push(mut l.conns[i].out, bytes, secure.MAX_FRAME) catch { room.frame.BadSize { .. } => fail Dropped {} }
 }
 
-priv fn host_intro(mut l: HostLink, i: u64, frame: [u8]) -> Agreed needs { secure.Sodium } fails { Dropped } {
+priv fn code_locked(l: HostLink, now: f64) -> bool {
+    match l.lock_until {
+        .Some(until) => now < until,
+        .None => false,
+    }
+}
+
+priv fn host_intro(mut l: HostLink, i: u64, frame: [u8], now: f64) -> Agreed needs { secure.Sodium } fails { Dropped } {
     if frame.len() == 1 && frame[0] == INTRO_RESUME { return .Resume }
-    if frame.len() == 0 || frame[0] != INTRO_PAKE || l.wrong >= MAX_WRONG_CODES { fail Dropped {} }
+    if frame.len() == 0 || frame[0] != INTRO_PAKE { fail Dropped {} }
+    if code_locked(l, now) {
+        host_frame(mut l, i, [RETRY_LATER])?
+        fail Dropped {}
+    }
     let number = l.conns[i].room.clone()
     let code = room.Code.from_indices(number, l.words).text()
     let (state, message) = secure.Pake.start(number, code) catch { _ => fail Dropped {} }
@@ -460,7 +475,7 @@ priv fn host_noise(
     let id = l.conns[i].id
     match (try answer(mut l, agreed, frame)) {
         .Ok(answered) => {
-            if agreed is .Pake(_) { l.wrong = 0 }
+            if agreed is .Pake(_) { l.wrong = 0; l.code_lock = CODE_LOCK_MS; l.lock_until = .None }
             host_frame(mut l, i, answered.responded.answer)?
             l.conns[i].state = .Open(Channel.new(answered.responded.cipher.clone()))
             l.conns[i].since = now
@@ -476,15 +491,16 @@ priv fn host_noise(
             drop_conn(mut l, id, mut events)
             if agreed is .Resume { return }
             l.wrong += 1
-            if l.wrong >= MAX_WRONG_CODES {
-                end_all(mut l)
-                events.push(.Fatal(.TooManyAttempts))
-            } else {
-                events.push(.WrongCode)
-            }
+            if l.wrong >= MAX_WRONG_CODES { lock_codes(mut l, now) }
+            events.push(.WrongCode)
         }
         .Err(_) => fail Dropped {},
     }
+}
+
+priv fn lock_codes(mut l: HostLink, now: f64) {
+    l.lock_until = .Some(now + l.code_lock)
+    l.code_lock = (l.code_lock * 2.0).min(MAX_CODE_LOCK_MS)
 }
 
 priv fn turn_away(mut l: HostLink, id: u64, who: u64) needs { secure.Sodium } {
@@ -521,7 +537,7 @@ priv fn host_advance(mut l: HostLink, i: u64, frame: [u8], now: f64, mut events:
             l.conns[i].since = now
         }
         .Intro => {
-            let agreed = host_intro(mut l, i, frame)?
+            let agreed = host_intro(mut l, i, frame, now)?
             l.conns[i].state = .Noise(agreed)
             l.conns[i].since = now
         }

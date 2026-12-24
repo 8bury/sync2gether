@@ -120,31 +120,100 @@ test "a known room that disappears closes after a while" {
     assert guest_fail(mut l, .Unknown, GONE_MS + 1.0) is .Fatal(.RoomClosedByHost)
 }
 
-test "wrong codes close the room after three attempts" {
+priv fn wrong_code(mut l: HostLink, ticket: u64, now: f64) -> Vec<HostEvent> needs { secure.Sodium } fails { secure.Error } {
+    let id = incoming(mut l, ticket, now)
+    let (pake, message) = secure.Pake.start("4821", "4821-agua-agua")?
+    assert l.accept_data(id, framed(pake_intro(message)), now + 1.0).is_empty()
+    let intro = frames(l.take_accept_output(id), secure.MAX_FRAME)
+    let key = secure.Pake.finish(move pake, intro[0][1..])?
+    let (_, first) = secure.Initiator.start(key, "convidado")?
+    let events = l.accept_data(id, framed(first), now + 2.0)
+    assert frames(l.take_accept_output(id), secure.MAX_FRAME) == [[secure.WRONG_KEY]]
+    let _ = l.take_commands()
+    events
+}
+
+test "a guest refused by a locked room keeps trying" {
+    provide { secure.Sodium } {
+        secure.ready()?
+        let l = guest()
+        let now: f64 = 0.0
+        for _ in 0..20u64 {
+            joined(mut l, now)
+            let events = l.receive(framed([RETRY_LATER]), now + 10.0)
+            assert events.len() == 1
+            assert events[0] is .Retry { at } && at > now
+            assert !l.ended()
+            now += 100.0
+        }
+        assert l.key().is_none()
+    }
+}
+
+test "wrong codes lock new entries instead of closing the room" {
     provide { secure.Sodium } {
         let l = host(.None)?
         let _ = hosting(mut l, 0.0)
         let now: f64 = 0.0
         for attempt in 1..=MAX_WRONG_CODES {
             now += 100.0
-            let id = incoming(mut l, attempt.to_u64(), now)
-            let (pake, message) = secure.Pake.start("4821", "4821-agua-agua")?
-            assert l.accept_data(id, framed(pake_intro(message)), now + 2.0).is_empty()
-            let intro = frames(l.take_accept_output(id), secure.MAX_FRAME)
-            let key = secure.Pake.finish(move pake, intro[0][1..])?
-            let (_, first) = secure.Initiator.start(key, "convidado")?
-            let events = l.accept_data(id, framed(first), now + 3.0)
-            assert frames(l.take_accept_output(id), secure.MAX_FRAME) == [[secure.WRONG_KEY]]
-            assert events.len() == 1
-            if attempt < MAX_WRONG_CODES {
-                assert events[0] is .WrongCode
-                assert !l.ended()
-            } else {
-                assert events[0] is .Fatal(.TooManyAttempts)
-                assert l.ended()
-            }
-            let _ = l.take_commands()
+            let events = wrong_code(mut l, attempt.to_u64(), now)?
+            assert events.len() == 1 && events[0] is .WrongCode
+            assert !l.ended()
         }
+        assert l.lock_until == .Some(now + 2.0 + CODE_LOCK_MS)
+
+        let id = incoming(mut l, 9, now + 3.0)
+        let (pake, message) = secure.Pake.start("4821", "4821-agua-agua")?
+        assert l.accept_data(id, framed(pake_intro(message)), now + 4.0).is_empty()
+        assert frames(l.take_accept_output(id), secure.MAX_FRAME) == [[RETRY_LATER]]
+        assert !l.ended()
+        assert l.lock_until == .Some(now + 2.0 + CODE_LOCK_MS)
+        let _ = l.take_commands()
+    }
+}
+
+test "the lock doubles with every further wrong code up to five minutes" {
+    provide { secure.Sodium } {
+        let l = host(.None)?
+        let _ = hosting(mut l, 0.0)
+        l.wrong = MAX_WRONG_CODES - 1
+        let now: f64 = 0.0
+        let locks: Vec<f64> = []
+        for _ in 0..7u64 {
+            let events = wrong_code(mut l, 1, now)?
+            assert events[0] is .WrongCode
+            let _ = l.take_commands()
+            let until = l.lock_until ?? 0.0
+            locks.push(until - (now + 2.0))
+            now = until + 1.0
+        }
+        assert locks == [CODE_LOCK_MS, 2.0 * CODE_LOCK_MS, 4.0 * CODE_LOCK_MS, 8.0 * CODE_LOCK_MS, 16.0 * CODE_LOCK_MS, MAX_CODE_LOCK_MS, MAX_CODE_LOCK_MS]
+        assert !l.ended()
+    }
+}
+
+test "a locked room still lets a known guest return" {
+    provide { secure.Sodium } {
+        let h = host(.None)?
+        let _ = hosting(mut h, 0.0)
+        let id = incoming(mut h, 1, 10.0)
+        let g = guest()
+        joined(mut g, 10.0)
+        let p = Pair { host: move h, guest: move g, id }
+        exchange(mut p, 20.0)
+        assert p.host.members() == [1]
+        for attempt in 1..=MAX_WRONG_CODES {
+            let events = wrong_code(mut p.host, attempt.to_u64(), 100.0 * attempt.to_f64())?
+            assert events[0] is .WrongCode
+        }
+        assert p.host.lock_until is .Some(_)
+        assert p.host.accept_closed(p.id) is .Some(.Disconnected(1))
+        p.id = incoming(mut p.host, 2, 5_000.0)
+        joined(mut p.guest, 5_000.0)
+        exchange(mut p, 5_010.0)
+        assert p.guest.is_open() && p.host.members() == [1]
+        assert !p.host.ended()
     }
 }
 

@@ -2,6 +2,7 @@ namespace link
 
 pub const INTRO_PAKE: u8 = 1
 pub const INTRO_RESUME: u8 = 2
+pub const RETRY_LATER: u8 = 0xfe
 pub const STEP_MS: f64 = 10_000.0
 pub const SILENCE_MS: f64 = 5_000.0
 

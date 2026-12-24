@@ -40,3 +40,29 @@ test "a frame that only a drifting stroke wants is drawn thirty times a second" 
     assert drawn >= 28
     assert drawn <= 32
 }
+
+test "a host may sleep between two frames of a drifting stroke" {
+    let scene = ui.Scene.open<u32>(64, 200.0, 200.0)
+    let shell = ui.FakeShell {}
+    let app = Spinner {}
+    let _ = scene.step(app, mut shell, ui.OutlineText {})
+    let clock: u64 = 1_000_000_000
+    let (naps, rests): (u64, u64) = (0, 0)
+    for i in 0..300 {
+        let _ = i
+        scene.input(mut app, .Tick { now_ns: clock })
+        let _ = scene.step(app, mut shell, ui.OutlineText {})
+        assert scene.wants_frame()
+        if scene.wants_frame_now() {
+            clock += 100_000
+        } else {
+            let due = scene.next_deadline_ns() ?? 0u64
+            assert due > clock
+            naps += 1
+            rests += due - clock
+            clock = due
+        }
+    }
+    assert naps >= 290
+    assert rests / naps >= 30_000_000
+}

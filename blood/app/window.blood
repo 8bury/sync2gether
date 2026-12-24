@@ -96,7 +96,8 @@ pub fn Stage.turn(mut s: Stage, mut sh: ui.Window, mut a: screens.App, wait_ms: 
     a.follow_list(mut s.scene)
     let _ = sh.set_idle_inhibit(a.awake(), a.awake_words())
     let _ = sh.set_cursor(if a.hides_pointer() { ui.PointerCursor.Hidden } else { ui.PointerCursor.Default })
-    if !(kind is .Idle) { let _ = sh.present(mut s.scene, kind, s.scene.wants_frame()) }
+    let moving = s.scene.wants_frame_now()
+    if !(kind is .Idle) || sh.needs_active_disarm(moving) { let _ = sh.present(mut s.scene, kind, moving) }
     let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut s.events, 0, EVENTS)
     let open = sh.poll_inputs(wait_ms, mut into, mut s.scene, mut a, s.text)
     s.watch_focus(mut a)
@@ -109,6 +110,8 @@ pub fn Stage.pause(mut s: Stage, mut sh: ui.Window, mut a: screens.App, due: u64
     let open = sh.poll_inputs(rest / 1_000_000, mut into, mut s.scene, mut a, s.text)
     s.watch_focus(mut a)
     if rest > 0 && rest < 1_000_000 { std.sys.Clock.sleep(std.time.nanos(rest)) }
+    let now = std.sys.Clock.now()
+    if s.scene.next_deadline_ns() is .Some(at) && at <= now { s.scene.input(mut a, .Tick { now_ns: now }) }
     open
 }
 

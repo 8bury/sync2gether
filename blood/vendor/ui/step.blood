@@ -318,33 +318,32 @@ pub fn Scene.set_motion_scale<Msg>(mut w: ui.Scene<Msg>, scale_milli: u32) { w.c
 pub fn Scene.step_motion<Msg>(mut w: ui.Scene<Msg>, dt_ns: u64) -> u64 { w.clock.step(dt_ns) }
 
 /// Whether the shell must request the very next display refresh immediately: a frame is pending,
-/// a spring or scroll track is moving, or a canvas stroke drifts, or a deferred pointer-leave probe
-/// is queued. Unlike `wants_frame`, this stays
-/// false when only a future `Cmds.after` timer is queued, so hosts can wait until `next_deadline_ns`.
+/// a spring or scroll track is moving, or the drift of a canvas stroke is due, or a deferred
+/// pointer-leave probe is queued. Unlike `wants_frame`, this stays false when only a future
+/// `Cmds.after` timer is queued or a drift is not due yet, so hosts can wait until `next_deadline_ns`.
 @budget(max_heap_allocs: 0)
 pub fn Scene.wants_frame_now<Msg>(w: ui.Scene<Msg>) -> bool {
     !(w.pending is ui.engine.FrameKind.Idle) || moving(w)
         || (!w.quit && w.eph.input_grip is .None && w.eph.drag is .None && w.input_pending_leave is .Some(_))
 }
 
-/// Earliest `due_ns` among queued `Cmds.after` timers, or `.None` when no timer is pending.
+/// Earliest moment something is due: a queued `Cmds.after` timer or the next frame of a drifting
+/// stroke. `.None` when there is neither.
 @budget(max_heap_allocs: 0)
 pub fn Scene.next_deadline_ns<Msg>(w: ui.Scene<Msg>) -> Option<u64> {
-    let n = w.later.len()
-    if n == 0u64 { return .None }
-    let best = w.later[0u64].due_ns
-    for i in 1u64..n {
+    let best: Option<u64> = if drifting(w) { .Some(sat_add_u64(w.shown_ns, ui.DRIFT_NS)) } else { .None }
+    for i in 0u64..w.later.len() {
         let due = w.later[i].due_ns
-        if due < best { best = due }
+        if due < (best ?? std.u64.MAX) { best = .Some(due) }
     }
-    .Some(best)
+    best
 }
 
 /// Whether the shell should keep its display link running: a frame is asked for, something
 /// shown in the last one is still moving, a canvas stroke drifts, or a `Cmds.after` is still to fire.
 @budget(max_heap_allocs: 0)
 pub fn Scene.wants_frame<Msg>(w: ui.Scene<Msg>) -> bool {
-    w.wants_frame_now() || w.later.len() > 0
+    w.wants_frame_now() || drifting(w) || w.later.len() > 0
 }
 
 /// Marks app state dirty after an external mutation outside `App.on` (such as draining async I/O),
@@ -588,7 +587,7 @@ priv fn drift_due<Msg>(w: ui.Scene<Msg>) -> bool {
 
 @budget(max_heap_allocs: 0)
 priv fn moving<Msg>(w: ui.Scene<Msg>) -> bool {
-    turning(w) || drifting(w)
+    turning(w) || (drifting(w) && drift_due(w))
 }
 
 /// Internal to `pkg/ui`: swaps `w.slab.v` and `w.draft` so single-site inline pump loops always
@@ -3777,7 +3776,7 @@ fn pop_due_timer<Msg>(mut w: ui.Scene<Msg>, now_ns: u64, mut i: u64, mut rem: u6
 fn input_tick_need<Msg>(w: ui.Scene<Msg>) -> ui.engine.FrameKind {
     if springing(w) { ui.engine.FrameKind.Rebuild { cause: ui.engine.Cause.Motion } }
     else if w.motion.sizing_busy(w.shown_ns) { ui.engine.FrameKind.Relayout }
-    else { paint_if(turning(w) || (drifting(w) && drift_due(w))) }
+    else { paint_if(moving(w)) }
 }
 
 fn input_begin<Msg: std.Clone>(mut w: Scene<Msg>, ev: Input, serial: u64) -> InputPlan<Msg> {

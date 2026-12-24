@@ -105,13 +105,13 @@ test "host prepares arms and starts on schedule" {
     h.player_prepared(token, 110.0)
     let _ = h.take_outputs()
     h.receive_message(1, .Prepared(wire), 120.0, 120.0)
-    assert h.snapshot is .Some(s) && s.transition is .Some(t) && t.start_at_ms == .Some(470.0)
+    assert h.snapshot is .Some(s) && s.transition is .Some(t) && t.start_at_ms == .Some(370.0)
     assert !h.take_outputs().any({ o => o is .Player(.Schedule { .. }) })
     h.receive_message(1, .Armed(wire), 140.0, 140.0)
-    assert h.take_outputs().any { o => o is .Player(.Schedule { token: t, at_ms }) && t == token && at_ms == 470.0 }
-    assert h.driver.scheduled_start_ms == .Some(470.0)
-    h.player_started(token, 470.0, 470.0)
-    assert h.driver.last_start_ms == .Some(470.0)
+    assert h.take_outputs().any { o => o is .Player(.Schedule { token: t, at_ms }) && t == token && at_ms == 370.0 }
+    assert h.driver.scheduled_start_ms == .Some(370.0)
+    h.player_started(token, 370.0, 370.0)
+    assert h.driver.last_start_ms == .Some(370.0)
     assert h.driver.last_start_id == .Some(wire)
     h.progress(480.0)
     assert !is_paused(h) && wire_id(h) == 0

@@ -60,14 +60,14 @@ test "session waits for both players then starts at a common time" {
     let _ = s.advance(900.0)
     assert s.state.paused
     let _ = s.prepared(id, 1, 1000.0)
-    assert start_at(s) == .Some(1350.0)
+    assert start_at(s) == .Some(1300.0)
     assert s.armed(id, 1, 1050.0)
-    let _ = s.advance(1349.0)
+    let _ = s.advance(1299.0)
     assert s.state.paused
-    assert s.position(1349.0) == 0.0
-    let _ = s.advance(1370.0)
+    assert s.position(1299.0) == 0.0
+    let _ = s.advance(1320.0)
     assert !s.state.paused
-    assert (s.position(1370.0) - 0.02).abs() < 1e-9
+    assert (s.position(1320.0) - 0.02).abs() < 1e-9
 }
 
 test "session records who paused until playback resumes or pauses by itself" {
@@ -287,9 +287,13 @@ test "the start lead follows the announced round trip up to five seconds" {
     s.seats[0].presence.uncertainty_ms = 50.0
     let _ = s.apply(.Play, 0.0)
     let lead = schedule_resume(mut s, 10.0)
-    assert lead == 1550.0
+    assert lead == 1500.0
     assert !s.armed(operation(s), 1, 10.0 + lead - 700.0)
     assert s.armed(operation(s), 1, 10.0 + lead - 701.0)
+
+    let fast = ready_session()
+    let _ = fast.apply(.Play, 0.0)
+    assert schedule_resume(mut fast, 10.0) == MIN_LEAD_MS
 
     let slow = ready_session()
     slow.seats[0].presence.rtt_ms = 3000.0
@@ -304,7 +308,7 @@ test "failed resumes retry with a growing lead before a hard pause" {
     let _ = s.apply(.Play, 0.0)
     let now: f64 = 0.0
     for attempt in 0..RESUME_RETRIES {
-        assert schedule_resume(mut s, now + 10.0) == 350.0 + attempt.to_f64() * RETRY_LEAD_STEP_MS
+        assert schedule_resume(mut s, now + 10.0) == 300.0 + attempt.to_f64() * RETRY_LEAD_STEP_MS
         assert !s.fail_operation(operation(s), 1, now + 20.0)
         assert s.state.paused && s.state.waiting_buffer && s.state.transition.is_none()
         now += 100.0
@@ -313,7 +317,7 @@ test "failed resumes retry with a growing lead before a hard pause" {
         let _ = s.advance(now)
         assert s.state.resuming()
     }
-    assert schedule_resume(mut s, now + 10.0) == 1850.0
+    assert schedule_resume(mut s, now + 10.0) == 1800.0
     assert s.fail_operation(operation(s), 1, now + 20.0)
     assert s.state.paused && !s.state.waiting_buffer
 }

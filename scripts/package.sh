@@ -25,11 +25,24 @@ fi
 source scripts/blood-tools.sh paths
 desktop=packaging/sync2gether.desktop
 
+# Copia para a pasta indicada as bibliotecas que vão no pacote, cada uma com o nome que o executável procura.
+libraries() {
+  local file
+  install -Dm755 "$tools_wgpu_home/lib/libwgpu_native.so" "$1/libwgpu_native.so"
+  for file in "$tools_channel_home"/lib/libdatachannel.so*; do
+    [[ -L $file ]] || install -Dm755 "$file" "$1/$(objdump -p "$file" | awk '/SONAME/ { print $2 }')"
+  done
+  strip --strip-unneeded "$1"/*.so*
+}
+
 case "$kind" in
   arch)
     [[ ${version//-/} == "$(sed -n 's/^pkgver=//p' packaging/arch/PKGBUILD)" ]]
-    install -m755 "$binary" "$tools_wgpu_home/lib/libwgpu_native.so" "$work/"
+    rm -f "$work"/*.so*
+    libraries "$work"
+    install -m755 "$binary" "$work/"
     install -m644 "$tools_wgpu_home/LICENSE" "$work/wgpu-native.LICENSE"
+    install -m644 "$tools_channel_home/LICENSE" "$work/libdatachannel.LICENSE"
     install -m644 "$desktop" packaging/arch/PKGBUILD "$work/"
     (cd "$work" && PKGDEST="$output" makepkg --force --nodeps)
     ;;
@@ -38,14 +51,10 @@ case "$kind" in
     rm -rf "$root"
     mkdir -p "$root/DEBIAN" "$work/debian"
     install -Dm755 "$binary" "$root/usr/bin/sync2gether"
-    install -Dm755 "$tools_wgpu_home/lib/libwgpu_native.so" "$root$library/libwgpu_native.so"
+    libraries "$root$library"
     install -Dm644 "$tools_wgpu_home/LICENSE" "$root/usr/share/doc/sync2gether/wgpu-native.LICENSE"
-    for file in "$tools_channel_home"/lib/libdatachannel.so*; do
-      [[ -L $file ]] || install -Dm755 "$file" "$root$library/$(objdump -p "$file" | awk '/SONAME/ { print $2 }')"
-    done
     install -Dm644 "$tools_channel_home/LICENSE" "$root/usr/share/doc/sync2gether/libdatachannel.LICENSE"
     install -Dm644 "$desktop" "$root/usr/share/applications/sync2gether.desktop"
-    strip --strip-unneeded "$root$library"/*.so*
     printf 'Source: sync2gether\n\nPackage: sync2gether\nArchitecture: amd64\n' >"$work/debian/control"
     needed=$(cd "$work" && dpkg-shlibdeps -O --ignore-missing-info -lsync2gether"$library" \
       sync2gether/usr/bin/sync2gether sync2gether"$library"/*.so* | sed -n 's/^shlibs:Depends=//p')

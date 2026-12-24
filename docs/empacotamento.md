@@ -39,8 +39,8 @@ Os resultados ficam em `target/package-work/{ubuntu,arch}/target/dist/`. Use
 para editar ou remover os diretórios depois, ajuste a propriedade com
 `sudo chown -R "$(id -u):$(id -g)" target/package-work`.
 
-Os pacotes levam `libwgpu_native.so` em `/usr/lib/sync2gether/`; o do Ubuntu leva também a
-libdatachannel. O executável é gerado para x86-64 comum; compilar sem `BLOOD_CPU` exige
+Os pacotes levam `libwgpu_native.so` e a libdatachannel compilada por
+`scripts/blood-tools.sh` em `/usr/lib/sync2gether/`. O executável é gerado para x86-64 comum; compilar sem `BLOOD_CPU` exige
 AVX2.
 
 ## Imagens do servidor

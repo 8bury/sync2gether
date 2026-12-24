@@ -20,7 +20,8 @@ Workspace Blood 0.0.20 com o app, o relay e a lógica da página do navegador.
   OpenGL sem janela, onde o vídeo é decodificado e desenhado na placa, e copia a
   imagem pronta para a janela Vulkan. Sem placa ou driver, `shim.c` desenha no
   processador. `SYNC2GETHER_VIDEO_DRAWING=software` força esse caminho.
-- `rtc/`: canal de dados WebRTC sobre libdatachannel.
+- `rtc/`: canal de dados WebRTC sobre libdatachannel. `steady.patch` troca o controle de
+  velocidade do usrsctp por um que não para em redes com perda.
 - `stream/`: streaming P2P, cache em disco e proxy HTTP. `kitchen/`: conversão
   para o navegador com os programas `ffmpeg` e `ffprobe`.
 - `jobs/`: identidade dos arquivos, preferências e últimas sessões. `dialog/`: portal de arquivos.
@@ -41,13 +42,13 @@ Workspace Blood 0.0.20 com o app, o relay e a lógica da página do navegador.
 
 `scripts/blood-tools.sh` usa o Blood 0.0.20 de `~/.blood` ou baixa o arquivo
 oficial para `.cache/blood-tools/`, junto com o wgpu-native. O conteúdo é
-conferido por SHA-256. Onde não há pacote de libdatachannel, como no Ubuntu
-24.04, ele compila a versão fixada.
+conferido por SHA-256. Ele também compila a versão fixada da libdatachannel com o
+controle de velocidade de `rtc/steady.patch`; a do sistema não serve.
 
 No Arch Linux:
 
 ```sh
-sudo pacman -S --needed clang lld mpv ffmpeg libdatachannel libsodium wayland libxkbcommon libxcb harfbuzz fontconfig freetype2 libglvnd vulkan-icd-loader
+sudo pacman -S --needed clang lld cmake mpv ffmpeg openssl libsodium wayland libxkbcommon libxcb harfbuzz fontconfig freetype2 libglvnd vulkan-icd-loader
 bash scripts/check.sh
 ```
 

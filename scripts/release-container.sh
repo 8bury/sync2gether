@@ -8,7 +8,7 @@ skip=${SKIP_CHECKS:-0}
 
 case "$kind" in
   arch)
-    pacman -Syu --noconfirm --needed git clang lld python python-xlib curl mpv ffmpeg libdatachannel libsodium wayland \
+    pacman -Syu --noconfirm --needed git clang lld python python-xlib curl mpv ffmpeg cmake openssl libsodium wayland \
       libxkbcommon libxcb harfbuzz fontconfig freetype2 libglvnd dbus vulkan-icd-loader vulkan-swrast ttf-dejavu xdg-desktop-portal \
       xorg-server-xvfb xorg-xauth pulseaudio
     ((skip)) || bash scripts/check.sh

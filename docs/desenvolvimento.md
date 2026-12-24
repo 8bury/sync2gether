@@ -14,12 +14,14 @@ não mexe na versão global.
 No Arch Linux:
 
 ```sh
-sudo pacman -S --needed git curl python clang lld mpv ffmpeg libdatachannel libsodium wayland libxkbcommon libxcb harfbuzz fontconfig freetype2 dbus libglvnd vulkan-icd-loader
+sudo pacman -S --needed git curl python clang lld cmake mpv ffmpeg openssl libsodium wayland libxkbcommon libxcb harfbuzz fontconfig freetype2 dbus libglvnd vulkan-icd-loader
 ```
 
 No Ubuntu 24.04, use os pacotes listados em `scripts/release-container.sh` e exporte
-`SYNC2GETHER_CLANG=clang-19`. A libdatachannel não existe nessa distribuição, então o
-script compila a versão fixada.
+`SYNC2GETHER_CLANG=clang-19`.
+
+Nas duas distribuições, o script compila a versão fixada da libdatachannel com o controle
+de velocidade de `blood/rtc/steady.patch`. A cópia do sistema não é usada.
 
 O app precisa de um driver Vulkan e de uma fonte sem serifa instalada.
 

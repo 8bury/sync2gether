@@ -34,13 +34,28 @@ test "browser-friendly files are sent as they are" {
 }
 
 test "segments follow keyframes four seconds apart" {
-    let one = plan([], 0.0, 12.0)
-    assert one.len() == 1 && one[0].duration_ms == 12_000 && one[0].end == .None
     let many = plan([0.5, 2.5, 4.5, 6.5, 8.5], 0.5, 10.0)
     assert many.len() == 3
     assert many[0].start_ms == 0 && many[0].duration_ms == 4000 && many[0].end == .Some(4.5)
     assert many[2].start_ms == 8000 && many[2].duration_ms == 2000 && many[2].end == .None
     assert plan([0.0], 0.0, 0.0)[0].duration_ms == 1
+}
+
+test "a film whose one segment would be the whole film is not planned" {
+    assert plan([], 0.0, 12.0).is_empty()
+    assert plan([], 0.0, 3_600.0).is_empty()
+    assert plan([0.0], 0.0, 3_600.0).is_empty()
+    assert plan([120.0], 120.0, 3_600.0).is_empty()
+    let short = plan([0.0], 0.0, 40.0)
+    assert short.len() == 1 && short[0].duration_ms == 40_000 && short[0].end == .None
+}
+
+test "a tool that says more than the film can hold is stopped" {
+    provide { std.sys.Host } {
+        let small = capture("head", ["-c", "1000", "/dev/zero"], || false)
+        assert small is .Some(bytes) && bytes.len() == 1000
+        assert capture("head", ["-c", "270000000", "/dev/zero"], || false).is_none()
+    }
 }
 
 test "converted sound sits on one grid of frames in every segment" {

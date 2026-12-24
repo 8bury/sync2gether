@@ -2,6 +2,7 @@ namespace kitchen
 
 priv const POLL_NS: u64 = 15_000_000
 priv const VERSION_NS: u64 = 10_000_000_000
+pub const CAPTURE_BYTES: u64 = 268_435_456
 
 pub struct Tools {
     pub ffmpeg: str
@@ -50,7 +51,7 @@ pub fn capture(program: str, move args: Vec<str>, stopped: || -> bool) -> Option
         if stopped() { break false }
         match (try child.read_stdout_within(mut out, POLL_NS)) {
             .Ok(0) => { break true },
-            .Ok(_) => {},
+            .Ok(_) => { if out.len() > CAPTURE_BYTES { break false } },
             .Err(error) => { if !(error.kind is .TimedOut) { break false } },
         }
     }

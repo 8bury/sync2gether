@@ -1,6 +1,7 @@
 namespace kitchen
 
 priv const TARGET_MS: u64 = 4_000
+priv const WHOLE_MS: u32 = 60_000
 
 @derive(Copy, Eq, Show)
 pub enum TextCodec { Srt, Ass }
@@ -159,7 +160,7 @@ priv fn keyframes(tools: Tools, path: str, format: str, stopped: || -> bool) -> 
 
 pub fn plan(keys: Vec<f64>, origin: f64, duration: f64) -> Vec<Segment> {
     let total = std.num.max((duration * 1000.0).round(), 1.0).to_u64()
-    if keys.is_empty() { return [Segment { start: origin, end: .None, start_ms: 0, duration_ms: std.num.min(total, 4_294_967_295).to_u32() }] }
+    if keys.is_empty() { return [] }
     let starts: Vec<f64> = []
     let marks: Vec<u64> = []
     for key in keys {
@@ -176,6 +177,7 @@ pub fn plan(keys: Vec<f64>, origin: f64, duration: f64) -> Vec<Segment> {
         let until = if last { std.num.max(total, marks[i] + 1) } else { marks[i + 1] }
         out.push(Segment { start: starts[i], end, start_ms: marks[i], duration_ms: std.num.max(until - marks[i], 1).to_u32() })
     }
+    if out.len() == 1 && out[0].duration_ms > WHOLE_MS { return [] }
     out
 }
 

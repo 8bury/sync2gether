@@ -806,6 +806,16 @@ export class MseController {
     return cur;
   }
 
+  waitingForBytes() {
+    if (this.closed || !this.plan) return false;
+    if (this.awaiting.size > 0 || this.inFlightSince.size > 0) return true;
+    try {
+      return this.plan.in_flight() > 0;
+    } catch {
+      return false;
+    }
+  }
+
   playheadSeconds() {
     const cur = Number(this.video.currentTime) || 0;
     if (cur > 0 || this.seedPosition === null) return cur;

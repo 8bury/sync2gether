@@ -8,10 +8,11 @@ const ANSWER_MS = 20000;
 const CONNECT_MS = 18000;
 const DISCONNECT_MS = 5000;
 const STORE_OPEN_MS = 5000;
-const STALL_MS = 12000;
+const STALL_MS = 15000;
 const MAX_SEND_BYTES = 4 * 1024 * 1024;
-const MAX_RECONNECTS = 6;
-const BACKOFF_MS = [800, 1500, 3000, 5000, 8000, 12000];
+const BACKOFF_MS = [300, 1000, 2000, 4000, 8000];
+const SILENT_MS = 3000;
+const LOOK_AGAIN_MS = 2000;
 const PROGRESS_MS = 500;
 const WAIT_NOTICE_SECS = 30;
 const ACK_MS = 50;
@@ -238,13 +239,13 @@ class Stream {
     this.diskMissing = new Set();
     this.hashesStored = false;
     this.lastArrival = 0;
-    this.stalls = 0;
     this.lastProgress = 0;
     this.lastBytes = 0;
     this.bps = 0;
     this.initialPosition = 0;
     this.retryingAttempt = false;
     this.lastRelayConnected = false;
+    this.lookAt = null;
     this.heardBytes = 0;
     this.toldBytes = 0;
     this.toldAhead = 0;
@@ -351,7 +352,6 @@ class Stream {
     this.waitingAnswer = false;
     this.awaitingOpen = false;
     this.reconnectAttempts = 0;
-    this.stalls = 0;
     this.lastArrival = this.now();
     this.heardBytes = 0;
     this.toldBytes = 0;
@@ -422,13 +422,6 @@ class Stream {
       this.ask();
       return;
     }
-    if (this.reconnectAttempts >= MAX_RECONNECTS) {
-      this.closeTransport();
-      this.phase = "reconnect-failed";
-      this.error = "Não foi possível reconectar. O filme segue com o que já chegou.";
-      this.ask();
-      return;
-    }
     const attempt = this.reconnectAttempts;
     this.reconnectAttempts += 1;
     if (this.mse) {
@@ -469,20 +462,42 @@ class Stream {
     }
   }
 
-  onNetworkResume() {
-    if (this.closed || this.phase === "failed" || !this.relayConnected() || this.retryingAttempt) return;
-    if (this.phase === "reconnect-failed") {
-      this.reconnectAttempts = 0;
-      this.phase = "reconnecting";
-      this.error = null;
+  controlBack() {
+    if (this.closed || this.phase === "failed") {
+      this.lookAt = null;
+      return;
     }
-    if (this.phase !== "reconnecting") return;
     this.reconnectAttempts = 0;
-    if (this.reconnectTimer !== null) {
-      clearTimeout(this.reconnectTimer);
-      this.reconnectTimer = null;
+    const silent = this.silentFor();
+    if (this.phase === "streaming" && this.waitingForBytes() && silent >= SILENT_MS) {
+      this.lookAt = this.now() + LOOK_AGAIN_MS;
+      return;
     }
-    this.attempt();
+    this.lookAt = null;
+  }
+
+  lookAtSilence(now) {
+    if (this.lookAt === null) return;
+    if (now < this.lookAt) return;
+    this.lookAt = null;
+    if (this.closed || this.phase !== "streaming" || !this.waitingForBytes()) return;
+    if (this.silentFor() < SILENT_MS) return;
+    this.scheduleReconnect("silent stream");
+  }
+
+  silentFor() {
+    if (this.lastArrival === 0) return 0;
+    return this.now() - this.lastArrival;
+  }
+
+  waitingForBytes() {
+    if (this.mse) return this.mse.waitingForBytes();
+    if (!this.client || typeof this.client.in_flight_indices !== "function") return false;
+    try {
+      return (this.client.in_flight_indices() || []).length > 0;
+    } catch {
+      return false;
+    }
   }
 
   relayConnected() {
@@ -693,12 +708,12 @@ class Stream {
     }
   }
 
+
   onMessage(event) {
     if (this.closed) return;
     this.countArrival(event.data);
     if (!(event.data instanceof ArrayBuffer)) return;
     this.lastArrival = this.now();
-    this.stalls = 0;
     if (this.mse) {
       this.mse.onMessage(event.data);
       this.started = this.mse.started;
@@ -955,8 +970,12 @@ class Stream {
     if (this.closed || this.phase === "failed") return;
     this.checkAck();
     const relayConnected = this.relayConnected();
-    if (relayConnected && !this.lastRelayConnected) this.onNetworkResume();
-    this.lastRelayConnected = relayConnected;
+    if (relayConnected !== this.lastRelayConnected) {
+      this.lastRelayConnected = relayConnected;
+      if (relayConnected) this.controlBack();
+      else this.lookAt = null;
+    }
+    this.lookAtSilence(this.now());
     if (!this.client && !this.mse) return;
     if (this.mse) {
       this.mse.pump();
@@ -996,20 +1015,7 @@ class Stream {
       return;
     }
     if (!indices || !indices.length) return;
-    this.stalls += 1;
-    if (this.stalls > 1) {
-      this.scheduleReconnect("stalled");
-      return;
-    }
-    if (typeof client.fail_in_flight === "function") {
-      for (const index of indices) {
-        try {
-          client.fail_in_flight(index);
-        } catch {}
-      }
-    }
-    this.serve();
-    this.flush();
+    this.scheduleReconnect("stalled stream");
   }
 
   describe() {
@@ -1067,7 +1073,6 @@ class Stream {
     this.lastArrival = 0;
     this.lastProgress = 0;
     this.lastBytes = 0;
-    this.stalls = 0;
     if (mse) {
       try { mse.close(); } catch {}
     }

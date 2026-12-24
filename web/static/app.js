@@ -1352,6 +1352,7 @@ function setPlayerMode(active) {
 function showConnecting() {
   app.connectingSince = now();
   $("connecting-text").textContent = CONNECT_TEXT;
+  $("connecting-back").hidden = false;
   show("connecting");
 }
 

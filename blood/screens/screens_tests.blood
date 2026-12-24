@@ -53,6 +53,8 @@ priv fn Bench.named(b: Bench, name: str) -> Option<ui.Rect> {
 
 priv fn Bench.has(b: Bench, name: str) -> bool { b.named(name).is_some() }
 
+priv fn shown(b: Bench) -> str { std.text.from_utf8_lossy(b.scene.slab.v.decl.bytes[..]) }
+
 priv fn Bench.mouse(mut b: Bench, x: f32, y: f32) { b.scene.input(mut b.a, .Move { x, y }) }
 
 priv fn Bench.click_at(mut b: Bench, x: f32, y: f32) {
@@ -278,11 +280,30 @@ test "leaving asks first only when someone is there" {
     b.press(.Escape)
     assert b.asked() == ""
     assert b.a.confirm
+    assert shown(b).contains("The room also closes for Ana, Léo and Bia.")
     b.press(.Escape)
     assert !b.a.confirm
     b.see(.Waiting)
     assert b.click("End room")
     assert b.asked() == "leave"
+}
+
+test "a room with nobody else leaves at once, and one person is named in the singular" {
+    let b = Bench.new()
+    let solo = example(.Waiting)
+    solo.connected = true
+    solo.peer_ready = true
+    b.adopt(solo)
+    b.press(.Escape)
+    assert !b.a.confirm
+    assert b.asked() == "leave"
+    let two = example(.Waiting)
+    two.connected = true
+    two.people = [room.Person { id: 0, name: "Rafa", mood: .Here }, room.Person { id: 1, name: "Ana", mood: .Here }]
+    b.adopt(two)
+    b.press(.Escape)
+    assert b.a.confirm
+    assert shown(b).contains("The room also closes for Ana.")
 }
 
 test "a visitor is let in or refused by the host" {

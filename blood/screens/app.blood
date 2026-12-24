@@ -292,7 +292,7 @@ pub fn App.must_show_controls(a: App) -> bool {
 priv fn App.do(mut a: App, move order: desk.Command) { if a.scenario.is_none() { a.orders.push(order) } }
 
 priv fn App.request_leave(mut a: App) {
-    if a.view.role != desk.Role.Local && a.view.connected {
+    if a.view.role != desk.Role.Local && a.view.connected && !others(a.view).is_empty() {
         a.confirm = true
         return
     }

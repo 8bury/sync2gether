@@ -17,6 +17,7 @@ pub const MAX_MSE_SEGMENTS: u32 = 100_000
 pub const MAX_MSE_SEGMENT_BYTES: u64 = 32 * 1024 * 1024
 pub const MAX_CLOCK_MS: f64 = 3000.0
 pub const MAX_SDP: u64 = 12 * 1024
+pub const MOST_EXACT_IN_A_BROWSER: u64 = 9_007_199_254_740_991
 
 priv const MIN_CHUNK_SIZE: u32 = 4096
 priv const MAX_CHUNK_SIZE: u32 = 4 * 1024 * 1024
@@ -103,7 +104,7 @@ pub struct WebStreamOffer {
     pub sdp: str
 }
 
-pub fn WebStreamOffer.valid(o: WebStreamOffer) -> bool { o.id != 0 && valid_sdp(o.sdp) }
+pub fn WebStreamOffer.valid(o: WebStreamOffer) -> bool { o.id != 0 && o.id <= MOST_EXACT_IN_A_BROWSER && valid_sdp(o.sdp) }
 
 @derive(std.Json, Eq)
 pub struct AudioTrackInfo {

@@ -31,6 +31,8 @@ priv fn mse() -> WebStreamMse {
 test "web stream signaling is bounded and needs a fingerprint" {
     assert WebStreamOffer { id: 1, sdp: SDP }.valid()
     assert !WebStreamOffer { id: 0, sdp: SDP }.valid()
+    assert WebStreamOffer { id: MOST_EXACT_IN_A_BROWSER, sdp: SDP }.valid()
+    assert !WebStreamOffer { id: MOST_EXACT_IN_A_BROWSER + 1, sdp: SDP }.valid()
     assert !WebStreamOffer { id: 1, sdp: "v=0\r\n" }.valid()
     assert !WebStreamOffer { id: 1, sdp: "$SDP${repeated("a", MAX_SDP)}" }.valid()
     assert !WebStreamOffer { id: 1, sdp: "$SDP\0" }.valid()

@@ -120,7 +120,7 @@ pub fn Desk.allow_remux(mut d: Desk, allowed: bool) { d.can_remux = allowed }
 
 pub fn Desk.fresh_id(mut d: Desk) -> u64 {
     d.next_id = d.next_id.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
-    std.num.max(d.next_id >> 1, 1)
+    std.num.max(d.next_id % room.MOST_EXACT_IN_A_BROWSER, 1)
 }
 
 pub fn Desk.set_generation(mut d: Desk, generation: u64) {

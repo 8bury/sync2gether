@@ -238,6 +238,13 @@ priv fn asked(id: u64) -> room.WebStreamOffer {
     room.WebStreamOffer { id, sdp: "v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\na=fingerprint:sha-256 AA:BB\r\n" }
 }
 
+test "a stream number survives a trip through a browser" {
+    for seed in 0..500u64 {
+        let d = Desk.new(.En, std.u64.MAX - seed * 7_919)
+        for _ in 0..4u64 { assert asked(d.fresh_id()).valid() }
+    }
+}
+
 test "every guest gets their own stream and stopping one leaves the others" {
     let d = hosting(3)
     d.lines.clear()

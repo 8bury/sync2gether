@@ -191,8 +191,9 @@ Falhas de descoberta mantêm a conexão manual disponível. A demo continua offl
 Os controles ficam sobre o vídeo e aparecem ao mover o mouse. Durante a
 reprodução, somem após três segundos sem atividade. Permanecem visíveis na
 pausa, durante operações pendentes, com um menu aberto, ao arrastar a barra
-ou ao manter o mouse sobre os controles. A navegação por Tab também mantém
-os controles visíveis. Volume, áudio e legendas afetam somente este PC;
+ou ao manter o mouse sobre os controles. Quando os controles somem, **Tab** os
+traz de volta e o Tab seguinte passa de um controle para o outro. Volume, áudio
+e legendas afetam somente este PC;
 play, pause e mudanças de posição continuam passando pelo coordenador da sala.
 O menu de faixas mostra os títulos e idiomas fornecidos pelo arquivo.
 

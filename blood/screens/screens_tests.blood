@@ -370,6 +370,19 @@ test "controls hide after three quiet seconds and any movement brings them back"
     assert b.a.controls
 }
 
+test "tab brings back controls that faded and then moves between them" {
+    let b = Bench.new()
+    b.adopt(playing())
+    b.mouse(320.0, 130.0)
+    b.wait(3100)
+    assert !b.a.controls
+    assert !b.has("Pause · Space")
+    b.press(.Tab)
+    assert b.a.controls
+    assert b.has("Pause · Space")
+    assert b.asked() == ""
+}
+
 test "player keys act on playback only when the room allows it" {
     let b = Bench.new()
     b.adopt(playing())

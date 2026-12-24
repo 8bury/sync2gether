@@ -33,10 +33,10 @@ priv fn watching(a: App, mut v: ui.View<Msg>, wide: f32, high: f32, c: Palette) 
 
 priv fn player(a: App, mut v: ui.View<Msg>, wide: f32, high: f32) {
     let look = v.style(ui.Style { bg: .Some(ui.Color.srgb(0, 0, 0, 1.0)), clip_children: true })
+    let shown = a.controls || a.must_show_controls()
     v.stack("player", ui.Box { style: look, w: pt(wide), h: pt(high) }) { mut v =>
         picture(a, mut v, wide, high)
         let at = centre(a.view)
-        let shown = a.controls || a.must_show_controls()
         let dim = video_dim(at)
         if dim > 0.0 {
             let shade = v.style(ui.Style { bg: .Some(black(dim)) })
@@ -53,6 +53,7 @@ priv fn player(a: App, mut v: ui.View<Msg>, wide: f32, high: f32) {
         v.key(.Right, ui.Mods {}, .Skip(10.0))
         v.key(.Char { ch: 102 }, ui.Mods {}, .Fullscreen)
         v.key(.Char { ch: 109 }, ui.Mods {}, .Mute)
+        if !shown { v.key(.Tab, ui.Mods {}, .Stir(false)) }
         for ch in [78u32, 110u32] { v.key(.Char { ch }, ui.Mods { shift: true }, .Step(true)) }
         for ch in [80u32, 112u32] { v.key(.Char { ch }, ui.Mods { shift: true }, .Step(false)) }
     }

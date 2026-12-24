@@ -1111,16 +1111,24 @@ function checkOwnFile(file) {
   }
   const quiet = Boolean(app.stream) || Boolean(app.view?.host_web_stream);
   const report = (done, total) => call((g) => g.set_loading(file.name, done, total));
-  if (quiet) setNotice("Conferindo o seu arquivo. O filme continua.", NOTICE_MS);
+  const checking = (done, total) => `Conferindo o seu arquivo (${Math.floor(100 * done / Math.max(1, total))}%). O filme continua.`;
+  if (quiet) setNotice(checking(0, file.size), 0);
   else report(0, file.size);
   hashFile(file, {
     includeTable: false,
-    progress: (done, total) => { if (!quiet) report(done, total); },
+    progress: (done, total) => {
+      if (quiet) setNotice(checking(done, total), 0);
+      else report(done, total);
+    },
     done: ({ media }) => {
       $("hashing").hidden = true;
+      if (quiet) setNotice(null);
       useOwnFile(file, media);
     },
-    failed: () => { if (!quiet) call((g) => g.set_media(undefined, 0, undefined)); },
+    failed: () => {
+      if (quiet) setNotice(null);
+      else call((g) => g.set_media(undefined, 0, undefined));
+    },
   });
 }
 

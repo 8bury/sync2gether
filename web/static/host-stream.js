@@ -310,6 +310,7 @@ class HostStreamSession {
     this.id = id;
     this.pc = null;
     this.dc = null;
+    this.abortGather = null;
     this.running = 0;
     this.generation = 0;
     this.closed = false;
@@ -371,7 +372,7 @@ class HostStreamSession {
     try {
       await pc.setRemoteDescription({ type: "offer", sdp });
       await pc.setLocalDescription(await pc.createAnswer());
-      await waitIceGathered(pc, GATHER_MS);
+      await waitIceGathered(pc, GATHER_MS, (abort) => { this.abortGather = abort; });
       if (this.closed || !pc.localDescription) return;
       if (!owner.onAnswer?.(owner.describeFilm(this.id, pc.localDescription.sdp))) owner.finish(this);
       else owner.onStateChange?.();
@@ -457,6 +458,8 @@ class HostStreamSession {
     if (this.closed) return;
     this.closed = true;
     this.generation += 1;
+    this.abortGather?.();
+    this.abortGather = null;
     this.owner.remux?.forget?.(this);
     if (this.dc) {
       this.dc.onopen = null;

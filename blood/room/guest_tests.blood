@@ -450,6 +450,23 @@ test "a guest keeps playing while its connection blinks" {
     assert !stops(outputs) && prepare_token(outputs) == 0 && !guest_has(outputs, .Reconnected)
 }
 
+test "a second blink right after the first one does not stop the film" {
+    let g = playing_guest(false)
+    g.clock = Clock.new()
+    for n in 0..5u64 {
+        let t = 100.0 + n.to_f64() * 200.0
+        g.clock.sample(t, t, t, t + 40.0)
+    }
+    let again = 1000.0 + MAX_SAMPLE_AGE_MS
+    g.player_status(PlayerStatus { position: 11.0, paused: false, ..healthy(again) }, again)
+    g.on_lost(again)
+    g.on_connected(again + 100.0)
+    g.clock.sample(again + 200.0, again + 200.0, again + 200.0, again + 240.0)
+    assert !g.clock.ready(again + 300.0)
+    g.on_lost(again + 300.0)
+    assert g.is_alone() && !stops(g.take_outputs())
+}
+
 test "a guest that stays alone for too long stops" {
     let g = playing_guest(false)
     g.on_lost(200.0)

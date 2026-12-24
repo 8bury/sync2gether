@@ -142,9 +142,9 @@ priv fn announce_change(mut g: Guest) {
     guest_send(mut g, .Presence(p.clone()))
 }
 
-priv fn goes_on_alone(g: Guest, now: f64) -> bool {
+priv fn goes_on_alone(g: Guest) -> bool {
     let .Some(state) = g.snapshot else { return false }
-    let playing = !state.paused && state.transition.is_none() && !g.player.paused && g.clock.ready(now)
+    let playing = !state.paused && state.transition.is_none() && !g.player.paused
     g.connected && playing && state.same_media() && g.presence.ready && !g.presence.blocked
 }
 
@@ -152,7 +152,7 @@ pub fn Guest.is_alone(g: Guest) -> bool { g.alone_until.is_some() }
 
 pub fn Guest.on_lost(mut g: Guest, now: f64) {
     if g.is_alone() { return }
-    if !goes_on_alone(g, now) { return g.on_disconnected(now) }
+    if !goes_on_alone(g) { return g.on_disconnected(now) }
     g.connected = false
     g.pings.clear()
     g.alone_until = .Some(now + BLINK_MS)

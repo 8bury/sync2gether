@@ -765,6 +765,19 @@ test "the host changes the film even with an episode queue, which is replaced" {
     assert b.asked() == "open"
 }
 
+test "copying a local address says so for a moment, like the invite" {
+    let b = Bench.new()
+    b.see(.Approval)
+    assert b.has("Copy address")
+    assert !b.has("Copied")
+    assert b.click("Copy address")
+    assert b.a.clipboard == .Some("192.168.1.10:7842")
+    assert b.has("Copied")
+    b.wait(2100)
+    assert !b.has("Copied")
+    assert shown(b).contains("192.168.1.10:7842")
+}
+
 test "a guest opens a subtitle just for this computer" {
     let b = Bench.new()
     let view = playing()

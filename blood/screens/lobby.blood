@@ -223,7 +223,12 @@ priv fn lobby_warnings(a: App, mut v: ui.View<Msg>, r: Room, c: Palette) {
     let strings = a.text()
     let view = a.view
     let alone = others(view).is_empty()
-    if view.role == desk.Role.Host && !view.internet { for address in room_addresses(view) { quiet_text(mut v, "address-${address}", address, strings.common.copy_address, mono(14.0), 10.0, c, .Copy(address.clone())) } }
+    if view.role == desk.Role.Host && !view.internet {
+        for address in room_addresses(view) {
+            let done = a.was_copied(address)
+            quiet_text(mut v, "address-${address}", if done { strings.common.copied } else { address.clone() }, strings.common.copy_address, if done { .Some(Glyph.Check) } else { .None }, mono(14.0), 10.0, c, .Copy(address.clone()))
+        }
+    }
     if view.role == desk.Role.Host && view.internet && a.link.is_none() && view.room_code is .Some(code) {
         space(mut v, "code-gap", 10.0)
         text(mut v, "code", code, mono(20.0), c.text)

@@ -82,8 +82,10 @@ priv fn Bench.write(mut b: Bench, text: str) {
 
 priv fn Bench.wait(mut b: Bench, ms: u64) {
     b.scene.input(mut b.a, .Tick { now_ns: b.clock })
+    let _ = b.a.rest(b.clock)
     b.clock += ms * 1_000_000
     b.scene.input(mut b.a, .Tick { now_ns: b.clock })
+    let _ = b.a.rest(b.clock)
     b.paint()
 }
 
@@ -369,6 +371,20 @@ test "controls hide after three quiet seconds and any movement brings them back"
     b.adopt(paused)
     b.wait(3100)
     assert b.a.controls
+}
+
+test "controls hide by themselves when the film starts without a mouse" {
+    let b = Bench.new()
+    let waiting = playing()
+    waiting.player.status.paused = true
+    b.adopt(waiting)
+    b.wait(10_000)
+    assert b.a.controls
+    b.adopt(playing())
+    b.wait(2900)
+    assert b.a.controls && !b.a.hides_pointer()
+    b.wait(200)
+    assert !b.a.controls && b.a.hides_pointer()
 }
 
 test "tab brings back controls that faded and then moves between them" {

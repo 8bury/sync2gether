@@ -131,6 +131,7 @@ priv fn run_window(w: Wires, o: Options, language: words.Language, origin: u64, 
             if raw != 0 { player.nudge(raw) }
         }
         if adopt(w, mut a, reel.is_flowing(now)) { stage.scene.invalidate() }
+        if a.rest(now) { stage.scene.invalidate() }
         a.position = a.view.player.status.position_at(net.clock_ms(origin))
         reel.load(w, mut sh, a.view.player.status.loaded, std.sys.Clock.now())
     }

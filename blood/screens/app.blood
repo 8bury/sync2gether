@@ -66,7 +66,6 @@ pub enum Msg {
     Fullscreen
     Escape
     Stir(bool)
-    Quiet(u64)
     Settle
     Show(Scenario)
 }
@@ -105,7 +104,7 @@ pub struct App {
     priv held_volume: bool
     priv seek: Option<f64>
     priv hover: Option<f64>
-    priv stirs: u64
+    priv calm_since: Option<u64>
     priv touch: Option<Touch>
     priv touches: u64
     priv followed: Option<Followed>
@@ -158,7 +157,7 @@ pub fn App.new(language: words.Language) -> App {
         held_volume: false,
         seek: .None,
         hover: .None,
-        stirs: 0,
+        calm_since: .None,
         touch: .None,
         touches: 0,
         followed: .None,
@@ -440,20 +439,27 @@ pub fn App.lan_port(a: App) -> Option<u16> {
     if port == 0 || port > 65535 { .None } else { .Some(port.to_u16()) }
 }
 
-priv const QUIET_MS: i64 = 3000
+priv const QUIET_NS: u64 = 3_000_000_000
 priv const COPIED_MS: i64 = 2000
 priv const SETTLE_MS: i64 = 200
 
-priv fn App.stir(mut a: App, held: bool, mut cmds: ui.Cmds<Msg>) {
+priv fn App.stir(mut a: App, held: bool) {
     a.held = held
     a.controls = true
-    a.stirs += 1
-    cmds.after(std.time.millis(QUIET_MS), .Quiet(a.stirs))
+    a.calm_since = .None
 }
 
-priv fn App.quiet(mut a: App, stir: u64, mut cmds: ui.Cmds<Msg>) {
-    if stir != a.stirs { return }
-    if a.must_show_controls() { cmds.after(std.time.millis(QUIET_MS), .Quiet(a.stirs)) } else { a.controls = false }
+pub fn App.rest(mut a: App, now_ns: u64) -> bool {
+    if !a.controls || a.must_show_controls() {
+        a.calm_since = .None
+        return false
+    }
+    let since = a.calm_since ?? now_ns
+    a.calm_since = .Some(since)
+    if now_ns.saturating_sub(since) < QUIET_NS { return false }
+    a.controls = false
+    a.calm_since = .None
+    true
 }
 
 priv fn App.settle(mut a: App, mut cmds: ui.Cmds<Msg>) {
@@ -529,11 +535,10 @@ priv fn App.handle_player(mut a: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .VolumeDrop => a.held_volume = false,
         .Mute => a.mute(),
         .Fullscreen => a.fullscreen = !a.fullscreen,
-        .Stir(held) => return a.stir(held, mut cmds),
-        .Quiet(stir) => return a.quiet(stir, mut cmds),
+        .Stir(held) => return a.stir(held),
         _ => return,
     }
-    if !(msg is .SeekHover(_)) { a.stir(a.held, mut cmds) }
+    if !(msg is .SeekHover(_)) { a.stir(a.held) }
 }
 
 impl ui.App<Msg> for App {

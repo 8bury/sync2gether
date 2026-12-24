@@ -24,6 +24,7 @@ pub fn demo(o: Options, language: words.Language) -> u8 needs { ui.WindowHost, A
     while stage.turn(mut sh, mut a, 8) {
         copy_out(mut sh, mut a)
         a.orders.clear()
+        if a.rest(std.sys.Clock.now()) { stage.scene.invalidate() }
         if o.shot is .Some(path) && std.sys.Clock.now() - started > SHOT_MS * 1_000_000 {
             saved = sh.screenshot(path)
             break

@@ -1,5 +1,7 @@
 namespace room
 
+pub const STATE_EVERY_MS: f64 = 1000.0
+
 @derive(Eq, Show)
 pub struct PendingApproval {
     pub id: u64
@@ -313,8 +315,7 @@ pub fn Host.player_unavailable(mut h: Host, now: f64) {
 }
 
 pub fn Host.heartbeat(mut h: Host, now: f64) {
-    h.refresh_presence(now)
-    h.publish(now)
+    publish_to(mut h, now, true)
 }
 
 pub fn Host.refresh_presence(mut h: Host, now: f64) {
@@ -343,10 +344,23 @@ pub fn Host.refresh_presence(mut h: Host, now: f64) {
     h.session.state.episodes = h.episodes.cursor()
 }
 
-pub fn Host.publish(mut h: Host, now: f64) {
+pub fn Host.publish(mut h: Host, now: f64) { publish_to(mut h, now, false) }
+
+priv fn state_due(seat: Seat, revision: u64, now: f64) -> bool {
+    match seat.sent_at {
+        .Some(at) => seat.sent_revision != revision || now - at >= STATE_EVERY_MS,
+        .None => true,
+    }
+}
+
+priv fn publish_to(mut h: Host, now: f64, throttled: bool) {
     h.refresh_presence(now)
     let state = h.session.snapshot(now)
     for i in 0..h.session.seats.len() {
+        if !h.is_here(h.session.seats[i].id) { continue }
+        if throttled && !state_due(h.session.seats[i], state.revision, now) { continue }
+        h.session.seats[i].sent_revision = state.revision
+        h.session.seats[i].sent_at = .Some(now)
         host_send(mut h, h.session.seats[i].id, .State(h.session.snapshot_for(state, i)))
     }
     host_snapshot(mut h, move state, now)

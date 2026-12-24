@@ -212,6 +212,17 @@ test "a start already in the past is cancelled" {
     assert g.driver.scheduled.is_none()
 }
 
+test "a state that arrives a second late still extrapolates the right position" {
+    let g = loaded_guest(true)
+    g.clock = Clock.host()
+    let late = Snapshot { revision: 4, position: 100.0, host_ms: 1_000.0, paused: false, ..room_state(4, 1_000.0) }
+    tell(mut g, move late, 2_000.0)
+    assert g.snapshot is .Some(state) && (state.position_at(2_000.0) - 101.0).abs() < 1e-9
+    let older = Snapshot { revision: 4, position: 100.0, host_ms: 500.0, paused: false, ..room_state(4, 500.0) }
+    tell(mut g, move older, 2_000.0)
+    assert g.snapshot is .Some(state) && (state.host_ms - 1_000.0).abs() < 1e-9
+}
+
 test "a restarted host clock is accepted with a newer revision" {
     let g = loaded_guest(true)
     g.clock = Clock.host()

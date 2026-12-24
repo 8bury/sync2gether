@@ -691,6 +691,16 @@ test "a slow answer to a start leaves one person behind but not the group" {
     assert failing.state.resuming() && !failing.seats[1].joined
 }
 
+test "a change of mood counts as a change of state" {
+    let s = ready_session()
+    let _ = s.advance(1.0)
+    let before = s.state.revision
+    s.seats[0].presence.media = film("b")
+    let _ = s.advance(2.0)
+    assert mood_of(s, 1) == .Idle
+    assert s.state.revision > before
+}
+
 test "leaving lets the others go on and the last one leaving pauses" {
     let s = group(["Bia"])
     start_group(mut s, 10.0)

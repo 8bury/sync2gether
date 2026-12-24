@@ -27,6 +27,8 @@ pub struct Seat {
     priv away_since: Option<f64> = .None
     priv quiet_since: Option<f64> = .None
     priv slow_since: Option<f64> = .None
+    priv sent_revision: u64 = 0
+    priv sent_at: Option<f64> = .None
     priv outbox: EpisodeOutbox = EpisodeOutbox {}
 }
 
@@ -38,6 +40,7 @@ pub struct Session {
     pub name: str = ""
     pub seats: Vec<Seat> = []
     pub switching: bool = false
+    priv moods: Vec<Mood> = []
     priv host_prepared: bool = false
     priv prepare_since: f64 = 0.0
     priv arm_by: f64 = 0.0
@@ -472,18 +475,30 @@ priv fn settle_paused(mut s: Session) {
     }
 }
 
+priv fn notice_moods(mut s: Session) {
+    let moods = s.people().map { person => person.mood }
+    if moods == s.moods { return }
+    s.moods = move moods
+    s.state.revision += 1
+}
+
 pub fn Session.advance(mut s: Session, now: f64) -> bool {
     mark_quiet(mut s, now)
     forget_absent(mut s, now)
-    if s.state.transition is .Some(t) { return advance_transition(mut s, t, now) }
-    if !s.state.paused {
-        advance_playing(mut s, now)
-    } else if s.state.waiting_buffer {
-        advance_waiting(mut s, now)
+    let timed_out = if s.state.transition is .Some(t) {
+        advance_transition(mut s, t, now)
     } else {
-        settle_paused(mut s)
+        if !s.state.paused {
+            advance_playing(mut s, now)
+        } else if s.state.waiting_buffer {
+            advance_waiting(mut s, now)
+        } else {
+            settle_paused(mut s)
+        }
+        false
     }
-    false
+    notice_moods(mut s)
+    timed_out
 }
 
 pub fn Session.join(mut s: Session, id: u64, name: str) {

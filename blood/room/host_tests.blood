@@ -405,13 +405,43 @@ test "leaving after a drop ends the wait" {
     assert !h.session.state.waiting_buffer && h.peer_left()
 }
 
+priv fn states_to(outputs: Vec<HostOutput>, who: u64) -> u64 {
+    let count: u64 = 0
+    for o in outputs {
+        if o is .Send { to, message: .State(_) } {
+            if to == who { count += 1 }
+        }
+    }
+    count
+}
+
+test "the heartbeat only repeats a state when it is a second old" {
+    let h = ready_host(0.0, false)
+    h.on_connected(2, "Bia", 10.0)
+    h.receive_message(2, .Presence(guest_presence(true)), 20.0, 20.0)
+    let _ = h.take_outputs()
+
+    h.heartbeat(200.0)
+    let quiet = h.take_outputs()
+    assert states_to(quiet, 1) == 0 && states_to(quiet, 2) == 0
+
+    h.heartbeat(20.0 + STATE_EVERY_MS)
+    let ticked = h.take_outputs()
+    assert states_to(ticked, 1) == 1 && states_to(ticked, 2) == 1
+
+    h.session.join(3, "Rui")
+    h.heartbeat(1_100.0)
+    let changed = h.take_outputs()
+    assert states_to(changed, 1) == 1 && states_to(changed, 2) == 1
+}
+
 test "every guest gets their own state and only theirs" {
     let h = ready_host(0.0, false)
     h.session.name = "Pedro"
     h.on_connected(2, "Bia", 10.0)
     h.receive_message(2, .Presence(Presence { file_name: .Some("bia.mkv"), ..guest_presence(true) }), 20.0, 20.0)
     let _ = h.take_outputs()
-    h.heartbeat(30.0)
+    h.publish(30.0)
     let sent: Vec<(u64, Snapshot)> = []
     for o in h.take_outputs() { if o is .Send { to, message: .State(state) } { sent.push((to, state.clone())) } }
     assert sent.len() == 2 && sent[0].0 == 1 && sent[1].0 == 2

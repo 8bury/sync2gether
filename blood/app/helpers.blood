@@ -53,22 +53,27 @@ pub fn streaming(w: Wires, base: str, language: words.Language, origin: u64) nee
             let _ = w.streamed.try_send(news)
             w.ring()
         }
-        w.turn.store(carrier.turn(), .Release)
+        let turn = w.cooking.load(.Acquire)
+        if turn != 0 && !carrier.is_current(turn) { w.spoiled.store(turn, .Release) }
         for chore in move carrier.take_chores() { let _ = w.chores.try_send(chore) }
     }
     carrier.close()
 }
 
+priv fn is_spoiled(w: Wires, turn: u64) -> bool { w.is_stopped() || w.spoiled.load(.Acquire) == turn }
+
 priv fn prepare(w: Wires, mut k: kitchen.Kitchen, chore: stream.Chore) -> Meal needs { std.sys.Fs, std.sys.Process } {
     match chore {
         .Probe { turn, id, path } => {
-            let probe = k.probe(path, || w.is_stopped() || w.turn.load(.Acquire) > turn)
+            w.cooking.store(turn, .Release)
+            let probe = k.probe(path, || is_spoiled(w, turn))
             let .Some(seen) = probe else { return Meal { dish: .Menu { id, menu: stream.Menu {} }, labels: .None } }
             let menu = stream.Menu { mse: seen.mse(), subtitles: seen.texts.map { each => each.info.clone() } }
             Meal { dish: .Menu { id, menu }, labels: .Some(kitchen.Labels.of(path, seen)) }
         },
         .Cook { turn, id, path, item } => {
-            let data = k.cook(path, item, || w.is_stopped() || w.turn.load(.Acquire) > turn)
+            w.cooking.store(turn, .Release)
+            let data = k.cook(path, item, || is_spoiled(w, turn))
             Meal { dish: .Served { turn, id, item, data }, labels: .None }
         },
     }
@@ -85,6 +90,7 @@ pub fn cooking(w: Wires, tools_dir: Option<str>) needs { std.sys.Fs, std.sys.Pro
             k.keep_ahead(ready)
         }
         let _ = w.meals.try_send(prepare(w, mut k, chore))
+        w.cooking.store(0, .Release)
     }
 }
 

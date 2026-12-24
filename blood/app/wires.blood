@@ -63,7 +63,8 @@ pub struct Wires {
     pub meals: std.sync.Channel<Meal>
     pub extracts: std.sync.Channel<Extract>
     pub readings: std.sync.Channel<Reading>
-    pub turn: std.sync.Atomic<u64>
+    pub cooking: std.sync.Atomic<u64>
+    pub spoiled: std.sync.Atomic<u64>
     pub remux: std.sync.Atomic<bool>
     pub asks: std.sync.Channel<Ask>
     pub replies: std.sync.Channel<Reply>
@@ -101,7 +102,8 @@ pub fn Wires.new() -> Wires {
         meals: std.sync.Channel.unbounded(),
         extracts: std.sync.Channel.unbounded(),
         readings: std.sync.Channel.unbounded(),
-        turn: std.sync.Atomic.new(0u64),
+        cooking: std.sync.Atomic.new(0u64),
+        spoiled: std.sync.Atomic.new(0u64),
         remux: std.sync.Atomic.new(false),
         asks: std.sync.Channel.unbounded(),
         replies: std.sync.Channel.unbounded(),
@@ -142,7 +144,7 @@ pub fn Wires.finish(w: Wires) needs { dialog.Portal } {
 priv const ALL: u64 = 18_446_744_073_709_551_615
 
 pub fn Wires.release(move w: Wires) {
-    let Wires { commands, views, orders, played, films, papers, questions, hashes, hashing, pace, warmed, filed, hauls, streamed, chores, meals, extracts, readings, turn, remux, asks, replies, pictures, spares, bell, shown, pulse, stop, drawing, mpv, size, dismissed } = w
+    let Wires { commands, views, orders, played, films, papers, questions, hashes, hashing, pace, warmed, filed, hauls, streamed, chores, meals, extracts, readings, cooking, spoiled, remux, asks, replies, pictures, spares, bell, shown, pulse, stop, drawing, mpv, size, dismissed } = w
     std.sync.Channel.release(move commands)
     std.sync.Channel.release(move views)
     std.sync.Channel.release(move orders)
@@ -161,7 +163,8 @@ pub fn Wires.release(move w: Wires) {
     std.sync.Channel.release(move meals)
     std.sync.Channel.release(move extracts)
     std.sync.Channel.release(move readings)
-    let _ = std.sync.Atomic.into_inner(move turn)
+    let _ = std.sync.Atomic.into_inner(move cooking)
+    let _ = std.sync.Atomic.into_inner(move spoiled)
     let _ = std.sync.Atomic.into_inner(move remux)
     std.sync.Channel.release(move asks)
     std.sync.Channel.release(move replies)

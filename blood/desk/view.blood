@@ -398,7 +398,7 @@ pub enum StreamOrder {
     Halt
     Release { id: u64 }
     Forget
-    CloseCache(str)
+    Ahead(f64)
 }
 
 pub enum StreamNews {

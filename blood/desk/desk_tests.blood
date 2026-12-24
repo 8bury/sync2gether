@@ -290,15 +290,60 @@ test "a final stop ends the stream even with another id" {
     assert !d.view.stream.active
 }
 
-test "giving up on reconnects closes the guest cache" {
+test "a stream keeps trying to come back for as long as the room lives" {
     let d = in_room(.Guest)
     d.stream.session = .Some(Holding { media: film(), digest: "d", stats: CacheStats {} })
     d.stream.running = true
-    d.stream.attempts = 5
+    d.stream.attempts = 50
     d.streamed(.Disconnected { id: d.stream.id, reason: "offline" })
-    assert d.streams.any { o => o is .CloseCache(reason) && reason == "offline" }
-    assert d.view.notice == .Some("offline")
-    assert d.view.stream.phase == .Error("offline")
+    assert d.view.stream.phase is .Reconnecting
+    assert d.stream.session.is_some() && d.view.notice == .None
+    d.now = 7_999.0
+    d.check_stream()
+    assert !d.streams.any { o => o is .Offer { .. } }
+    d.now = 8_000.0
+    d.check_stream()
+    assert d.streams.any { o => o is .Offer { reuse: true, .. } }
+}
+
+priv fn flowing(id: u64, bps: u64) -> StreamNews { .Telemetry { id, telemetry: Telemetry { active: true, phase: .Streaming, transfer_bps: bps } } }
+
+test "a stream that stays silent after the room comes back is opened again" {
+    let d = in_room(.Guest)
+    d.stream.session = .Some(Holding { media: film(), digest: "d", stats: CacheStats {} })
+    d.stream.running = true
+    d.streamed(flowing(d.stream.id, 0))
+    d.now = 2_000.0
+    d.control_back()
+    d.now = 3_999.0
+    d.check_stream()
+    assert d.stream.running
+    d.streamed(flowing(d.stream.id, 1))
+    d.now = 4_000.0
+    d.check_stream()
+    assert d.stream.running
+    d.streamed(flowing(d.stream.id, 0))
+    d.now = 8_000.0
+    d.control_back()
+    d.now = 10_000.0
+    d.check_stream()
+    assert !d.stream.running && d.view.stream.phase is .Reconnecting
+}
+
+test "the sender hears how many seconds the player has ahead" {
+    let d = in_room(.Guest)
+    d.stream.running = true
+    d.view.player.status.loaded = true
+    d.view.player.status.position = 10.0
+    d.view.player.cached_until = 25.7
+    d.check_stream()
+    assert d.streams.len() == 1 && d.streams[0] is .Ahead(seconds) && seconds == 15.0
+    d.view.player.cached_until = 25.9
+    d.check_stream()
+    assert d.streams.len() == 1
+    d.view.player.status.loaded = false
+    d.check_stream()
+    assert d.streams.len() == 2 && d.streams[1] is .Ahead(seconds) && seconds == 0.0
 }
 
 test "a stream that drops tries again with the film it already has" {
@@ -307,10 +352,10 @@ test "a stream that drops tries again with the film it already has" {
     d.stream.running = true
     d.streamed(.Disconnected { id: d.stream.id, reason: "offline" })
     assert d.view.stream.phase is .Reconnecting
-    d.now = 999.0
+    d.now = 299.0
     d.check_stream()
     assert !d.streams.any { o => o is .Offer { .. } }
-    d.now = 1000.0
+    d.now = 300.0
     d.check_stream()
     assert d.streams.any { o => o is .Offer { reuse, .. } && reuse }
 }

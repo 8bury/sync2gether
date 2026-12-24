@@ -2,8 +2,9 @@ namespace desk
 
 pub const NEGOTIATION_MS: f64 = 15_000.0
 pub const COOLDOWN_MS: f64 = 400.0
-priv const MAX_RECONNECTS: u64 = 5
-priv const BACKOFF_MS: [f64; 5] = [1000.0, 2000.0, 4000.0, 6000.0, 8000.0]
+priv const BACKOFF_MS: [f64; 5] = [300.0, 1000.0, 2000.0, 4000.0, 8000.0]
+priv const RETURN_MS: f64 = 2_000.0
+priv const SILENT_MS: f64 = 3_000.0
 
 pub struct Holding {
     pub media: room.Media
@@ -20,6 +21,9 @@ pub struct StreamDesk {
     pub reconnect_at: Option<f64> = .None
     pub attempts: u64 = 0
     pub session: Option<Holding> = .None
+    pub told_ahead: f64 = 0.0
+    pub silent_since: Option<f64> = .None
+    pub look_at: Option<f64> = .None
 }
 
 pub fn Desk.halt_stream(mut d: Desk) -> bool {
@@ -31,6 +35,8 @@ pub fn Desk.halt_stream(mut d: Desk) -> bool {
     d.stream.pending = .None
     d.stream.waiting_since = .None
     d.stream.reconnect_at = .None
+    d.stream.silent_since = .None
+    d.stream.look_at = .None
     active
 }
 
@@ -110,6 +116,7 @@ pub fn Desk.control_lost(mut d: Desk) {
 }
 
 pub fn Desk.control_back(mut d: Desk) {
+    d.stream.look_at = .Some(d.now + RETURN_MS)
     let broken = d.view.stream.phase is .Reconnecting | .Error(_)
     if d.view.role is .Guest && d.stream.session.is_some() && !d.stream.running && broken {
         d.stream.attempts = 0
@@ -159,17 +166,7 @@ priv fn schedule_reconnect(mut d: Desk, reason: str) {
         return show_failure(mut d, reason)
     }
     d.presence.streaming = true
-    if d.stream.attempts >= MAX_RECONNECTS {
-        d.streams.push(StreamOrder.CloseCache(reason.clone()))
-        if std.mem.take(mut d.stream.session) is .Some(session) {
-            session.stats.closed = true
-            d.stream.session = .Some(session)
-        }
-        show_phase(mut d, .Error(reason.clone()))
-        d.view.notice = .Some(reason.clone())
-        return
-    }
-    let wait = BACKOFF_MS[d.stream.attempts]
+    let wait = BACKOFF_MS[std.num.min(d.stream.attempts, BACKOFF_MS.len() - 1)]
     d.stream.attempts += 1
     show_phase(mut d, .Reconnecting)
     if d.view.connected { d.stream.reconnect_at = .Some(d.now + wait) }
@@ -206,6 +203,7 @@ pub fn Desk.stream_answered(mut d: Desk, answer: room.WebStreamAnswer) {
     }
     d.stream.pending = .None
     d.stream.waiting_since = .None
+    d.stream.told_ahead = 0.0
     d.stream.running = true
     d.streams.push(StreamOrder.Connect { answer: answer.clone(), reuse })
 }
@@ -229,7 +227,25 @@ pub fn Desk.stream_stopped(mut d: Desk, id: u64, ended: bool) {
     d.stop_stream(false)
 }
 
+priv fn tell_ahead(mut d: Desk) {
+    if !d.stream.running { return }
+    let status = d.view.player.status
+    let seconds = if status.loaded { std.num.max(d.view.player.cached_until - status.position, 0.0).floor() } else { 0.0 }
+    if seconds == d.stream.told_ahead { return }
+    d.stream.told_ahead = seconds
+    d.streams.push(StreamOrder.Ahead(seconds))
+}
+
+priv fn is_silent(d: Desk) -> bool {
+    d.stream.running && d.view.stream.phase is .Streaming && d.stream.silent_since is .Some(since) && d.now - since >= SILENT_MS
+}
+
 pub fn Desk.check_stream(mut d: Desk) {
+    tell_ahead(mut d)
+    if d.stream.look_at is .Some(at) && d.now >= at {
+        d.stream.look_at = .None
+        if d.view.connected && is_silent(d) { reconnect(mut d) }
+    }
     if d.stream.reconnect_at is .Some(at) && d.now >= at {
         d.stream.reconnect_at = .None
         if d.view.connected { reconnect(mut d) }
@@ -250,7 +266,6 @@ priv fn stream_ready(mut d: Desk, url: str, media: room.Media, name: str, digest
     d.view.stream = telemetry.clone()
     d.cancel_open()
     d.local_media = .None
-    if !d.switching_episode() { d.control(.Pause) }
     d.reset_operation()
     d.new_generation()
     d.view.file = .Some(name.clone())
@@ -283,6 +298,7 @@ pub fn Desk.streamed(mut d: Desk, news: StreamNews) {
                 d.stream.attempts = 0
                 d.stream.reconnect_at = .None
             }
+            d.stream.silent_since = if telemetry.transfer_bps > 0 { .None } else { .Some(d.stream.silent_since ?? d.now) }
             d.view.stream = telemetry.clone()
         },
         .Stats(stats) => {

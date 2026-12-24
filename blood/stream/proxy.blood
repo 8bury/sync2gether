@@ -11,6 +11,7 @@ priv struct Visit {
     replying: bool
     at: u64
     end: u64
+    moved: bool
 }
 
 pub struct Proxy {
@@ -136,6 +137,7 @@ priv fn fill_outbox(mut v: Visit, mut c: Cache) -> bool needs { std.sys.Fs } {
 
 priv fn flush(mut v: Visit) -> bool needs { std.sys.Net } {
     let sent: u64 = 0
+    let had = v.outbox.len() > 0
     let fine = loop {
         if sent >= v.outbox.len() { break true }
         match (try std.sys.Net.send_from(v.fd, v.outbox, sent)) {
@@ -144,6 +146,7 @@ priv fn flush(mut v: Visit) -> bool needs { std.sys.Net } {
         }
     }
     v.outbox.consume(sent)
+    if had && sent > 0 { v.moved = true }
     fine
 }
 
@@ -162,15 +165,20 @@ priv fn serve(mut v: Visit, path: str, mut c: Cache) -> bool needs { std.sys.Net
     v.at < v.end || v.outbox.len() > 0
 }
 
-pub fn Proxy.pump(mut p: Proxy, mut c: Cache) needs { std.sys.Net, std.sys.Fs } {
+pub fn Proxy.pump(mut p: Proxy, mut c: Cache) -> bool needs { std.sys.Net, std.sys.Fs } {
+    let moved = false
+    c.calm()
     while p.visits.len_linear() < 64 {
         match (try std.sys.Net.accept_nonblocking(p.listener)) {
-            .Ok(fd) => p.visits.push_linear(Visit { fd, asked: std.bytes.Bytes.new(), outbox: std.bytes.Bytes.new(), replying: false, at: 0, end: 0 }),
+            .Ok(fd) => p.visits.push_linear(Visit { fd, asked: std.bytes.Bytes.new(), outbox: std.bytes.Bytes.new(), replying: false, at: 0, end: 0, moved: true }),
             .Err(_) => { break },
         }
     }
     let visits = std.mem.replace(mut p.visits, Vec.new_linear<Visit>())
     for visit in move visits {
-        if serve(mut visit, p.path, mut c) { p.visits.push_linear(move visit) } else { drop_visit(move visit) }
+        let stays = serve(mut visit, p.path, mut c)
+        if std.mem.replace(mut visit.moved, false) { moved = true }
+        if stays { p.visits.push_linear(move visit) } else { drop_visit(move visit) }
     }
+    moved
 }

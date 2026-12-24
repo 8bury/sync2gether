@@ -47,7 +47,7 @@ test "the cache checks every block, resumes and notices damage" {
         let cache = small(dir, film, 6)?
         let into = std.bytes.Bytes.new()
         assert cache.read(0, 6, mut into) is .Waiting
-        assert cache.next() == .Some((0u32, true))
+        assert cache.next() == .Some(0u32)
         assert (try cache.complete(0, film[6..12], EN.text())).is_err()
         assert (try cache.complete(0, film[0..5], EN.text())).is_err()
         assert (try cache.complete(3, film[0..6], EN.text())).is_err()
@@ -61,8 +61,7 @@ test "the cache checks every block, resumes and notices damage" {
         assert (try again.complete(1, film[6..12], EN.text())).is_ok()
         assert (try again.complete(2, film[12..16], EN.text())).is_ok()
         assert again.is_complete()
-        assert again.verify() == .Going
-        assert again.verify() == .Whole
+        assert again.recheck() == .Whole
         again.release()
 
         let (media, _) = identity(film, 6)
@@ -72,7 +71,7 @@ test "the cache checks every block, resumes and notices damage" {
         assert damaged.is_complete()
         assert damaged.read(0, 6, mut into) is .Waiting
         assert !damaged.has(0)
-        assert damaged.next() == .Some((0u32, true))
+        assert damaged.next() == .Some(0u32)
         damaged.wipe()
         assert !(std.sys.Fs.exists(path) ?? true)
         damaged.release()
@@ -101,15 +100,17 @@ test "what the player waits for comes before the rest" {
         let film = pattern(40)
         let cache = small(dir, film, 1)?
         let into = std.bytes.Bytes.new()
-        assert cache.next() == .Some((0u32, false))
-        assert !cache.is_starving()
+        assert cache.next() == .Some(0u32)
+        assert cache.awaited() == .None
         assert cache.read(20, 1, mut into) is .Waiting
-        assert cache.is_starving()
-        assert cache.next() == .Some((20u32, true))
-        assert cache.next() == .Some((21u32, false))
+        assert cache.awaited() == .Some(20u32)
+        assert cache.next() == .Some(20u32)
+        assert cache.next() == .Some(21u32)
+        cache.calm()
+        assert cache.awaited() == .None
         cache.give_all_back()
         for index in 20..40u32 { assert (try cache.complete(index, film[index.to_u64()..index.to_u64() + 1], EN.text())).is_ok() }
-        assert cache.next() == .Some((0u32, false))
+        assert cache.next() == .Some(0u32)
         cache.release()
     }
 }
@@ -144,8 +145,9 @@ test "a block that keeps failing closes the cache" {
         let cache = small(dir, std.bytes.of_str("abcdef"), 6)?
         for _ in 0..3u64 { assert (try cache.failed(0, "bad", EN.text())).is_ok() }
         let last = try cache.failed(0, "bad", EN.text())
-        assert last is .Err(broken) && broken.why == "Failed to receive chunk 0: bad"
-        assert cache.closed() == .Some("Failed to receive chunk 0: bad")
+        let said = words.fill_two(EN.text().stream_errors.chunk_receive_failed, "0", "bad")
+        assert last is .Err(broken) && broken.why == said
+        assert cache.closed() == .Some(said)
         assert cache.next() == .None
         let into = std.bytes.Bytes.new()
         assert cache.read(0, 1, mut into) is .Broken
@@ -203,19 +205,94 @@ test "byte ranges follow HTTP" {
 
 test "requests are queued once, with control first" {
     let queue: Vec<room.data.Item> = []
-    let chunk = room.data.Request.Chunk(4).encode()
-    assert enqueue(mut queue, .None, chunk) == .Accepted
-    assert enqueue(mut queue, .None, chunk) == .Accepted
-    assert enqueue(mut queue, .Some(.Chunk(5)), room.data.Request.Chunk(5).encode()) == .Accepted
-    assert queue.len() == 1
-    assert enqueue(mut queue, .None, room.data.Request.HashTable.encode()) == .Accepted
+    assert enqueue(mut queue, .None, .Chunk(4)) && enqueue(mut queue, .None, .Chunk(4))
+    assert enqueue(mut queue, .Some(.Chunk(5)), .Chunk(5))
+    assert queue == [.Chunk(4)]
+    assert enqueue(mut queue, .None, .HashTable)
     assert queue[0] == .HashTable
-    assert enqueue(mut queue, .None, room.data.Request.Cancel.encode()) == .Cancel
-    assert enqueue(mut queue, .None, [9u8]) == .Invalid
-    for index in 10..200u32 {
-        let seen = enqueue(mut queue, .None, room.data.Request.Chunk(index).encode())
-        assert seen == (if index < 136 { Incoming.Accepted } else { Incoming.Invalid })
+    for index in 10..200u32 { assert enqueue(mut queue, .None, .Chunk(index)) == (index < 136) }
+}
+
+test "the end of a film with its index there comes right after the start" {
+    provide { std.sys.Host } {
+        let dir = folder("tail")
+        let film = pattern(9)
+        let cache = small(dir, film, 1)?
+        cache.want_tail()
+        let order: Vec<u32> = []
+        while cache.next() is .Some(index) { order.push(index) }
+        assert order == [0, 7, 8, 1, 2, 3, 4, 5, 6]
+        cache.release()
+        assert has_tail_index("Filme.MKV") && has_tail_index("a.webm") && !has_tail_index("a.mp4")
     }
+}
+
+test "a check of a resumed film finds the damaged block and asks for it again" {
+    provide { std.sys.Host } {
+        let dir = folder("recheck")
+        let film = pattern(40)
+        let cache = small(dir, film, 1)?
+        for index in 0..40u32 { assert (try cache.complete(index, film[index.to_u64()..index.to_u64() + 1], EN.text())).is_ok() }
+        cache.release()
+        let (media, _) = identity(film, 1)
+        let damaged = film.clone()
+        damaged[30] = damaged[30] ^ 1
+        assert (try std.sys.Fs.write_atomic("${dir}/streams/${media.hash}/data.bin", damaged)).is_ok()
+        let again = small(dir, film, 1)?
+        assert again.is_complete()
+        assert again.recheck() == .Going
+        assert again.recheck() == .Damaged
+        assert !again.is_complete() && again.next() == .Some(30u32)
+        assert (try again.complete(30, film[30..31], EN.text())).is_ok()
+        let last = again.recheck()
+        for _ in 0..3u64 { if last == .Going { last = again.recheck() } }
+        assert last == .Whole
+        again.release()
+    }
+}
+
+test "a guest asks for about a second of film at a time" {
+    let mega: f64 = 1_000_000.0
+    assert pipeline([], 262_144) == 8
+    assert pipeline([5.0 * mega], 262_144) == 8
+    assert pipeline([20.0 * mega, 50.0 * mega, 30.0 * mega], 262_144) == 28
+    assert pipeline([2000.0 * mega], 262_144) == 96
+}
+
+test "a jump is only worth it for a block that is not about to arrive" {
+    assert !must_jump([], .Some(9u32))
+    assert !must_jump([1, 2, 3], .None)
+    assert !must_jump([9, 10, 11, 12], .Some(9u32))
+    assert !must_jump([7, 8, 9, 10], .Some(9u32))
+    assert must_jump([6, 7, 8, 9], .Some(9u32))
+    assert must_jump([1], .Some(9u32))
+}
+
+test "the seconds ahead add what the player has and what the disk has" {
+    assert seconds_ahead(4.0, 0, 1000, 100.0) == 4
+    assert seconds_ahead(4.5, 250, 1000, 100.0) == 29
+    assert seconds_ahead(0.0, 10, 0, 100.0) == 0
+    assert seconds_ahead(0.0, 10, 100, 0.0) == 0
+    assert seconds_ahead(90_000.0, 1000, 1000, 9_000_000.0) == 65_534
+}
+
+test "who has plenty waits for who has little" {
+    assert !must_wait(.None, .Some(0u64), false)
+    assert !must_wait(.Some(0u64), .Some(0u64), false)
+    assert must_wait(.Some(20u64), .Some(3u64), false)
+    assert !must_wait(.Some(12u64), .Some(3u64), false)
+    assert must_wait(.Some(12u64), .Some(3u64), true)
+    assert !must_wait(.Some(8u64), .Some(3u64), true)
+    assert !must_wait(.Some(500u64), .Some(30u64), false)
+}
+
+test "an address from outside is enough to describe the connection" {
+    let near = "a=candidate:1 1 UDP 1 192.168.0.2 5000 typ host\r\n"
+    let far = "a=candidate:2 1 UDP 1 200.1.2.3 5000 typ srflx raddr 0.0.0.0 rport 0\r\n"
+    assert !is_enough(near, false)
+    assert is_enough(near, true)
+    assert is_enough(near.concat(far), false)
+    assert !is_enough("v=0\r\n", true)
 }
 
 priv struct Browser {
@@ -397,18 +474,32 @@ test "a film crosses, plays by range and outlives the host" {
     }
 }
 
-test "a film that is not what was promised is thrown away" {
+test "a film whose pieces are not what was promised is refused" {
     provide { std.sys.Host, rtc.Native } {
-        let p = pair_up("poisoned", pattern(600_000))
-        p.film.media.hash = std.enc.hex_str(std.hash.blake3(std.bytes.of_str("other")))
+        let p = pair_up("poisoned", pattern(room.CHUNK_SIZE.to_u64() * 3))
+        p.film.hashes[1][0] = p.film.hashes[1][0] ^ 1
         p.begin(8, false)
         for _ in 0..20000u64 {
             if p.failure != "" { break }
             p.turn(false)
         }
-        assert p.failure == EN.text().stream_errors.content_mismatch
+        let text = EN.text().stream_errors
+        assert p.failure == words.fill_two(text.chunk_receive_failed, "1", text.chunk_integrity)
         assert p.closed
-        assert !(std.sys.Fs.exists("../.cache/stream-test/poisoned/guest/streams/${p.film.media.hash}") ?? true)
+        p.close()
+    }
+}
+
+test "a film is ready to open before most of it has crossed" {
+    provide { std.sys.Host, rtc.Native } {
+        let p = pair_up("early", pattern(room.CHUNK_SIZE.to_u64() * 300))
+        p.begin(10, false)
+        for _ in 0..20000u64 {
+            if p.url != "" || p.failure != "" { break }
+            p.turn(false)
+        }
+        assert p.failure == "" && p.url != ""
+        assert !p.is_whole() && p.last.chunks_cached < 100
         p.close()
     }
 }

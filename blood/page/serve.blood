@@ -72,6 +72,7 @@ pub fn Server.on_request(mut s: Server, bytes: [u8]) fails { ServeError } {
             s.cooking = .None
             return
         },
+        .Ack { .. } => return,
         .HashTable => .HashTable,
         .Chunk(index) => .Chunk(index),
         .MseIndex => .MseIndex,

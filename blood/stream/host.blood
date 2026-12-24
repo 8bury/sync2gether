@@ -1,11 +1,10 @@
 namespace stream
 
 priv const OPEN_MS: f64 = 20_000.0
-priv const STALL_MS: f64 = 20_000.0
 priv const GRACE_MS: f64 = 15_000.0
 priv const REPORT_MS: f64 = 500.0
+priv const TRICKLE_MS: f64 = 500.0
 priv const MAX_QUEUE: u64 = 128
-priv const WINDOW: u64 = 256 * 1024
 priv const PIECES: u64 = 256
 
 pub enum Pulse { Live, Interrupted, Shut, Lost }
@@ -51,16 +50,18 @@ pub struct Host {
     priv film: Film
     priv channel: Option<i32>
     priv ice: Ice
+    priv pace: room.pace.Pace
+    priv ahead: u16
     priv queue: Vec<room.data.Item>
     priv current: Option<Outgoing>
     priv prepared: Option<Outgoing>
     priv cooking: Option<room.data.Item>
     priv ordered: Option<room.data.Item>
     priv cancelled: bool
+    priv busy: bool
     priv started: f64
-    priv blocked: Option<(f64, u64)>
+    priv sent_at: f64
     priv unique: std.Set<u32>
-    priv sent: u64
     priv segment_bytes: u64
     priv before: u64
     priv reported: f64
@@ -84,16 +85,18 @@ pub fn Host.open(id: u64, move peer: rtc.Peer, move film: Film, now: f64, text: 
         film,
         channel: .None,
         ice: Ice.new(),
+        pace: room.pace.Pace.new(),
+        ahead: 0,
         queue: [],
         current: .None,
         prepared: .None,
         cooking: .None,
         ordered: .None,
         cancelled: false,
+        busy: false,
         started: now,
-        blocked: .None,
+        sent_at: 0.0,
         unique: std.Set.new(),
-        sent: 0,
         segment_bytes: 0,
         before: 0,
         reported: 0.0,
@@ -113,37 +116,39 @@ priv fn item_of(request: room.data.Request) -> Option<room.data.Item> {
         .MseIndex => .Some(.MseIndex),
         .MseInit(track) => .Some(.MseInit(track)),
         .MseSegment { track, segment } => .Some(.MseSegment { track, segment }),
-        .Cancel => .None,
+        .Cancel | .Ack { .. } => .None,
     }
 }
 
-@derive(Copy, Eq)
-pub enum Incoming { Cancel, Accepted, Invalid }
-
-pub fn enqueue(mut queue: Vec<room.data.Item>, cooking: Option<room.data.Item>, bytes: [u8]) -> Incoming {
-    let request = room.data.Request.decode(bytes) catch { _ => return .Invalid }
-    let .Some(item) = item_of(request) else { return .Cancel }
-    if cooking == .Some(item) || queue.contains(item) { return .Accepted }
-    if queue.len() >= MAX_QUEUE { return .Invalid }
+pub fn enqueue(mut queue: Vec<room.data.Item>, cooking: Option<room.data.Item>, item: room.data.Item) -> bool {
+    if cooking == .Some(item) || queue.contains(item) { return true }
+    if queue.len() >= MAX_QUEUE { return false }
     if item is .HashTable | .MseIndex | .MseInit(_) { let _ = try queue.insert(0, item) } else { queue.push(item) }
-    .Accepted
+    true
 }
 
-priv fn listen(mut h: Host, channel: i32, mut scratch: Vec<u8>) -> bool needs { rtc.Native } {
+priv fn Host.forget(mut h: Host) {
+    h.queue.clear()
+    h.current = .None
+    h.prepared = .None
+    h.cooking = .None
+    h.ordered = .None
+    h.cancelled = true
+}
+
+priv fn listen(mut h: Host, channel: i32, now: f64, mut scratch: Vec<u8>) -> bool needs { rtc.Native } {
     while true {
         let seen = h.peer.receive(channel, mut scratch) catch { _ => return true }
         let .Some(size) = seen else { return true }
-        match enqueue(mut h.queue, h.cooking, scratch.view_of()[..size]) {
-            .Cancel => {
-                h.queue.clear()
-                h.current = .None
-                h.prepared = .None
-                h.cooking = .None
-                h.ordered = .None
-                h.cancelled = true
-            },
-            .Accepted => {},
-            .Invalid => { return false },
+        h.busy = true
+        let request = room.data.Request.decode(scratch.view_of()[..size]) catch { _ => return false }
+        if request is .Ack { received, ahead } {
+            h.pace.heard(received, now)
+            h.ahead = ahead
+        } else if item_of(request) is .Some(item) {
+            if !enqueue(mut h.queue, h.cooking, item) { return false }
+        } else {
+            h.forget()
         }
     }
     true
@@ -175,10 +180,7 @@ priv fn cook(mut h: Host) needs { std.sys.Fs } {
         .HashTable => dish(mut h, item, .Some(table_bytes(h.film.hashes))),
         .Chunk(index) => {
             let data = read_chunk(h, index)
-            if data.is_some() {
-                h.unique.insert(index)
-                h.sent += room.CHUNK_SIZE.to_u64()
-            }
+            if data.is_some() { h.unique.insert(index) }
             dish(mut h, item, move data)
         },
         .MseIndex | .MseInit(_) | .MseSegment { .. } => {
@@ -193,38 +195,49 @@ pub fn Host.take_order(mut h: Host) -> Option<room.data.Item> { std.mem.take(mut
 pub fn Host.served(mut h: Host, item: room.data.Item, move data: Option<Vec<u8>>) {
     if h.cooking != .Some(item) { return }
     h.cooking = .None
-    let size: u64 = if data is .Some(bytes) { bytes.len() } else { 0 }
-    h.sent += size
-    if item is .MseSegment { segment, .. } && size > 0 {
+    if item is .MseSegment { segment, .. } && data is .Some(bytes) && !h.unique.contains(segment) {
         h.unique.insert(segment)
-        h.segment_bytes += size
+        h.segment_bytes += bytes.len()
     }
     dish(mut h, item, move data)
 }
 
-priv fn send(mut h: Host, channel: i32, now: f64) -> bool needs { rtc.Native } {
+priv fn send(mut h: Host, channel: i32, now: f64, waits: bool) -> bool needs { rtc.Native } {
     for _ in 0..PIECES {
-        let queued = h.peer.buffered(channel)
-        if queued >= WINDOW {
-            let (since, amount) = h.blocked ?? (now, queued)
-            h.blocked = .Some(if queued == amount { (since, amount) } else { (now, queued) })
+        if waits && now - h.sent_at < TRICKLE_MS {
+            h.pace.rest()
             return true
         }
-        h.blocked = .None
+        if !h.pace.has_room() { return true }
         if h.current.is_none() { h.current = std.mem.take(mut h.prepared) }
-        let .Some(outgoing) = std.mem.take(mut h.current) else { return true }
+        let .Some(outgoing) = std.mem.take(mut h.current) else {
+            h.pace.rest()
+            return true
+        }
         let piece = if outgoing.failed { room.data.failure(outgoing.item) } else { room.data.fragment(outgoing.item, outgoing.data, outgoing.piece) }
         if !(try h.peer.send(channel, piece)).is_ok() { return false }
+        h.pace.sent(piece.len(), now)
+        h.sent_at = now
+        h.busy = true
         outgoing.piece += 1
         if !outgoing.failed && outgoing.piece < room.data.fragment_count(outgoing.data.len()) { h.current = .Some(outgoing) }
     }
     true
 }
 
+pub fn Host.need(h: Host) -> Option<u64> {
+    if h.channel.is_none() || h.ahead == room.data.ALL_HERE { return .None }
+    let idle = h.queue.is_empty() && h.current.is_none() && h.prepared.is_none() && h.cooking.is_none() && h.pace.on_the_way() == 0
+    if idle { .None } else { .Some(h.ahead.to_u64()) }
+}
+
+pub fn Host.take_busy(mut h: Host) -> bool { std.mem.replace(mut h.busy, false) }
+
 pub fn Host.telemetry(mut h: Host, now: f64) -> desk.Telemetry needs { rtc.Native } {
     let elapsed = std.num.max((now - h.reported) / 1000.0, 0.001)
-    let rate = ((h.sent - h.before).to_f64() * 8.0 / elapsed).to_u64()
-    h.before = h.sent
+    let total_sent = h.pace.total()
+    let rate = ((total_sent - h.before).to_f64() * 8.0 / elapsed).to_u64()
+    h.before = total_sent
     h.reported = now
     let total = h.film.media.bytes
     let chunks = h.film.hashes.len()
@@ -246,24 +259,23 @@ pub fn Host.telemetry(mut h: Host, now: f64) -> desk.Telemetry needs { rtc.Nativ
 
 priv fn failed(h: Host, why: str) -> Option<desk.StreamNews> { .Some(.Failed { id: h.id, error: why.clone() }) }
 
-pub fn Host.pump(mut h: Host, now: f64, mut scratch: Vec<u8>, text: words.Strings) -> Option<desk.StreamNews> needs { rtc.Native, std.sys.Fs } {
+pub fn Host.pump(mut h: Host, now: f64, mut scratch: Vec<u8>, waits: bool, text: words.Strings) -> Option<desk.StreamNews> needs { rtc.Native, std.sys.Fs } {
     match h.ice.observe(h.peer.state(), now) {
         .Shut => { return .Some(.Ended { id: h.id }) },
         .Lost => { return failed(h, if h.channel.is_none() { text.stream_errors.guest_unreachable } else { text.stream_errors.dropped }) },
-        .Interrupted => h.blocked = .None,
-        .Live => {},
+        .Interrupted | .Live => {},
     }
     if h.channel.is_none() {
         h.channel = h.peer.channel()
         if h.channel.is_none() && now - h.started > OPEN_MS { return failed(h, text.stream_errors.guest_unreachable) }
     }
     if h.channel is .Some(channel) {
-        if !listen(mut h, channel, mut scratch) { return failed(h, text.stream_errors.bad_request) }
+        if !listen(mut h, channel, now, mut scratch) { return failed(h, text.stream_errors.bad_request) }
         if h.peer.is_shut(channel) { return .Some(.Ended { id: h.id }) }
         cook(mut h)
-        if !send(mut h, channel, now) { return .Some(.Ended { id: h.id }) }
+        if !send(mut h, channel, now, waits) { return .Some(.Ended { id: h.id }) }
         cook(mut h)
-        if h.blocked is .Some((since, _)) && now - since >= STALL_MS { return failed(h, text.stream_errors.stalled) }
+        if h.pace.is_stalled(now) { return failed(h, text.stream_errors.stalled) }
     }
     if now - h.reported >= REPORT_MS { return .Some(.Telemetry { id: h.id, telemetry: h.telemetry(now) }) }
     .None

@@ -41,7 +41,11 @@ int s2g_rtc_open(int public_address) {
     rtcInitLogger(RTC_LOG_NONE, NULL);
     rtcSctpSettings sctp = {0};
     sctp.recvBufferSize = 8 * 1024 * 1024;
-    sctp.sendBufferSize = 2 * 1024 * 1024;
+    sctp.sendBufferSize = 8 * 1024 * 1024;
+    sctp.initialCongestionWindow = 32;
+    sctp.congestionControlModule = 3;
+    sctp.maxRetransmitTimeoutMs = 1000;
+    sctp.maxRetransmitAttempts = 40;
     rtcSetSctpSettings(&sctp);
     rtcConfiguration config = {0};
     config.iceServers = servers;

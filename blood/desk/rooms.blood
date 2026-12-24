@@ -71,7 +71,7 @@ priv fn peer_left(mut d: Desk) {
     }
     d.player.push(PlayerOrder.Pause(true))
     d.return_home()
-    d.view.notice = .Some(notice)
+    tell(mut d, notice, LONG_NOTICE_MS)
 }
 
 pub fn Desk.approve(mut d: Desk, id: u64, accept: bool) {
@@ -267,7 +267,7 @@ pub fn Desk.heard(mut d: Desk, move news: net.News) {
             d.view.relay_offline = false
         },
         .RelayOffline => d.view.relay_offline = true,
-        .WrongCode => d.view.notice = .Some(text.wrong_code_attempt),
+        .WrongCode => tell(mut d, text.wrong_code_attempt, LONG_NOTICE_MS),
         .Rejected(why) => {
             d.return_home()
             d.view.error = .Some(refusal(why, text))

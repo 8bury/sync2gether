@@ -104,7 +104,8 @@ pub fn Desk.check_serving(mut d: Desk) {
     for each in d.serving { if each.since is .Some(since) && d.now - since >= NEGOTIATION_MS { late.push(each.who) } }
     for who in late {
         let _ = d.release(who)
-        d.view.notice = .Some(d.text().stream_errors.negotiation_timeout)
+        let text = d.text().stream_errors
+        tell(mut d, text.negotiation_timeout, LONG_NOTICE_MS)
     }
 }
 
@@ -133,12 +134,13 @@ pub fn Desk.served(mut d: Desk, news: StreamNews) {
                 let _ = d.release(d.serving[at].who)
             }
         },
-        .Failed { id, error } => {
+        .Failed { id, .. } => {
             let .Some(at) = serving_id(d, id) else { return }
             let who = d.serving[at].who
             let _ = d.release(who)
             d.send_to(who, .StreamStop { id, ended: false })
-            d.view.notice = .Some(error.clone())
+            let text = d.text().stream_errors
+            tell(mut d, text.guest_unreachable, LONG_NOTICE_MS)
         },
         _ => {},
     }

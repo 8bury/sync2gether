@@ -280,6 +280,43 @@ test "a stream still being arranged times out alone" {
     assert d.view.notice == .Some(d.text().stream_errors.negotiation_timeout)
 }
 
+test "a notice goes away on its own" {
+    let d = hosting(1)
+    d.heard(.Message { who: 1, message: .WebStreamOffer(asked(10)), at: d.now })
+    d.now = NEGOTIATION_MS
+    d.check_serving()
+    assert d.view.notice.is_some()
+    d.refresh()
+    assert d.view.notice.is_some()
+    d.now = NEGOTIATION_MS + LONG_NOTICE_MS
+    d.refresh()
+    assert d.view.notice.is_none()
+}
+
+test "a notice that asks for action lasts longer" {
+    let d = in_room(.Guest)
+    d.heard(.WrongCode)
+    d.refresh()
+    d.now = NOTICE_MS + 1000.0
+    d.refresh()
+    assert d.view.notice == .Some(d.text().errors.wrong_code_attempt)
+    d.now = LONG_NOTICE_MS
+    d.refresh()
+    assert d.view.notice.is_none()
+}
+
+test "a notice set without a stated deadline still expires" {
+    let d = Desk.new(.En, 7)
+    d.view.notice = .Some("hello")
+    d.refresh()
+    d.now = NOTICE_MS - 1.0
+    d.refresh()
+    assert d.view.notice.is_some()
+    d.now = NOTICE_MS
+    d.refresh()
+    assert d.view.notice.is_none()
+}
+
 test "a peer that reached the end is shown as ended" {
     let d = in_room(.Guest)
     let state = room.Session.new().state

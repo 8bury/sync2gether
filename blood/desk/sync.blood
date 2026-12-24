@@ -43,10 +43,10 @@ pub fn Desk.flush_host(mut d: Desk) {
             .Player(command) => order(mut d, command),
             .Notice(notice) => {
                 let text = d.text().errors
-                d.view.notice = .Some(match notice {
-                    .StartCancelled => text.start_cancelled,
-                    .StartTimeout => text.start_timeout,
-                })
+                match notice {
+                    .StartCancelled => tell(mut d, text.start_cancelled, LONG_NOTICE_MS),
+                    .StartTimeout => tell(mut d, text.start_timeout, LONG_NOTICE_MS),
+                }
             },
             .ClearNotice => d.view.notice = .None,
             .Disconnect { who } => {
@@ -124,10 +124,10 @@ pub fn Desk.flush_guest(mut d: Desk) {
             .Player(command) => order(mut d, command),
             .Notice(notice) => {
                 let text = d.text().errors
-                d.view.notice = .Some(match notice {
-                    .Reconnected => text.reconnected,
-                    .StartCancelled => text.start_cancelled,
-                })
+                match notice {
+                    .Reconnected => tell(mut d, text.reconnected, NOTICE_MS),
+                    .StartCancelled => tell(mut d, text.start_cancelled, LONG_NOTICE_MS),
+                }
             },
             .ClearNotice => d.view.notice = .None,
             .Disconnect => d.disconnected(),

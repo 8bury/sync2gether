@@ -23,6 +23,27 @@ pub fn can_send_film(host: room.Presence) -> bool {
 
 priv const NEWS_MS: f64 = 5000.0
 
+pub const NOTICE_MS: f64 = 8000.0
+pub const LONG_NOTICE_MS: f64 = 15_000.0
+
+priv fn tell(mut d: Desk, text: str, secs: f64) {
+    d.view.notice = .Some(text.clone())
+    d.notice_seen = .Some(text.clone())
+    d.notice_until = d.now + secs
+}
+
+priv fn keep_notice(mut d: Desk) {
+    if d.view.notice != d.notice_seen {
+        d.notice_seen = d.view.notice.clone()
+        if d.notice_until <= d.now { d.notice_until = d.now + NOTICE_MS }
+    }
+    if d.view.notice.is_some() && d.now >= d.notice_until {
+        d.view.notice = .None
+        d.notice_seen = .None
+        d.notice_until = d.now
+    }
+}
+
 priv fn show_people(mut d: Desk, state: room.Snapshot) {
     let .Some(crowd) = state.crowd else { return }
     for each in room.people_news(d.view.people, crowd.people, crowd.you) {
@@ -86,6 +107,7 @@ priv fn status_of(d: Desk) -> str {
 }
 
 pub fn Desk.refresh(mut d: Desk) {
+    keep_notice(mut d)
     if d.fatal_error is .Some(error) {
         d.view.error = .Some(error.clone())
         d.view.player.status.loaded = false

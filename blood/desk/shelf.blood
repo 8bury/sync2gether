@@ -1,6 +1,8 @@
 namespace desk
 
 priv const LOOKAHEAD: u64 = 3
+priv const RETRY_MS: f64 = 20_000.0
+priv const MAX_DOUBLINGS: u64 = 4
 
 pub struct Identity {
     pub media: room.Media
@@ -16,8 +18,12 @@ pub struct ShelfFile {
     pub identity: Option<Identity> = .None
     pub failed: bool = false
     pub fails: u64 = 0
+    pub misses: u64 = 0
+    pub retry_at: Option<f64> = .None
     pub wanted: Option<u64> = .None
 }
+
+pub fn ShelfFile.is_waiting(f: ShelfFile) -> bool { f.identity.is_none() && !f.failed }
 
 @derive(Copy)
 pub struct HashJob {
@@ -94,6 +100,17 @@ pub fn Shelf.remember(mut s: Shelf, file: Identified) {
         s.files[at].stamp = file.stamp
         s.files[at].failed = false
         s.files[at].fails = 0
+        s.files[at].misses = 0
+        s.files[at].retry_at = .None
+    }
+}
+
+priv fn try_again(mut s: Shelf, now: f64) {
+    for file in mut s.files {
+        if file.retry_at is .Some(at) && now >= at {
+            file.retry_at = .None
+            file.failed = false
+        }
     }
 }
 
@@ -112,11 +129,12 @@ priv fn host_file_to_hash(d: Desk) -> Option<u64> {
     let start = d.host.episodes.index_of(d.host.episodes.current?)?
     let seen: u64 = 0
     for i in start..d.host.episodes.entries.len() {
-        if d.host.episodes.entries[i].unavailable { continue }
+        let id = d.host.episodes.entries[i].episode.id
+        let waits = d.shelf.at(id) is .Some(at) && d.shelf.files[at].is_waiting()
+        if d.host.episodes.entries[i].unavailable && !waits { continue }
         if seen == LOOKAHEAD { break }
         seen += 1
-        let id = d.host.episodes.entries[i].episode.id
-        if d.shelf.at(id) is .Some(at) && d.shelf.files[at].identity.is_none() && !d.shelf.files[at].failed { return .Some(id) }
+        if waits { return .Some(id) }
     }
     .None
 }
@@ -157,6 +175,7 @@ priv fn hashing_pace(d: Desk) -> Pace {
 
 pub fn Desk.pump_hashing(mut d: Desk) {
     d.pace = hashing_pace(d)
+    try_again(mut d.shelf, d.now)
     let wanted = d.next_file_to_hash()
     if d.shelf.hashing is .Some(job) && wanted == .Some(job.key) { return }
     d.shelf.hashing = .None
@@ -191,8 +210,12 @@ pub fn Desk.hashed(mut d: Desk, id: u64, found: Option<Identified>) {
     d.shelf.files[at].failed = found.is_none()
     if found is .Some(file) {
         d.shelf.files[at].fails = 0
+        d.shelf.files[at].misses = 0
         d.shelf.files[at].stamp = file.stamp
         d.shelf.files[at].identity = .Some(Identity { media: file.media.clone(), hashes: file.hashes.clone() })
+    } else {
+        d.shelf.files[at].retry_at = .Some(d.now + RETRY_MS * (1u64 << std.num.min(d.shelf.files[at].misses, MAX_DOUBLINGS)).to_f64())
+        d.shelf.files[at].misses += 1
     }
     if !(d.view.role is .Host) { return }
     d.feed_host()

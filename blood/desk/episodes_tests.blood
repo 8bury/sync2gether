@@ -190,6 +190,32 @@ test "the next files are verified ahead, one at a time and never during a load" 
     assert d.view.episodes is .Some(shown) && shown.rows[2].copy == .Some(.Unreadable) && shown.rows[1].copy == .Some(.Ready)
 }
 
+test "a file that could not be read is read again later, waiting longer each time" {
+    let d = host_with_queue()
+    verify(mut d, verified("a", "E1.mkv", 10), "E1.mkv")
+    d.pump_hashing()
+    d.filed(.Hashed { job: d.hash_job(), file: .Some(verified("b", "E2.mkv", 20)) })
+    d.pump_hashing()
+    for wait in [20_000.0f64, 40_000.0, 80_000.0] {
+        assert d.hash_job() != 0
+        d.filed(.Hashed { job: d.hash_job(), file: .None })
+        d.now += wait - 1.0
+        d.pump_hashing()
+        assert d.hash_job() == 0
+        d.refresh()
+        assert d.view.episodes is .Some(shown) && shown.rows[2].copy == .Some(.Unreadable)
+        d.now += 1.0
+        d.files.clear()
+        d.pump_hashing()
+        assert d.files.any { f => f is .Hash { path, .. } && path == "/s/E3.mkv" }
+    }
+    d.filed(.Hashed { job: d.hash_job(), file: .Some(verified("c", "E3.mkv", 30)) })
+    d.pump_hashing()
+    d.refresh()
+    assert d.hash_job() == 0
+    assert d.view.episodes is .Some(shown) && shown.rows[2].copy == .Some(.Ready)
+}
+
 test "the episode list follows the queue and the shelf across refreshes" {
     let d = host_with_queue()
     verify(mut d, verified("a", "E1.mkv", 10), "E1.mkv")

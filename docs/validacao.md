@@ -123,7 +123,11 @@ computador:
 - app abrindo a sala para três páginas, com as mesmas etapas;
 - dois apps, com o próprio arquivo e recebendo o filme, num filme e numa fila;
 - páginas: arquivo próprio igual e diferente, troca de filme, sala encerrada, convite antigo
-  e **Continuar** no minuto certo.
+  e **Continuar** no minuto certo;
+- página e relay publicados, com todos os navegadores no mesmo computador: quatro pessoas em
+  Firefox e em Chrome, oito em Chrome e a nona recusada com o aviso de sala cheia;
+- com o app 0.11.0 publicado: ele abrindo a sala para a página e para o app novo, e entrando
+  numa sala do app novo, sempre com duas pessoas e recebendo o filme.
 
 Não foram testados: três ou mais apps na mesma sala, pessoas em casas diferentes, o limite de
 envio de uma conexão real com várias pessoas, Safari e celulares. **Continuar** no app e o

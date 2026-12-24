@@ -13,6 +13,7 @@ priv const MOST_PIPELINE: u64 = 96
 priv const SPARE_REQUESTS: f64 = 4.0
 priv const PATIENCE: u64 = 2
 priv const SLOTS: u64 = 8
+priv const SURE_SLOTS: u64 = 3
 priv const SLOT_MS: f64 = 400.0
 priv const FIRST_SLOT_MS: f64 = 60.0
 priv const SLOT_TRIPS: f64 = 4.0
@@ -41,10 +42,12 @@ pub fn Pace.new() -> Pace { Pace {} }
 
 pub fn Pace.sent(mut p: Pace, bytes: u64, now: f64) {
     if p.sent == p.heard {
+        if p.sent == 0 || now - p.moved_at >= SLOT_MS {
+            p.slot_at = now
+            p.slot_heard = p.heard
+            p.resting = false
+        }
         p.moved_at = now
-        p.slot_at = now
-        p.slot_heard = p.heard
-        p.resting = false
     }
     p.sent += bytes
     p.marks.push(Mark { sent: p.sent, at: now })
@@ -93,7 +96,8 @@ pub fn Pace.window(p: Pace) -> u64 {
     let best = p.best()
     if best <= 0.0 { return START }
     let wide = best * (TRIPS_AHEAD * (p.shortest ?? 100.0) + EXTRA_MS)
-    std.num.max(std.num.min(wide, MOST.to_f64()).to_u64(), LEAST)
+    let least = if p.rates.len() < SURE_SLOTS { START } else { LEAST }
+    std.num.max(std.num.min(wide, MOST.to_f64()).to_u64(), least)
 }
 
 pub fn Pace.total(p: Pace) -> u64 { p.heard }

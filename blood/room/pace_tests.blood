@@ -50,6 +50,21 @@ test "the window follows the speed and the distance of the link" {
     }
 }
 
+test "a slow first measure does not hold back a fast link" {
+    let links: Vec<(f64, f64)> = [(100.0, 30.0), (100.0, 5.0), (400.0, 20.0), (900.0, 1.0)]
+    for (megabits, trip) in links {
+        let p = Pace.new()
+        let r = road(9.0, trip)
+        let _ = drive(mut p, mut r, 0.0, 130.0, true)
+        r.speed = megabits * 125.0
+        let _ = drive(mut p, mut r, 130.0, 2500.0, true)
+        let before = r.got
+        let _ = drive(mut p, mut r, 2500.0, 4500.0, true)
+        let used = (r.got - before).to_f64() * 8.0 / 2000.0 / 1000.0
+        assert used > megabits * 0.9
+    }
+}
+
 test "a slow link never holds much more than a second" {
     let p = Pace.new()
     let r = road(1.5, 80.0)

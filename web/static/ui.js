@@ -81,6 +81,8 @@ export function speedText(bps) {
 
 export const RTC_LABEL = "sync2gether-stream";
 export const ICE_SERVERS = [{ urls: ["stun:stun.cloudflare.com:3478", "stun:stun.l.google.com:19302"] }];
+const SRLFX_WAIT_MS = 100;
+const GATHER_LIMIT_MS = 2000;
 
 export function hex(bytes) {
   return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
@@ -93,20 +95,36 @@ export function unhex(text) {
 
 export function waitIceGathered(pc, timeoutMs, onAbort) {
   if (pc.iceGatheringState === "complete" || pc.signalingState === "closed") return Promise.resolve();
+  const limit = Math.min(Number(timeoutMs) || GATHER_LIMIT_MS, GATHER_LIMIT_MS);
   return new Promise((resolve) => {
     let done = false;
+    let relays = 0;
+    let afterFirst = null;
     const finish = () => {
       if (done) return;
       done = true;
       clearTimeout(timer);
-      try { pc.removeEventListener("icegatheringstatechange", onState); } catch {}
+      clearTimeout(afterFirst);
+      try {
+        pc.removeEventListener("icegatheringstatechange", onState);
+        pc.removeEventListener("icecandidate", onCandidate);
+      } catch {}
       resolve();
     };
     const onState = () => {
       if (pc.iceGatheringState === "complete" || pc.signalingState === "closed") finish();
     };
-    const timer = setTimeout(finish, timeoutMs);
+    const onCandidate = (event) => {
+      const candidate = event && event.candidate;
+      if (!candidate || candidate.type !== "srflx") return;
+      relays += 1;
+      if (relays > 1 || afterFirst !== null) return;
+      afterFirst = setTimeout(finish, SRLFX_WAIT_MS);
+    };
+    const timer = setTimeout(finish, limit);
     pc.addEventListener("icegatheringstatechange", onState);
+    pc.addEventListener("icecandidate", onCandidate);
+    onState();
     if (typeof onAbort === "function") onAbort(finish);
   });
 }

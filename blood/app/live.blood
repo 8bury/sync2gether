@@ -1,11 +1,29 @@
 namespace app
 
-priv fn adopt(w: Wires, mut a: screens.App) -> bool {
+priv const FLOWING_NS: u64 = 200_000_000
+
+priv fn without_clock(view: desk.View) -> desk.View {
+    let calm = view.clone()
+    calm.player.status.measured_ms = 0.0
+    calm.player.status.position = 0.0
+    calm.player.status.cache_time = 0.0
+    calm.player.cached_until = 0.0
+    calm
+}
+
+pub fn quiet_change(here: desk.View, there: desk.View, shown: bool, flowing: bool) -> bool {
+    if !shown { return without_clock(here) == without_clock(there) }
+    flowing && without_clock(here) == without_clock(there)
+}
+
+priv fn adopt(w: Wires, mut a: screens.App, flowing: bool) -> bool {
     let changed = false
     while true {
         let view = w.views.try_recv() catch { _ => break }
+        let shown = a.controls || a.must_show_controls()
+        let quiet = quiet_change(a.view, view, shown, flowing)
         a.adopt(view)
-        changed = true
+        if !quiet { changed = true }
     }
     changed
 }
@@ -65,6 +83,7 @@ priv fn run_window(w: Wires, o: Options, language: words.Language, origin: u64, 
     let stage = Stage.new(wide, high, o.light)
     w.host.store(ui.Window.host_handle(sh), .Release)
     let due: u64 = 0
+    let drawn_at: u64 = 0
     while true {
         if !stage.pause(mut sh, mut a, due) { break }
         due = 0
@@ -85,10 +104,13 @@ priv fn run_window(w: Wires, o: Options, language: words.Language, origin: u64, 
             let raw = w.mpv.load(.Acquire)
             if raw != 0 { player.nudge(raw) }
         }
-        let fresh = adopt(w, mut a)
+        let now = std.sys.Clock.now()
+        let flowing = drawn_at != 0 && std.u64.saturating_sub(now, drawn_at) < FLOWING_NS
+        let fresh = adopt(w, mut a, flowing)
         let picture = show_picture(w, mut sh, mut a)
         a.position = a.view.player.status.position_at(net.clock_ms(origin))
         due = picture ?? 0u64
+        if picture is .Some(_) { drawn_at = now }
         if fresh || due != 0 { stage.scene.invalidate() }
     }
     w.host.store(0u64, .Release)

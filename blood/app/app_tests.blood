@@ -71,3 +71,14 @@ test "the canvas is the film's own rectangle inside the picture area" {
     assert film_pixels((3840, 2160), 1920.0, 1080.0) == (1920, 1080)
     assert film_pixels((0, 0), 1920.0, 900.0) == (1920, 900)
 }
+
+test "a status that only moves the clock leaves a hidden window alone" {
+    let here = desk.View {}
+    let later = desk.View { player: desk.Playing { status: room.PlayerStatus { measured_ms: 1234.0, position: 12.5 }, cached_until: 30.0 } }
+    assert quiet_change(here, later, false, false)
+    assert quiet_change(here, later, true, true)
+    assert !quiet_change(here, later, true, false)
+    let stopped = desk.View { player: desk.Playing { status: room.PlayerStatus { loaded: true, paused: false } } }
+    assert !quiet_change(here, stopped, false, false)
+    assert !quiet_change(here, stopped, true, true)
+}

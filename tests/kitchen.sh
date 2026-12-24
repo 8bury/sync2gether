@@ -33,6 +33,7 @@ if [ ! -f "$films/short-ac3.mkv" ]; then
   make_film high10.mkv "${video[@]}" "${low[@]}" -t 4 -c:v libx264 -profile:v high10 -pix_fmt yuv420p10le -c:a aac &
   make_film unindexed.ts "${video[@]}" "${low[@]}" -t 9 "${h264[@]}" -c:a aac &
   make_film silent.mkv "${video[@]}" -t 9 "${h264[@]}" &
+  make_film live.mkv "${video[@]}" "${low[@]}" -t 9 "${h264[@]}" -c:a aac -live 1 &
   wait
   make_film late-ac3.mkv -i "$films/beeps-ac3.mkv" -itsoffset 5.2 -i "$films/beeps-ac3.mkv" -map 0:v -map 1:a -t 13 -c copy
   make_film short-ac3.mkv -i "$films/beeps-ac3.mkv" -t 5 -i "$films/beeps-ac3.mkv" -map 0:v -map 1:a -c copy

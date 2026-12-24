@@ -262,11 +262,15 @@ pub fn Reel.segment(r: Reel, track: u8, index: u32) -> Vec<u8> needs { remux.Sou
 
 pub fn keyframes() -> Option<Vec<f64>> needs { remux.Source } {
     let media = (try remux.open()).ok()?
-    if media.fragmented { return .None }
     let at = media.tracks.find_index { t => t.kind is .Video }?
     if media.tracks[at].edited { return .None }
-    let keys = media.indexed_keyframes(at)?
-    if media.container is .Matroska && keys.len() < 2 { return .None }
+    let indexed = media.indexed_keyframes(at)
+    let thin = match indexed {
+        .Some(found) => found.len() < 2,
+        .None => true,
+    }
+    let keys = if thin { media.keyframes(at) catch { _ => return .None } } else { indexed ?? [] }
+    if keys.len() < 2 { return .None }
     let out: Vec<f64> = []
     for key in keys { if key >= 0 { out.push(media.tracks[at].time_base.seconds(key)) } }
     if out.is_empty() { .None } else { .Some(move out) }

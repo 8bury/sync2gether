@@ -208,6 +208,8 @@ export class HostLocalMse {
     this.server = new WebStreamServer(media.bytes, 256 * 1024, new Uint8Array(0), true, false);
     this.closed = false;
     this.busy = false;
+    this.pumping = false;
+    this.again = false;
     const answer = {
       id: 1,
       media,
@@ -256,13 +258,25 @@ export class HostLocalMse {
 
   pump() {
     if (this.closed || !this.server) return;
-    const now = this.now();
-    while (this.server.has_outgoing()) {
-      const frag = this.server.take_fragment(now, null);
-      if (!frag) break;
-      this.mse.onMessage(frag.buffer.slice(frag.byteOffset, frag.byteOffset + frag.byteLength));
+    if (this.pumping) {
+      this.again = true;
+      return;
     }
-    if (this.busy) return;
+    this.pumping = true;
+    const now = this.now();
+    try {
+      do {
+        this.again = false;
+        while (this.mse && !this.closed && this.server.has_outgoing()) {
+          const frag = this.server.take_fragment(now, null);
+          if (!frag) break;
+          this.mse.onMessage(frag.buffer.slice(frag.byteOffset, frag.byteOffset + frag.byteLength));
+        }
+      } while (this.again);
+    } finally {
+      this.pumping = false;
+    }
+    if (this.closed || !this.server || this.busy) return;
     const action = JSON.parse(this.server.next_action());
     if (!action) return;
     this.busy = true;

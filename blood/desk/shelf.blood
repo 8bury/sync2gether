@@ -33,6 +33,7 @@ pub struct Shelf {
     pub picking: bool = false
     pub given: Vec<str> = []
     pub opening: Option<u64> = .None
+    pub replacing: bool = false
     pub follows_stream: bool = false
     pub stream_attempts: u64 = 0
     pub stream_after: Option<f64> = .None

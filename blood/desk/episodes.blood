@@ -77,6 +77,10 @@ pub fn Desk.remove_episode(mut d: Desk, id: u64) {
 
 pub fn Desk.clear_episodes(mut d: Desk) {
     if !(d.view.role is .Host) || d.view.loading { return }
+    empty_queue(mut d)
+}
+
+priv fn empty_queue(mut d: Desk) {
     d.feed_host()
     d.host.clear_episodes(d.now)
     d.flush_host()
@@ -184,6 +188,8 @@ pub fn Desk.opened_file(mut d: Desk, opening: Option<u64>, file: Identified) -> 
                 d.shelf.remember(file)
                 let _ = d.host.episode_identified(id, file.media, d.now)
                 let _ = d.host.set_current_episode(id, d.now)
+            } else if d.shelf.replacing {
+                empty_queue(mut d)
             } else if !d.host.episodes.is_empty() {
                 queue_opened(mut d, file)
             }

@@ -12,6 +12,7 @@ priv fn restore(mut d: Desk) {
 
 priv fn stop_loading(mut d: Desk) {
     d.view.loading = false
+    d.shelf.replacing = false
     d.view.pending_file = .None
     d.view.verification = .None
 }
@@ -36,6 +37,12 @@ pub fn Desk.cancel_open(mut d: Desk) {
 }
 
 pub fn Desk.open(mut d: Desk, path: Option<str>) { d.open_as(path, .None, .None) }
+
+pub fn Desk.change_film(mut d: Desk) {
+    if d.view.loading { return }
+    d.open(.None)
+    d.shelf.replacing = d.view.role is .Host
+}
 
 pub fn Desk.open_as(mut d: Desk, path: Option<str>, episode: Option<u64>, known: Option<Stamp>) {
     if d.view.loading { return }

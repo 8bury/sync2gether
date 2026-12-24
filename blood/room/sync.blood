@@ -45,7 +45,9 @@ pub fn Clock.sample(mut c: Clock, t1: f64, t2: f64, t3: f64, t4: f64) {
     if t4 < t1 || t3 < t2 || t4 < c.last_sample { return }
     let rtt = (t4 - t1) - (t3 - t2)
     if rtt < 0.0 || rtt > MAX_CLOCK_MS { return }
-    c.samples.push(Sample { rtt, offset: ((t2 - t1) + (t3 - t4)) / 2.0, at: t4 })
+    let offset = ((t2 - t1) + (t3 - t4)) / 2.0
+    if !offset.is_finite() { return }
+    c.samples.push(Sample { rtt, offset, at: t4 })
     let stale: u64 = 0
     while c.samples.len() - stale > KEPT_SAMPLES || t4 - c.samples[stale].at > MAX_SAMPLE_AGE_MS { stale += 1 }
     c.samples.drop_front(stale)

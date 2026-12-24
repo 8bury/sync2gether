@@ -231,6 +231,7 @@ pub enum Command {
     MoveEpisode { id: u64, to: u64 }
     RemoveEpisode(u64)
     ClearEpisodes
+    ChangeFilm
     StartStream
     StopStream
     Host { address: str, key: str }

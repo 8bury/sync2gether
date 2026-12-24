@@ -128,6 +128,7 @@ priv fn order_name(order: desk.Command) -> str {
         .MoveEpisode { id, to } => "move ${id} ${to}",
         .RemoveEpisode(id) => "remove ${id}",
         .ClearEpisodes => "clear",
+        .ChangeFilm => "change film",
         _ => "other",
     }
 }
@@ -787,10 +788,10 @@ test "the host changes the film even with an episode queue, which is replaced" {
     let b = Bench.sized(.En, 960.0, 900.0)
     b.see(.Episodes)
     assert b.click("Change movie")
-    assert b.asked() == "clear, open"
+    assert b.asked() == "change film"
     b.see(.Ready)
     assert b.click("Change movie")
-    assert b.asked() == "open"
+    assert b.asked() == "change film"
 }
 
 test "copying a local address says so for a moment, like the invite" {

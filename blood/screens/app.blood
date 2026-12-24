@@ -518,8 +518,7 @@ impl ui.App<Msg> for App {
                 a.menu = .Nothing
                 a.room_panel = false
                 a.fullscreen = false
-                if queued(a.view) { a.do(.ClearEpisodes) }
-                a.do(.Open)
+                a.do(.ChangeFilm)
             },
             .Lan(on) => a.lan = on,
             .Light(on) => a.light = on,

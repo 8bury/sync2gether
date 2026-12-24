@@ -397,3 +397,18 @@ test "unnamed tracks follow their position only among unnamed ones" {
     let named: Vec<Track> = [track(1, .Audio, .None, .None, false), track(2, .Audio, .None, .Some("eng"), false)]
     assert equivalent(named, .Audio, wanted).is_none()
 }
+
+test "changing the film keeps the queue until another film is chosen" {
+    let d = host_with_queue()
+    verify(mut d, verified("a", "E1.mkv", 10), "E1.mkv")
+    d.command(.ChangeFilm)
+    assert d.view.loading && d.host.episodes.entries.len() == 3
+    d.filed(.NothingPicked { generation: d.generation })
+    assert !d.view.loading && d.host.episodes.entries.len() == 3 && d.shelf.files.len() == 3
+
+    d.command(.ChangeFilm)
+    verify(mut d, verified("z", "Film.mkv", 99), "Film.mkv")
+    d.refresh()
+    assert d.host.episodes.is_empty() && d.shelf.files.is_empty() && d.view.episodes.is_none()
+    assert d.view.file == .Some("Film.mkv") && last_load(d) == .Some("/s/Film.mkv")
+}

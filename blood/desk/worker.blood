@@ -240,6 +240,7 @@ pub fn Desk.command(mut d: Desk, command: Command) {
         .MoveEpisode { id, to } => d.move_episode(id, to),
         .RemoveEpisode(id) => d.remove_episode(id),
         .ClearEpisodes => d.clear_episodes(),
+        .ChangeFilm => d.change_film(),
         .HostAuto(port) => d.host_auto(port),
         .Discover => d.discover(),
         .CancelDiscovery => d.stop_search(),

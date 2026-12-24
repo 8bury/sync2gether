@@ -1,8 +1,8 @@
 diff --git a/usrsctplib/netinet/sctp_cc_functions.c b/usrsctplib/netinet/sctp_cc_functions.c
-index 176338a..3802f89 100755
+index 176338a..f4ac372 100755
 --- a/usrsctplib/netinet/sctp_cc_functions.c
 +++ b/usrsctplib/netinet/sctp_cc_functions.c
-@@ -2394,6 +2394,304 @@ sctp_htcp_cwnd_update_after_ecn_echo(struct sctp_tcb *stcb,
+@@ -2394,6 +2394,326 @@ sctp_htcp_cwnd_update_after_ecn_echo(struct sctp_tcb *stcb,
  	}
  }
  
@@ -25,6 +25,8 @@ index 176338a..3802f89 100755
 +#define STEADY_CROWDED_US 20000		/* longer than our own queue by this much: somebody else fills it */
 +#define STEADY_CROWDED_ROUNDS 3
 +#define STEADY_RIVAL_CHUNKS 24		/* growth per second next to somebody else */
++#define STEADY_SPARE 32768		/* what the socket holds on top of the window */
++#define STEADY_MAX_HELD 0x0fffffff
 +
 +static uint64_t
 +sctp_steady_now(void)
@@ -205,6 +207,25 @@ index 176338a..3802f89 100755
 +	s->round_trips = 0;
 +}
 +
++/*
++ * The socket holds little more than the window. What waits outside of it can
++ * still be dropped when the receiver no longer wants it.
++ */
++static void
++sctp_steady_hold_little(struct sctp_tcb *stcb, struct sctp_nets *net)
++{
++	struct socket *so = stcb->sctp_socket;
++	struct steady_cc *s = &net->cc_mod.steady;
++	uint32_t window = min(s->window, STEADY_MAX_HELD);
++
++	if (so == NULL) {
++		return;
++	}
++	SOCKBUF_LOCK(&so->so_snd);
++	SCTP_SB_LIMIT_SND(so) = window + (s->starting ? window : window / 4) + STEADY_SPARE;
++	SOCKBUF_UNLOCK(&so->so_snd);
++}
++
 +static void
 +sctp_steady_after_sack(struct sctp_tcb *stcb, struct sctp_association *asoc,
 +                       int accum_moved SCTP_UNUSED, int reneged_all SCTP_UNUSED, int will_exit SCTP_UNUSED)
@@ -254,6 +275,7 @@ index 176338a..3802f89 100755
 +		s->window = min(s->window + net->net_ack, window);
 +		net->cwnd = s->window;
 +		sctp_enforce_cwnd_limit(asoc, net);
++		sctp_steady_hold_little(stcb, net);
 +	}
 +}
 +
@@ -307,7 +329,7 @@ index 176338a..3802f89 100755
  const struct sctp_cc_functions sctp_cc_functions[] = {
  {
  #if defined(_WIN32) && !defined(__MINGW32__)
-@@ -2475,20 +2773,15 @@ const struct sctp_cc_functions sctp_cc_functions[] = {
+@@ -2475,20 +2795,15 @@ const struct sctp_cc_functions sctp_cc_functions[] = {
  	sctp_cwnd_rtcc_socket_option,
  	sctp_rtt_rtcc_calculated
  #else

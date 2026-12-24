@@ -277,12 +277,12 @@ test "a check of a resumed film finds the damaged block and asks for it again" {
     }
 }
 
-test "the seconds ahead add what the player has and what the disk has" {
-    assert seconds_ahead(4.0, 0, 1000, 100.0) == 4
-    assert seconds_ahead(4.5, 250, 1000, 100.0) == 29
-    assert seconds_ahead(0.0, 10, 0, 100.0) == 0
-    assert seconds_ahead(0.0, 10, 100, 0.0) == 0
-    assert seconds_ahead(90_000.0, 1000, 1000, 9_000_000.0) == 65_534
+test "the film ahead adds what the player has and what the disk has" {
+    assert film_ahead(4.0, 0, 1000, 100.0) == 40
+    assert film_ahead(4.5, 250, 1000, 100.0) == 295
+    assert film_ahead(0.0, 10, 0, 100.0) == 0
+    assert film_ahead(0.0, 10, 100, 0.0) == 0
+    assert film_ahead(90_000.0, 1000, 1000, 9_000_000.0) == room.data.ALL_HERE - 1
 }
 
 test "an address from outside is enough to describe the connection" {

@@ -6,8 +6,11 @@ pub const MOST: u64 = 8 * 1024 * 1024
 pub const REPORT_MS: f64 = 50.0
 pub const STALL_MS: f64 = 20_000.0
 
-priv const NEEDY_SECS: u64 = 30
-priv const MARGIN_SECS: u64 = 10
+priv const NEEDY: u64 = 300
+priv const LEAST_MARGIN: u64 = 20
+priv const MOST_MARGIN: u64 = 100
+priv const EVEN: u64 = 10
+priv const URGENT: u16 = 40
 priv const LEAST_PIPELINE: u64 = 8
 priv const MOST_PIPELINE: u64 = 96
 priv const SPARE_REQUESTS: f64 = 4.0
@@ -19,6 +22,11 @@ priv const FIRST_SLOT_MS: f64 = 60.0
 priv const SLOT_TRIPS: f64 = 4.0
 priv const TRIPS_AHEAD: f64 = 2.5
 priv const EXTRA_MS: f64 = 120.0
+priv const UNKNOWN_TRIP_MS: f64 = 100.0
+priv const GROWTH: f64 = 4.0
+priv const HEADROOM: f64 = 1.25
+priv const BURST: f64 = 65_536.0
+priv const BURST_MS: f64 = 20.0
 
 @derive(Copy)
 priv struct Mark {
@@ -36,6 +44,8 @@ pub struct Pace {
     priv slot_heard: u64 = 0
     priv resting: bool = false
     priv moved_at: f64 = 0.0
+    priv credit: f64 = 0.0
+    priv credit_at: f64 = 0.0
 }
 
 pub fn Pace.new() -> Pace { Pace {} }
@@ -50,6 +60,7 @@ pub fn Pace.sent(mut p: Pace, bytes: u64, now: f64) {
         p.moved_at = now
     }
     p.sent += bytes
+    p.credit -= bytes.to_f64()
     p.marks.push(Mark { sent: p.sent, at: now })
 }
 
@@ -86,17 +97,24 @@ pub fn Pace.heard(mut p: Pace, total: u64, now: f64) {
     measure(mut p, now)
 }
 
-pub fn Pace.best(p: Pace) -> f64 {
+priv fn highest(rates: Vec<f64>) -> f64 {
     let most = 0.0
-    for rate in p.rates { most = std.num.max(most, rate) }
+    for rate in rates { most = std.num.max(most, rate) }
     most
 }
 
-pub fn Pace.window(p: Pace) -> u64 {
-    let best = p.best()
-    if best <= 0.0 { return START }
-    let wide = best * (TRIPS_AHEAD * (p.shortest ?? 100.0) + EXTRA_MS)
-    let least = if p.rates.len() < SURE_SLOTS { START } else { LEAST }
+pub fn Pace.best(p: Pace) -> f64 { highest(p.rates) }
+
+priv fn Pace.trip(p: Pace) -> f64 { p.shortest ?? UNKNOWN_TRIP_MS }
+
+pub fn Pace.flow(p: Pace, ahead: u16) -> Flow { Flow { speed: p.best(), trip: p.trip(), ahead } }
+
+pub fn Pace.window(p: Pace, share: Share) -> u64 {
+    let least = (if p.rates.len() < SURE_SLOTS { START } else { LEAST }) / std.num.max(share.people, 1)
+    let best = std.num.min(p.best(), share.speed)
+    if best <= 0.0 { return least }
+    let trip = p.trip()
+    let wide = best * (std.num.max(TRIPS_AHEAD * std.num.min(trip, share.trip), trip) + EXTRA_MS)
     std.num.max(std.num.min(wide, MOST.to_f64()).to_u64(), least)
 }
 
@@ -104,14 +122,105 @@ pub fn Pace.total(p: Pace) -> u64 { p.heard }
 
 pub fn Pace.on_the_way(p: Pace) -> u64 { p.sent - p.heard }
 
-pub fn Pace.has_room(p: Pace) -> bool { p.on_the_way() < p.window() }
+pub fn Pace.refill(mut p: Pace, share: Share, now: f64) {
+    let since = std.num.max(now - std.mem.replace(mut p.credit_at, now), 0.0)
+    p.credit = if share.is_limited() { std.num.min(p.credit + share.speed * since, std.num.max(BURST, share.speed * BURST_MS)) } else { BURST }
+}
+
+pub fn Pace.has_credit(p: Pace, share: Share) -> bool { p.credit > 0.0 || !share.is_limited() }
+
+pub fn Pace.has_room(p: Pace, share: Share) -> bool { p.on_the_way() < p.window(share) }
 
 pub fn Pace.is_stalled(p: Pace, now: f64) -> bool { p.sent > p.heard && now - p.moved_at >= STALL_MS }
 
+@derive(Copy)
+pub struct Flow {
+    pub speed: f64
+    pub trip: f64
+    pub ahead: u16
+}
+
+priv fn Flow.weight(f: Flow) -> f64 { 1.0 / (std.num.min(f.ahead.to_u64(), NEEDY) + EVEN).to_f64() }
+
+@derive(Copy)
+pub struct Share {
+    pub speed: f64
+    pub trip: f64
+    pub people: u64
+}
+
+priv fn Share.is_limited(s: Share) -> bool { s.speed < std.f64.INFINITY }
+
+pub fn everything() -> Share { Share { speed: std.f64.INFINITY, trip: std.f64.INFINITY, people: 1 } }
+
+@derive(Copy)
+pub struct Split {
+    pub level: f64
+    pub trip: f64
+    pub people: u64
+}
+
+pub fn Split.part(s: Split, flow: Flow) -> Share { Share { speed: s.level * flow.weight() * HEADROOM, trip: s.trip, people: s.people } }
+
+pub struct Uplink {
+    priv rates: Vec<f64> = []
+    priv slot_at: f64 = 0.0
+    priv got: u64 = 0
+    priv limited: bool = false
+}
+
+pub fn Uplink.new() -> Uplink { Uplink {} }
+
+pub fn Uplink.measure(mut u: Uplink, people: u64, confirmed: u64, now: f64) {
+    if people < 2 {
+        u.slot_at = now
+        u.got = 0
+        u.limited = false
+        return
+    }
+    u.got += confirmed
+    let span = now - u.slot_at
+    if span < SLOT_MS { return }
+    let rate = u.got.to_f64() / span
+    if !u.limited || rate > highest(u.rates) {
+        u.rates.push(rate)
+        if u.rates.len() > SLOTS { u.rates.drop_front(1) }
+    }
+    u.slot_at = now
+    u.got = 0
+    u.limited = false
+}
+
+pub fn Uplink.split(mut u: Uplink, flows: Vec<Flow>) -> Split {
+    let whole = Split { level: std.f64.INFINITY, trip: std.f64.INFINITY, people: 1 }
+    if flows.len() < 2 { return whole }
+    whole.people = flows.len()
+    let (left, weights): (f64, f64) = (highest(u.rates), 0.0)
+    for flow in flows {
+        left = std.num.max(left, flow.speed)
+        whole.trip = std.num.min(whole.trip, flow.trip)
+        weights += flow.weight()
+    }
+    if u.rates.len() < SURE_SLOTS || !flows.any({ flow => flow.ahead < URGENT }) { return whole }
+    let level = left / weights
+    for _ in flows {
+        let (small, rest): (f64, f64) = (0.0, 0.0)
+        for flow in flows {
+            let wish = flow.speed * GROWTH
+            if wish > 0.0 && wish < level * flow.weight() { small += wish } else { rest += flow.weight() }
+        }
+        if rest <= 0.0 { return whole }
+        level = (left - small) / rest
+    }
+    u.limited = true
+    Split { level, ..whole }
+}
+
 pub fn must_wait(own: Option<u64>, least: Option<u64>, waited: bool) -> bool {
-    let .Some(seconds) = own else { return false }
-    let low = least ?? seconds
-    low < NEEDY_SECS && seconds > low + (if waited { MARGIN_SECS / 2 } else { MARGIN_SECS })
+    let .Some(ahead) = own else { return false }
+    let low = least ?? ahead
+    let margin = std.num.clamp(LEAST_MARGIN + low / 2, LEAST_MARGIN, MOST_MARGIN)
+    low < NEEDY && ahead > low + (if waited { margin / 2 } else { margin })
 }
 
 pub fn pipeline(speeds: Vec<f64>, chunk_size: u32) -> u64 {

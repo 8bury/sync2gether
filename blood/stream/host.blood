@@ -64,6 +64,7 @@ pub struct Host {
     priv unique: std.Set<u32>
     priv segment_bytes: u64
     priv before: u64
+    priv counted: u64
     priv reported: f64
 }
 
@@ -99,6 +100,7 @@ pub fn Host.open(id: u64, move peer: rtc.Peer, move film: Film, now: f64, text: 
         unique: std.Set.new(),
         segment_bytes: 0,
         before: 0,
+        counted: 0,
         reported: 0.0,
     }
 }
@@ -202,13 +204,17 @@ pub fn Host.served(mut h: Host, item: room.data.Item, move data: Option<Vec<u8>>
     dish(mut h, item, move data)
 }
 
-priv fn send(mut h: Host, channel: i32, now: f64, waits: bool) -> bool needs { rtc.Native } {
+priv fn send(mut h: Host, channel: i32, now: f64, waits: bool, share: room.pace.Share) -> bool needs { rtc.Native } {
     for _ in 0..PIECES {
         if waits && now - h.sent_at < TRICKLE_MS {
             h.pace.rest()
             return true
         }
-        if !h.pace.has_room() { return true }
+        if !h.pace.has_credit(share) {
+            h.pace.rest()
+            return true
+        }
+        if !h.pace.has_room(share) || h.peer.buffered(channel) > 0 { return true }
         if h.current.is_none() { h.current = std.mem.take(mut h.prepared) }
         let .Some(outgoing) = std.mem.take(mut h.current) else {
             h.pace.rest()
@@ -229,6 +235,15 @@ pub fn Host.need(h: Host) -> Option<u64> {
     if h.channel.is_none() || h.ahead == room.data.ALL_HERE { return .None }
     let idle = h.queue.is_empty() && h.current.is_none() && h.prepared.is_none() && h.cooking.is_none() && h.pace.on_the_way() == 0
     if idle { .None } else { .Some(h.ahead.to_u64()) }
+}
+
+pub fn Host.is_sending(h: Host) -> bool { h.pace.on_the_way() > 0 }
+
+pub fn Host.flow(h: Host) -> room.pace.Flow { h.pace.flow(h.ahead) }
+
+pub fn Host.take_confirmed(mut h: Host) -> u64 {
+    let total = h.pace.total()
+    total - std.mem.replace(mut h.counted, total)
 }
 
 pub fn Host.take_busy(mut h: Host) -> bool { std.mem.replace(mut h.busy, false) }
@@ -259,7 +274,7 @@ pub fn Host.telemetry(mut h: Host, now: f64) -> desk.Telemetry needs { rtc.Nativ
 
 priv fn failed(h: Host, why: str) -> Option<desk.StreamNews> { .Some(.Failed { id: h.id, error: why.clone() }) }
 
-pub fn Host.pump(mut h: Host, now: f64, mut scratch: Vec<u8>, waits: bool, text: words.Strings) -> Option<desk.StreamNews> needs { rtc.Native, std.sys.Fs } {
+pub fn Host.pump(mut h: Host, now: f64, mut scratch: Vec<u8>, waits: bool, split: room.pace.Split, text: words.Strings) -> Option<desk.StreamNews> needs { rtc.Native, std.sys.Fs } {
     match h.ice.observe(h.peer.state(), now) {
         .Shut => { return .Some(.Ended { id: h.id }) },
         .Lost => { return failed(h, if h.channel.is_none() { text.stream_errors.guest_unreachable } else { text.stream_errors.dropped }) },
@@ -273,7 +288,9 @@ pub fn Host.pump(mut h: Host, now: f64, mut scratch: Vec<u8>, waits: bool, text:
         if !listen(mut h, channel, now, mut scratch) { return failed(h, text.stream_errors.bad_request) }
         if h.peer.is_shut(channel) { return .Some(.Ended { id: h.id }) }
         cook(mut h)
-        if !send(mut h, channel, now, waits) { return .Some(.Ended { id: h.id }) }
+        let share = split.part(h.flow())
+        h.pace.refill(share, now)
+        if !send(mut h, channel, now, waits, share) { return .Some(.Ended { id: h.id }) }
         cook(mut h)
         if h.pace.is_stalled(now) { return failed(h, text.stream_errors.stalled) }
     }

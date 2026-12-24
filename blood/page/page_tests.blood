@@ -520,15 +520,15 @@ test "a session says how much film it has ahead while it still wants something" 
 test "whoever has plenty waits for the one that is running out" {
     let s = server(4, true)
     ask(mut s, .Chunk(0), 0.0)?
-    ask(mut s, .Ack { received: 0, ahead: 60 }, 0.0)?
+    ask(mut s, .Ack { received: 0, ahead: 600 }, 0.0)?
     let _ = s.next_task()
     s.provide(.Chunk(0), Vec.filled(BLOCK, 0u8))
-    assert s.take_fragment(1000.0, .Some(3)).is_some()
-    assert s.take_fragment(1000.0, .Some(3)).is_none()
-    assert s.take_fragment(1499.0, .Some(3)).is_none()
-    assert s.take_fragment(1500.0, .Some(3)).is_some()
-    assert s.take_fragment(1520.0, .Some(30)).is_some()
-    assert s.take_fragment(1525.0, .Some(3)).is_none()
+    assert s.take_fragment(1000.0, .Some(30)).is_some()
+    assert s.take_fragment(1000.0, .Some(30)).is_none()
+    assert s.take_fragment(1499.0, .Some(30)).is_none()
+    assert s.take_fragment(1500.0, .Some(30)).is_some()
+    assert s.take_fragment(1520.0, .Some(300)).is_some()
+    assert s.take_fragment(1525.0, .Some(30)).is_none()
 }
 
 test "a session that is running out is never held back" {

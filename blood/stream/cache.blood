@@ -299,16 +299,20 @@ pub fn Cache.recheck(mut c: Cache) -> Verdict needs { std.sys.Fs } {
     .Whole
 }
 
-pub fn Cache.stats(c: Cache) -> desk.CacheStats {
+pub fn Cache.ahead_bytes(c: Cache) -> u64 {
     let ready = c.read_until
     for index in (c.read_until / c.chunk_size.to_u64()).to_u32()..c.total {
         if !marked(c.bitmap, index) { break }
         ready = index.to_u64() * c.chunk_size.to_u64() + chunk_len(c.media.bytes, c.chunk_size, index)
     }
+    ready.saturating_sub(c.read_until)
+}
+
+pub fn Cache.stats(c: Cache) -> desk.CacheStats {
     desk.CacheStats {
         cached_bytes: c.cached_bytes,
         total_bytes: c.media.bytes,
-        ahead_bytes: ready.saturating_sub(c.read_until),
+        ahead_bytes: c.ahead_bytes(),
         chunks_cached: c.cached,
         chunks_total: c.total.to_u64(),
         ranges: summarize(c.bitmap, c.total),

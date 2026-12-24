@@ -95,11 +95,16 @@ byte de vídeo passa pelo relay. As impressões digitais DTLS são trocadas pelo
 cifrado da sala.
 
 - `stream` envia fragmentos de 16 KiB e cancela pedidos ao saltar. Quem recebe confirma,
-  a cada 50 ms, os bytes que já leu e quantos segundos de filme tem à frente (`Ack`).
-  Com isso quem envia mede a vazão e o menor atraso, e mantém a caminho só o necessário:
-  entre 128 KiB e 8 MiB (`room/pace.blood`). Assim um salto não espera uma fila longa na
-  rede, e um enlace rápido e distante não fica ocioso. Com várias pessoas, quem está
-  prestes a ficar sem filme é atendido primeiro.
+  a cada 50 ms, os bytes que já leu e quanto filme tem à frente, em décimos de segundo
+  (`Ack`). Com isso quem envia mede a vazão e o menor atraso, e mantém a caminho só o
+  necessário: entre 128 KiB e 8 MiB (`room/pace.blood`). Assim um salto não espera uma
+  fila longa na rede, e um enlace rápido e distante não fica ocioso.
+- Com várias pessoas, o app de quem abriu a sala mede também a vazão somada de todas
+  (`Uplink`). Enquanto alguém tem menos de 4 s de filme, como depois de um salto, cada
+  transmissão ganha um limite de velocidade: quanto menos filme a pessoa tem, maior a
+  parte dela. Quando todos têm folga, ninguém é limitado. Quem já tem bem mais filme do
+  que os outros espera a vez, recebendo um fragmento a cada 500 ms para o enlace continuar
+  medido.
 - No convidado, `stream` guarda blocos de 256 KiB conferidos por BLAKE3 num cache em
   disco e os entrega ao libmpv por um proxy HTTP em `127.0.0.1` com token aleatório. Em
   quedas curtas, o cache e o proxy continuam ativos enquanto o túnel reconecta. Antes de
@@ -107,7 +112,9 @@ cifrado da sala.
   guardados, com 1 GiB sempre livre no disco); se ainda faltar espaço, diz quanto liberar.
 - A libdatachannel é compilada com `blood/rtc/steady.patch`, que troca o controle de
   congestionamento do SCTP: a perda isolada de um pacote, comum em Wi-Fi, não derruba
-  mais a vazão pela metade.
+  mais a vazão pela metade. O mesmo patch faz a biblioteca guardar só um pouco mais do que
+  cabe na janela atual. O resto fica em `stream`, onde um salto ainda pode descartar o que
+  não saiu.
 - Cada pessoa tem a própria transmissão, com início, fim e falhas independentes. Os
   trechos convertidos ficam num cache comum (24 trechos no app; na página, 64 MB mais 32 MB
   por pessoa, até 256 MB), então quem está no mesmo ponto recebe a mesma conversão. O envio de quem abriu a sala
@@ -323,8 +330,10 @@ que a sala já tocava.
 
 Espera de buffer: cada lado mantém uma trava (`BufferLatch`) que fica ativa
 enquanto o player está realmente parado por falta de dados e só libera quando
-há folga suficiente (3 s de cache demultiplexado, ou os tempos mínimos de cada
-modo). Um seek do próprio player não conta como buffer, mesmo que o player
+há folga suficiente (3 s de cache demultiplexado, lidos do `demuxer-cache-time`
+do libmpv, ou os tempos mínimos de cada modo). Depois de um salto demorado, 1 s
+basta se o filme estiver chegando pelo menos 25% mais rápido do que toca. Um
+seek do próprio player não conta como buffer, mesmo que o player
 informe buffer durante o seek; só um seek que fica sem resolver por mais de
 1,5 s enquanto a sala quer tocar (sala tocando, em espera de buffer ou em uma
 retomada) conta como travamento, como acontece num seek para uma região ainda

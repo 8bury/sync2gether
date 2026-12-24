@@ -58,6 +58,8 @@ pub struct Carrier {
     priv held: Option<Held>
     priv news: Vec<desk.StreamNews>
     priv chores: Vec<Chore>
+    priv uplink: room.pace.Uplink
+    priv confirmed: u64
     priv scratch: Vec<u8>
     priv stats_at: f64
     priv moved_at: f64
@@ -74,6 +76,8 @@ pub fn Carrier.new(base: str, language: words.Language) -> Carrier {
         held: Option<Held>.None,
         news: [],
         chores: [],
+        uplink: room.pace.Uplink.new(),
+        confirmed: 0,
         scratch: Vec.filled(65536, 0u8),
         stats_at: 0.0,
         moved_at: 0.0,
@@ -308,7 +312,7 @@ priv fn step_link(mut c: Carrier, now: f64) needs { Disk, rtc.Native, std.sys.Fs
     }
 }
 
-priv fn attend(mut c: Carrier, move seat: Seat, least: Option<u64>, now: f64) needs { rtc.Native, std.sys.Fs } {
+priv fn attend(mut c: Carrier, move seat: Seat, least: Option<u64>, split: room.pace.Split, now: f64) needs { rtc.Native, std.sys.Fs } {
     let Seat { id, turn, waits, table } = seat
     match move table {
         .Answering { reply } => {
@@ -323,7 +327,8 @@ priv fn attend(mut c: Carrier, move seat: Seat, least: Option<u64>, now: f64) ne
         .Serving { host, path } => {
             let text = c.language.text()
             waits = room.pace.must_wait(host.need(), least, waits)
-            let news = host.pump(now, mut c.scratch, waits, text)
+            let news = host.pump(now, mut c.scratch, waits, split, text)
+            c.confirmed += host.take_confirmed()
             if host.take_busy() { c.moved_at = now }
             if host.take_cancel() {
                 c.turn += 1
@@ -337,12 +342,20 @@ priv fn attend(mut c: Carrier, move seat: Seat, least: Option<u64>, now: f64) ne
     }
 }
 
+priv fn divide(mut c: Carrier, now: f64) -> room.pace.Split {
+    let flows: Vec<room.pace.Flow> = []
+    for seat in c.seats { if !seat.waits && seat.table is .Serving { host, .. } && host.is_sending() { flows.push(host.flow()) } }
+    c.uplink.measure(flows.len(), std.mem.take(mut c.confirmed), now)
+    c.uplink.split(flows)
+}
+
 pub fn Carrier.pump(mut c: Carrier, now: f64) -> Vec<desk.StreamNews> needs { Disk, rtc.Native, std.sys.Fs, std.sys.Net, std.sys.Random } {
     c.now = now
     step_link(mut c, now)
     let least: Option<u64> = .None
     for seat in c.seats { if seat.need() is .Some(seconds) { least = .Some(std.num.min(least ?? seconds, seconds)) } }
-    for seat in move std.mem.take(mut c.seats) { attend(mut c, move seat, least, now) }
+    let split = divide(mut c, now)
+    for seat in move std.mem.take(mut c.seats) { attend(mut c, move seat, least, split, now) }
     if std.mem.replace(mut c.held, Option<Held>.None) is .Some(held) {
         if held.proxy.pump(mut held.cache) { c.moved_at = now }
         if now >= c.stats_at {

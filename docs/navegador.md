@@ -118,9 +118,12 @@ Trocar a faixa de áudio preserva o trecho já reproduzido e deixa os novos
 segmentos substituir o que vem adiante; os segmentos da faixa anterior são
 removidos do cache.
 
-Quem recebe confirma, a cada 50 ms ou 256 KiB, os bytes que chegaram e quantos segundos
-de filme tem à frente. Com isso quem envia, no app ou na página, mede a vazão e o menor
-atraso e deixa a caminho só o necessário, entre 128 KiB e 8 MiB (`blood/room/pace.blood`).
+Quem recebe confirma, a cada 50 ms ou 256 KiB, os bytes que chegaram e quanto filme tem à
+frente, em décimos de segundo. Com isso quem envia, no app ou na página, mede a vazão e o
+menor atraso e deixa a caminho só o necessário, entre 128 KiB e 8 MiB
+(`blood/room/pace.blood`). Com várias pessoas, quem já tem bem mais filme do que as outras
+espera a vez, no app e na página. Só o app também divide a velocidade do envio enquanto
+alguém tem menos de 4 s de filme.
 Uma fila fixa pequena limitaria a vazão numa conexão distante: 128 KiB com 200 ms de ida e
 volta são cerca de 5 Mbit/s, menos que um filme 1080p comum. Uma fila grande atrasaria a
 resposta a um salto, porque o que já saiu chega antes do trecho novo. Sem nenhuma

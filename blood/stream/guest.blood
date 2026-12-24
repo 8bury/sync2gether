@@ -37,6 +37,7 @@ pub struct Guest {
     priv busy: bool
     priv arrived: u64
     priv told: u64
+    priv told_ahead: u16
     priv told_at: f64
     priv played_ahead: f64
     priv ahead: u16
@@ -71,6 +72,7 @@ pub fn Guest.open(move peer: rtc.Peer, answer: room.WebStreamAnswer, reuse: bool
         busy: false,
         arrived: 0,
         told: 0,
+        told_ahead: 0,
         told_at: 0.0,
         played_ahead: 0.0,
         ahead: 0,
@@ -95,14 +97,17 @@ pub fn Guest.set_ahead(mut g: Guest, seconds: f64) { g.played_ahead = std.num.ma
 
 priv fn ask(g: Guest, request: room.data.Request) -> bool needs { rtc.Native } { (try g.peer.send(g.channel, request.encode())).is_ok() }
 
-pub fn seconds_ahead(played: f64, bytes: u64, total: u64, duration: f64) -> u16 {
+pub fn film_ahead(played: f64, bytes: u64, total: u64, duration: f64) -> u16 {
     let stored = if total == 0 || duration <= 0.0 { 0.0 } else { bytes.to_f64() * duration / total.to_f64() }
-    (played + stored).clamp(0.0, 65_534.0).to_u16()
+    ((played + stored) * room.data.AHEAD_STEPS).clamp(0.0, (room.data.ALL_HERE - 1).to_f64()).to_u16()
 }
 
+priv fn is_time_to_tell(g: Guest, now: f64) -> bool { now - g.told_at >= room.pace.REPORT_MS }
+
 priv fn tell(mut g: Guest, now: f64) -> bool needs { rtc.Native } {
-    if g.arrived == g.told || now - g.told_at < room.pace.REPORT_MS { return true }
+    if !is_time_to_tell(g, now) || (g.arrived == g.told && g.ahead == g.told_ahead) { return true }
     g.told = g.arrived
+    g.told_ahead = g.ahead
     g.told_at = now
     ask(g, .Ack { received: g.arrived, ahead: g.ahead })
 }
@@ -332,7 +337,6 @@ priv fn report(mut g: Guest, c: Cache, now: f64, mut out: Vec<desk.StreamNews>) 
     g.before = g.arrived
     g.reported = now
     let stats = c.stats()
-    g.ahead = seconds_ahead(g.played_ahead, stats.ahead_bytes, g.answer.media.bytes, g.answer.duration)
     if g.announced { out.push(.Telemetry { id: g.id, telemetry: g.telemetry(.Streaming, speed.to_u64(), stats) }) }
 }
 
@@ -344,6 +348,7 @@ priv fn flowing(mut g: Guest, mut h: Held, now: f64, mut scratch: Vec<u8>, text:
         g.stage = .Checking
         return .Going
     }
+    if is_time_to_tell(g, now) { g.ahead = film_ahead(g.played_ahead, h.cache.ahead_bytes(), g.answer.media.bytes, g.answer.duration) }
     let late = !g.flights.is_empty() && now - g.progress_at >= SILENCE_MS
     if state == .Shut || path_of(mut g, now) != .Fine || late || !request(mut g, mut h.cache, now) || !tell(mut g, now) { return cut(g, mut h.cache, text, mut out) }
     report(mut g, h.cache, now, mut out)

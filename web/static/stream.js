@@ -18,7 +18,8 @@ const PROGRESS_MS = 500;
 const WAIT_NOTICE_SECS = 30;
 const ACK_MS = 50;
 const ACK_BYTES = 256 * 1024;
-const MAX_AHEAD_SECS = 65534;
+const MAX_AHEAD = 65534;
+const AHEAD_STEPS = 10;
 const OP_ACK = 7;
 const MIME = {
   mp4: "video/mp4",
@@ -91,7 +92,7 @@ function encodeAck(received, ahead) {
   out[0] = OP_ACK;
   view.setUint32(1, high, false);
   view.setUint32(5, received - high * 4294967296, false);
-  view.setUint16(9, Math.max(0, Math.min(MAX_AHEAD_SECS, ahead)), false);
+  view.setUint16(9, Math.max(0, Math.min(MAX_AHEAD, ahead)), false);
   return out;
 }
 
@@ -800,7 +801,7 @@ class Stream {
     const dc = this.dc;
     if (this.closed || !dc || dc.readyState !== "open") return false;
     const received = this.heardBytes;
-    const ahead = Math.floor(this.secondsAhead());
+    const ahead = Math.floor(this.secondsAhead() * AHEAD_STEPS);
     if (received === this.toldBytes && ahead === this.toldAhead) return false;
     this.toldBytes = received;
     this.toldAhead = ahead;

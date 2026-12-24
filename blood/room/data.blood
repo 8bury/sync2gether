@@ -15,6 +15,7 @@ priv const OP_MSE_SEGMENT: u8 = 6
 priv const OP_ACK: u8 = 7
 
 pub const ALL_HERE: u16 = 65_535
+pub const AHEAD_STEPS: f64 = 10.0
 
 priv const STATUS_OK: u8 = 0
 priv const STATUS_ERR: u8 = 1

@@ -408,11 +408,24 @@ test "the sender hears how many seconds the player has ahead" {
     d.view.player.status.position = 10.0
     d.view.player.status.cache_time = 25.7
     d.check_stream()
-    assert d.streams.len() == 1 && d.streams[0] is .Ahead(seconds) && seconds == 15.0
-    d.view.player.status.cache_time = 25.9
+    assert d.streams.len() == 1 && d.streams[0] is .Ahead(seconds) && seconds == 15.7
+    d.view.player.status.cache_time = 25.75
     d.check_stream()
     assert d.streams.len() == 1
     d.view.player.status.loaded = false
+    d.check_stream()
+    assert d.streams.len() == 2 && d.streams[1] is .Ahead(seconds) && seconds == 0.0
+}
+
+test "a player that is moving has nothing ahead of where it goes" {
+    let d = in_room(.Guest)
+    d.stream.running = true
+    d.view.player.status.loaded = true
+    d.view.player.status.position = 60.0
+    d.view.player.status.cache_time = 85.0
+    d.check_stream()
+    d.view.player.status.seeking = true
+    d.view.player.status.position = 10.0
     d.check_stream()
     assert d.streams.len() == 2 && d.streams[1] is .Ahead(seconds) && seconds == 0.0
 }

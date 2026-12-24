@@ -167,7 +167,7 @@ pub fn Server.take_fragment(mut s: Server, now: f64, least: Option<u64>) -> Opti
             s.pace.rest()
             return .None
         }
-        if !s.pace.has_room() { return .None }
+        if !s.pace.has_room(room.pace.everything()) { return .None }
     }
     let piece = s.outgoing[0].piece
     let item = s.outgoing[0].item

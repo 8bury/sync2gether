@@ -319,13 +319,13 @@ export class WebStreamClient extends Held {
 }
 
 export class WebStreamServer extends Held {
-  constructor(fileSize, chunkSize, hashTable, remuxes) {
+  constructor(fileSize, chunkSize, hashTable, remuxes, windowed = true) {
     super("server", lend([hashTable], (at, size) => (
-      wasm.web_server_new(whole(fileSize), chunkSize, at, size, remuxes ? 1 : 0)
+      wasm.web_server_new(whole(fileSize), chunkSize, at, size, remuxes ? 1 : 0, windowed ? 1 : 0)
     )));
   }
 
-  on_request(bytes) { this.ask("on_request", {}, bytes); }
+  on_request(bytes, now) { this.ask("on_request", { now: Number(now) || 0 }, bytes); }
   next_action() { return this.text("next_action"); }
   provide_chunk(index, data) { this.ask("provide_chunk", { index }, data); }
   fail_chunk(index) { this.ask("fail_chunk", { index }); }
@@ -335,9 +335,19 @@ export class WebStreamServer extends Held {
   fail_mse_init(track) { this.ask("fail_mse_init", { track }); }
   provide_mse_segment(track, segment, data) { this.ask("provide_mse_segment", { track, segment }, data); }
   fail_mse_segment(track, segment) { this.ask("fail_mse_segment", { track, segment }); }
-  take_fragment() { return this.bytes("take_fragment"); }
+  take_fragment(now, least) {
+    return this.bytes("take_fragment", { now: Number(now) || 0, least: least === null || least === undefined ? null : whole(least) });
+  }
+
   has_outgoing() { return this.flag("has_outgoing"); }
   sent_bytes() { return float(this.bytes("sent_bytes")); }
+  need() {
+    const seconds = this.ask("need");
+    return seconds === NOTHING ? null : seconds;
+  }
+
+  is_stalled(now) { return this.flag("is_stalled", { now: Number(now) || 0 }); }
+  take_cancel() { return this.flag("take_cancel"); }
   unique_chunks() { return this.ask("unique_chunks"); }
   total_chunks() { return this.ask("total_chunks"); }
 }

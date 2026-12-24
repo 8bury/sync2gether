@@ -323,28 +323,83 @@ test "checked and moving chunks are reported to the page" {
     assert progress.cached_ranges == [room.CachedRange { start: 0, end: 1000 }]
 }
 
+priv const BLOCK: u64 = 256 * 1024
+
+priv fn server(chunks: u64, windowed: bool) -> Server {
+    Server.new(chunks * BLOCK, BLOCK.to_u32(), [], false, windowed)
+}
+
+priv fn ask(mut s: Server, request: room.data.Request, now: f64) fails { ServeError } { s.on_request(request.encode(), now)? }
+
+priv fn drain(mut s: Server, now: f64, least: Option<u64>) -> u64 {
+    let sent: u64 = 0
+    while true {
+        if s.next_task() is .Some(.ReadChunk { index, .. }) { s.provide(.Chunk(index), Vec.filled(BLOCK, 0u8)) }
+        let before = sent
+        while s.take_fragment(now, least) is .Some(piece) { sent += piece.len() }
+        if sent == before { return sent }
+    }
+    sent
+}
+
 test "the server hands out tasks and counts what it sent" {
-    let s = Server.new(256 * 1024 * 1000, 256 * 1024, [], true)
-    s.on_request(room.data.Request.encode(.MseIndex))?
+    let s = Server.new(256 * 1024 * 1000, 256 * 1024, [], true, false)
+    ask(mut s, .MseIndex, 0.0)?
     assert s.next_task() == .Some(.RemuxIndex)
     s.provide(.MseIndex, room.data.encode_mse_index(segments(10)))
     assert s.total_chunks() == 10
-    while s.take_fragment().is_some() {}
-    s.on_request(room.data.Request.encode(.MseSegment { track: 7, segment: 7 }))?
+    while s.take_fragment(0.0, .None).is_some() {}
+    ask(mut s, .MseSegment { track: 7, segment: 7 }, 0.0)?
     assert s.next_task() == .Some(.RemuxSegment { track: 7, segment: 7 })
     s.provide(.MseSegment { track: 0, segment: 7 }, [1])
     assert !s.has_outgoing()
     s.refuse(.MseSegment { track: 7, segment: 7 })
-    assert s.take_fragment() == .Some(room.data.failure(.MseSegment { track: 7, segment: 7 }))
+    assert s.take_fragment(0.0, .None) == .Some(room.data.failure(.MseSegment { track: 7, segment: 7 }))
     assert s.unique_chunks() == 0
-    s.on_request(room.data.Request.encode(.Chunk(1)))?
+    ask(mut s, .Chunk(1), 0.0)?
     assert s.next_task() == .Some(.ReadChunk { index: 1, offset: 256 * 1024, length: 256 * 1024 })
-    s.on_request(room.data.Request.encode(.Cancel))?
+    ask(mut s, .Cancel, 0.0)?
     s.provide(.Chunk(1), [1, 2])
     assert !s.has_outgoing()
-    for _ in 0..MAX_QUEUE { s.on_request(room.data.Request.encode(.HashTable))? }
-    assert (try s.on_request(room.data.Request.encode(.HashTable))) is .Err(.Full)
-    assert (try s.on_request([9])) is .Err(.BadRequest)
+    for i in 0..MAX_QUEUE { ask(mut s, .Chunk(i.to_u32()), 0.0)? }
+    assert (try s.on_request(room.data.Request.encode(.Chunk(200)), 0.0)) is .Err(.Full)
+    assert (try s.on_request([9], 0.0)) is .Err(.BadRequest)
+}
+
+test "the window closes until the receiver confirms what arrived" {
+    let s = server(64, true)
+    for i in 0..64u32 { ask(mut s, .Chunk(i), 0.0)? }
+    let sent = drain(mut s, 1000.0, .None)
+    assert sent > room.pace.START && sent <= room.pace.START + 16 * 1024
+    assert s.sent_bytes() == 0
+    assert !s.is_stalled(1000.0)
+    ask(mut s, .Ack { received: sent, ahead: 5 }, 2000.0)?
+    assert s.sent_bytes() == sent
+    let again = drain(mut s, 2000.0, .None)
+    assert again > 0 && s.sent_bytes() == sent
+    ask(mut s, .Ack { received: sent + again, ahead: 5 }, 3000.0)?
+    assert s.sent_bytes() == sent + again
+}
+
+test "the film a host shows to itself is not held back" {
+    let s = server(64, false)
+    for i in 0..64u32 { ask(mut s, .Chunk(i), 0.0)? }
+    assert drain(mut s, 1000.0, .None) == 64 * (BLOCK + 17 * room.data.HEADER)
+    assert s.sent_bytes() == 0 && !s.is_stalled(1.0e9) && s.need().is_none()
+}
+
+test "a receiver that stops confirming ends the session" {
+    let s = server(4, true)
+    assert !s.is_stalled(1.0e9)
+    ask(mut s, .Chunk(0), 0.0)?
+    assert !s.is_stalled(1.0e9)
+    let _ = s.next_task()
+    s.provide(.Chunk(0), Vec.filled(BLOCK, 0u8))
+    assert s.take_fragment(1000.0, .None).is_some()
+    assert !s.is_stalled(1000.0 + room.pace.STALL_MS - 1.0)
+    assert s.is_stalled(1000.0 + room.pace.STALL_MS)
+    ask(mut s, .Ack { received: 1024, ahead: 8 }, 1000.0 + room.pace.STALL_MS)?
+    assert !s.is_stalled(1000.0 + room.pace.STALL_MS)
 }
 
 priv struct FakePlayer {

@@ -42,7 +42,7 @@ priv enum FetchCall {
 @std.Json(tag: "kind", rename_all: "snake_case")
 @derive(std.Json)
 priv enum ServeCall {
-    OnRequest
+    OnRequest { now: f64 }
     NextAction
     ProvideChunk { index: u32 }
     FailChunk { index: u32 }
@@ -52,9 +52,12 @@ priv enum ServeCall {
     FailMseInit { track: u8 }
     ProvideMseSegment { track: u8, segment: u32 }
     FailMseSegment { track: u8, segment: u32 }
-    TakeFragment
+    TakeFragment { now: f64, least: Option<u64> }
     HasOutgoing
     SentBytes
+    Need
+    IsStalled { now: f64 }
+    TakeCancel
     UniqueChunks
     TotalChunks
 }
@@ -153,7 +156,7 @@ priv fn on_fetcher(mut f: page.Fetcher, call: FetchCall, data: [u8]) -> Reply {
 
 priv fn on_server(mut s: page.Server, call: ServeCall, data: [u8]) -> Reply {
     match call {
-        .OnRequest => { s.on_request(data) catch { error => return .Refused(error.pt_br()) } },
+        .OnRequest { now } => { s.on_request(data, now) catch { error => return .Refused(error.pt_br()) } },
         .NextAction => return match s.next_task() {
             .Some(task) => .Text(std.json.encode(task)),
             .None => .Text("null"),
@@ -166,9 +169,15 @@ priv fn on_server(mut s: page.Server, call: ServeCall, data: [u8]) -> Reply {
         .FailMseInit { track } => s.refuse(.MseInit(track)),
         .ProvideMseSegment { track, segment } => s.provide(.MseSegment { track, segment }, owned(data)),
         .FailMseSegment { track, segment } => s.refuse(.MseSegment { track, segment }),
-        .TakeFragment => return maybe(s.take_fragment()),
+        .TakeFragment { now, least } => return maybe(s.take_fragment(now, least)),
         .HasOutgoing => return .Flag(s.has_outgoing()),
         .SentBytes => return float(s.sent_bytes().to_f64()),
+        .Need => return match s.need() {
+            .Some(seconds) => .Number(seconds),
+            .None => .Nothing,
+        },
+        .IsStalled { now } => return .Flag(s.is_stalled(now)),
+        .TakeCancel => return .Flag(s.take_cancel()),
         .UniqueChunks => return .Number(s.unique_chunks()),
         .TotalChunks => return .Number(s.total_chunks()),
     }
@@ -229,8 +238,8 @@ pub fn web_fetcher(handle: u64, stash: u64, call: [u8], data: [u8]) -> i32 {
 }
 
 @export("web_server_new")
-pub fn web_server_new(file_size: f64, chunk_size: u32, table: [u8], remuxes: bool) -> u64 {
-    std.hot.box_new<page.Server>(page.Server.new(file_size.to_u64(), chunk_size, owned(table), remuxes))
+pub fn web_server_new(file_size: f64, chunk_size: u32, table: [u8], remuxes: bool, windowed: bool) -> u64 {
+    std.hot.box_new<page.Server>(page.Server.new(file_size.to_u64(), chunk_size, owned(table), remuxes, windowed))
 }
 
 @export("web_server_free")

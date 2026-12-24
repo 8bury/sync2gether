@@ -2,6 +2,7 @@ namespace page
 
 priv const MAX_QUEUE: u64 = 64
 priv const PREPARED_AHEAD: u64 = 1
+priv const TRICKLE_MS: f64 = 500.0
 
 @std.Json(tag: "kind", rename_all: "snake_case")
 @derive(std.Json, Copy, Eq, Show)
@@ -37,48 +38,74 @@ pub struct Server {
     priv chunks: u64
     priv table: Vec<u8>
     priv remux: bool
+    priv windowed: bool
     priv queue: Vec<room.data.Item>
     priv outgoing: Vec<Parcel>
     priv cooking: Option<room.data.Item>
     priv unique_chunks: std.Set<u32>
     priv unique_segments: std.Set<u32>
     priv segments: u64
-    priv sent: u64
+    priv pace: room.pace.Pace
+    priv ahead: u16
+    priv waited: bool
+    priv cancelled: bool
+    priv sent_at: f64
 }
 
-pub fn Server.new(file_size: u64, chunk_size: u32, move table: Vec<u8>, remux: bool) -> Server {
+pub fn Server.new(file_size: u64, chunk_size: u32, move table: Vec<u8>, remux: bool, windowed: bool) -> Server {
     Server {
         file_size,
         chunk_size,
         chunks: room.chunk_count(file_size, chunk_size),
         table: move table,
         remux,
+        windowed,
         queue: [],
         outgoing: [],
         cooking: .None,
         unique_chunks: Set.new(),
         unique_segments: Set.new(),
         segments: 0,
-        sent: 0,
+        pace: room.pace.Pace.new(),
+        ahead: 0,
+        waited: false,
+        cancelled: false,
+        sent_at: 0.0,
     }
 }
 
-pub fn Server.on_request(mut s: Server, bytes: [u8]) fails { ServeError } {
+priv fn Server.is_known(s: Server, item: room.data.Item) -> bool {
+    if s.cooking == .Some(item) { return true }
+    if s.queue.contains(item) { return true }
+    s.outgoing.any({ parcel => parcel.item == item })
+}
+
+priv fn Server.forget(mut s: Server) {
+    s.queue.clear()
+    s.outgoing.clear()
+    s.cooking = .None
+    s.cancelled = true
+}
+
+pub fn Server.on_request(mut s: Server, bytes: [u8], now: f64) fails { ServeError } {
     let request = room.data.Request.decode(bytes) catch { _ => fail ServeError.BadRequest }
     let item: room.data.Item = match request {
         .Cancel => {
-            s.queue.clear()
-            s.outgoing.clear()
-            s.cooking = .None
+            s.forget()
             return
         },
-        .Ack { .. } => return,
+        .Ack { received, ahead } => {
+            s.pace.heard(received, now)
+            s.ahead = ahead
+            return
+        },
         .HashTable => .HashTable,
         .Chunk(index) => .Chunk(index),
         .MseIndex => .MseIndex,
         .MseInit(track) => .MseInit(track),
         .MseSegment { track, segment } => .MseSegment { track, segment },
     }
+    if s.is_known(item) { return }
     if s.queue.len() >= MAX_QUEUE { fail .Full }
     s.queue.push(item)
 }
@@ -114,7 +141,6 @@ pub fn Server.provide(mut s: Server, item: room.data.Item, move data: Vec<u8>) {
         .MseIndex => if (try room.data.decode_mse_index(data)) is .Ok(list) { s.segments = list.len() },
         _ => {},
     }
-    s.sent += data.len()
     s.outgoing.push(Parcel { item, payload: .Some(move data), piece: 0 })
 }
 
@@ -124,8 +150,25 @@ pub fn Server.refuse(mut s: Server, item: room.data.Item) {
     s.outgoing.push(Parcel { item, payload: .None, piece: 0 })
 }
 
-pub fn Server.take_fragment(mut s: Server) -> Option<Vec<u8>> {
-    if s.outgoing.is_empty() { return .None }
+pub fn Server.need(s: Server) -> Option<u64> {
+    if !s.windowed || s.ahead == room.data.ALL_HERE { return .None }
+    let idle = s.queue.is_empty() && s.outgoing.is_empty() && s.cooking.is_none() && s.pace.on_the_way() == 0
+    if idle { .None } else { .Some(s.ahead.to_u64()) }
+}
+
+pub fn Server.take_fragment(mut s: Server, now: f64, least: Option<u64>) -> Option<Vec<u8>> {
+    if s.outgoing.is_empty() {
+        s.pace.rest()
+        return .None
+    }
+    if s.windowed {
+        s.waited = room.pace.must_wait(s.need(), least, s.waited)
+        if s.waited && now - s.sent_at < TRICKLE_MS {
+            s.pace.rest()
+            return .None
+        }
+        if !s.pace.has_room() { return .None }
+    }
     let piece = s.outgoing[0].piece
     let item = s.outgoing[0].item
     let last = true
@@ -138,12 +181,20 @@ pub fn Server.take_fragment(mut s: Server) -> Option<Vec<u8>> {
         },
     }
     if last { let _ = s.outgoing.try_remove(0) } else { s.outgoing[0].piece = piece + 1 }
+    if s.windowed {
+        s.pace.sent(out.len(), now)
+        s.sent_at = now
+    }
     .Some(out)
 }
 
 pub fn Server.has_outgoing(s: Server) -> bool { !s.outgoing.is_empty() }
 
-pub fn Server.sent_bytes(s: Server) -> u64 { s.sent }
+pub fn Server.is_stalled(s: Server, now: f64) -> bool { s.windowed && s.pace.is_stalled(now) }
+
+pub fn Server.take_cancel(mut s: Server) -> bool { std.mem.replace(mut s.cancelled, false) }
+
+pub fn Server.sent_bytes(s: Server) -> u64 { s.pace.total() }
 
 pub fn Server.unique_chunks(s: Server) -> u64 { if s.remux { s.unique_segments.len() } else { s.unique_chunks.len() } }
 

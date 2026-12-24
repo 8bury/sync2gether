@@ -3,8 +3,8 @@ import { MseController } from "./mse.js";
 import { ICE_SERVERS, RTC_LABEL, waitIceGathered } from "./ui.js";
 
 const GATHER_MS = 4000;
-const HIGH_WATER = 1024 * 1024;
 const LOW_WATER = 256 * 1024;
+const MAX_SEND_BYTES = 16 * 1024 * 1024;
 const THROUGHPUT_MS = 500;
 const SEGMENT_CACHE_BYTES = 64 * 1024 * 1024;
 
@@ -145,9 +145,10 @@ export class RemuxBridge {
 }
 
 export class HostLocalMse {
-  constructor({ remux, media, fileName, video, player, generation, onTracksChange, onError, ask }) {
+  constructor({ remux, media, fileName, video, player, generation, onTracksChange, onError, ask, now }) {
     this.remux = remux;
-    this.server = new WebStreamServer(media.bytes, 256 * 1024, new Uint8Array(0), true);
+    this.now = now;
+    this.server = new WebStreamServer(media.bytes, 256 * 1024, new Uint8Array(0), true, false);
     this.closed = false;
     this.busy = false;
     const answer = {
@@ -168,7 +169,7 @@ export class HostLocalMse {
       send: (bytes) => {
         if (this.closed) return false;
         try {
-          this.server.on_request(bytes);
+          this.server.on_request(bytes, this.now());
           this.pump();
           return true;
         } catch {
@@ -198,8 +199,9 @@ export class HostLocalMse {
 
   pump() {
     if (this.closed || !this.server) return;
+    const now = this.now();
     while (this.server.has_outgoing()) {
-      const frag = this.server.take_fragment();
+      const frag = this.server.take_fragment(now, null);
       if (!frag) break;
       this.mse.onMessage(frag.buffer.slice(frag.byteOffset, frag.byteOffset + frag.byteLength));
     }
@@ -255,13 +257,14 @@ class HostStreamSession {
     this.closed = false;
     this.phase = "connecting";
     this.lastBpsAt = owner.now();
-    this.lastSentBytes = 0;
+    this.lastArrivedBytes = 0;
     this.bps = 0;
     this.server = new WebStreamServer(
       owner.media.bytes,
       owner.chunkSize,
       owner.hashTable,
       Boolean(owner.remux && owner.remux.mse),
+      true,
     );
   }
 
@@ -279,7 +282,7 @@ class HostStreamSession {
     dc.onmessage = (msg) => {
       if (this.closed || !(msg.data instanceof ArrayBuffer)) return;
       try {
-        this.server.on_request(new Uint8Array(msg.data));
+        this.server.on_request(new Uint8Array(msg.data), this.owner.now());
       } catch {
         this.owner.fail(this, "O convidado enviou um pedido de streaming inválido.");
         return;
@@ -320,8 +323,9 @@ class HostStreamSession {
 
   pump() {
     if (this.closed || !this.dc || this.dc.readyState !== "open") return;
-    while (this.dc.bufferedAmount < HIGH_WATER && this.server.has_outgoing()) {
-      const frag = this.server.take_fragment();
+    const now = this.owner.now();
+    while (this.dc.bufferedAmount < MAX_SEND_BYTES) {
+      const frag = this.server.take_fragment(now, null);
       if (!frag) break;
       try {
         this.dc.send(frag);
@@ -331,12 +335,13 @@ class HostStreamSession {
       }
     }
     this.measure();
-    if (this.busy) return;
-    const action = JSON.parse(this.server.next_action());
-    if (!action) {
-      if (this.server.has_outgoing() && this.dc.bufferedAmount < HIGH_WATER) this.pump();
+    if (this.server.is_stalled(now)) {
+      this.owner.finish(this);
       return;
     }
+    if (this.busy) return;
+    const action = JSON.parse(this.server.next_action());
+    if (!action) return;
     this.busy = true;
     this.run(action).finally(() => {
       this.busy = false;
@@ -347,10 +352,10 @@ class HostStreamSession {
   measure() {
     const time = this.owner.now();
     if (time - this.lastBpsAt < THROUGHPUT_MS) return;
-    const sent = this.server.sent_bytes();
+    const arrived = this.server.sent_bytes();
     const elapsed = Math.max(1, time - this.lastBpsAt);
-    this.bps = Math.round((sent - this.lastSentBytes) * 8000 / elapsed);
-    this.lastSentBytes = sent;
+    this.bps = Math.round((arrived - this.lastArrivedBytes) * 8000 / elapsed);
+    this.lastArrivedBytes = arrived;
     this.lastBpsAt = time;
   }
 

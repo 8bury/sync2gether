@@ -89,11 +89,13 @@ pub fn cooking(w: Wires, tools_dir: Option<str>) needs { std.sys.Fs, std.sys.Pro
 }
 
 pub fn captions(w: Wires, tools_dir: Option<str>) needs { std.sys.Fs, std.sys.Process } {
+    let tools: Option<kitchen.Tools> = .None
+    let texts: Option<kitchen.Texts> = .None
     while true {
         let reading = w.readings.recv() catch { _ => return }
         match reading {
             .Ahead(path) => warm(w, path, tools_dir),
-            .Subtitle { labels, extract } => caption(w, labels, extract, tools_dir),
+            .Subtitle { labels, extract } => texts = caption(w, labels, extract, mut tools, texts, tools_dir),
         }
     }
 }
@@ -103,13 +105,20 @@ priv fn warm(w: Wires, path: str, tools_dir: Option<str>) needs { std.sys.Fs, st
     if kitchen.Open.take(tools, path, || w.is_stopped()) is .Some(ready) { let _ = w.warmed.try_send(ready) }
 }
 
-priv fn caption(w: Wires, known: Option<kitchen.Labels>, extract: Extract, tools_dir: Option<str>) needs { std.sys.Fs, std.sys.Process } {
+priv fn caption(w: Wires, known: Option<kitchen.Labels>, extract: Extract, mut tools: Option<kitchen.Tools>, kept: Option<kitchen.Texts>, tools_dir: Option<str>) -> Option<kitchen.Texts> needs { std.sys.Fs, std.sys.Process } {
     let Extract { track, id, language } = extract
+    let texts = kept.clone()
     let chunks: Option<Vec<room.SubtitleChunk>> = .None
-    if known is .Some(labels) && kitchen.Tools.find(tools_dir) is .Some(tools) {
-        chunks = labels.extract(tools, track, id, language.text().player.track, || w.is_stopped())
+    if known is .Some(labels) {
+        if tools.is_none() { tools = kitchen.Tools.find(tools_dir) }
+        let ready = texts is .Some(held) && held.same(labels.path)
+        if !ready {
+            if tools is .Some(found) { texts = kitchen.Texts.of(labels, found, || w.is_stopped()) }
+        }
+        if texts is .Some(held) { chunks = held.take(track, id, language.text().player.track) }
     }
     let news = if chunks is .Some(found) { desk.FileNews.Extracted { id, track, chunks: found.clone() } } else { desk.FileNews.NotExtracted { id, track } }
     let _ = w.filed.try_send(news)
     w.ring()
+    texts
 }

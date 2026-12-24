@@ -88,6 +88,11 @@ def pieces(name, parts, durations, bad):
 def judge(film, folder, said):
     bad = []
     facts = {line.split(" ")[0]: line.split(" ", 1)[1] for line in said.splitlines() if line.split(" ")[0] in ("mse", "keys", "mkv-keys", "mp4-keys", "refused")}
+    said_lines = said.splitlines()
+    texts = [line for line in said_lines if line.startswith("text ")]
+    chunks = [line for line in said_lines if line.startswith("chunk ")]
+    if len(chunks) < len(texts):
+        bad.append(f"{len(chunks)} sets of cues for {len(texts)} text tracks")
     if "mse" not in facts:
         return facts, bad
     mse = json.loads(facts["mse"])

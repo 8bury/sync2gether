@@ -119,3 +119,28 @@ test "a missing or cancelled tool gives nothing" {
         assert capture("false", [], || false).is_none()
     }
 }
+
+priv fn subtitle_track() -> remux.Track {
+    remux.Track { index: 0, id: 1, kind: .Subtitle, codec: .Srt, codec_id: "S_TEXT/UTF8", time_base: remux.TimeBase.per_second(1000) }
+}
+
+priv fn as_packet(at: i64, lasts: u64, said: str) -> remux.Packet {
+    remux.Packet { track: 0, pts: at, duration: .Some(lasts), key: true, data: std.bytes.of_str(said) }
+}
+
+test "a subtitle packet gives the same cue as the text it was cut from" {
+    let track = subtitle_track()
+    let srt = "1\r\n00:00:01,000 --> 00:00:04,000\r\n<i>Oi</i>\r\n\r\n2\r\n00:00:06,000 --> 00:00:09,500\r\nSegunda\r\n"
+    let was = srt_cues(srt, 0)
+    assert was.len() == 2
+    let now = packet_cue(track, as_packet(1000, 3000, "<i>Oi</i>"), .Srt, 0)
+    assert now is .Some(one) && one.start_ms == was[0].start_ms && one.end_ms == was[0].end_ms && one.text == was[0].text
+    let shifted = packet_cue(track, as_packet(1000, 3000, "<i>Oi</i>"), .Srt, 400)
+    assert shifted is .Some(one) && one.start_ms == 600 && one.end_ms == 3600
+    let ass = "Dialogue: 0,0:00:01.00,0:00:04.00,Default,,0,0,0,,{\\an8\\i1}First\\NSecond line\nDialogue: 0,0:00:05.00,0:00:06.00,Default,,0,0,0,,{\\p1}m 0 0 l 100 0\n"
+    let before = ass_cues(ass, 0)
+    assert before.len() == 1
+    let after = packet_cue(track, as_packet(1000, 3000, "0,0,Default,,0,0,0,,{\\an8\\i1}First\\NSecond line"), .Ass, 0)
+    assert after is .Some(got) && got.start_ms == before[0].start_ms && got.end_ms == before[0].end_ms && got.text == before[0].text
+    assert packet_cue(track, as_packet(5000, 1000, "0,0,Default,,0,0,0,,{\\p1}m 0 0 l 100 0"), .Ass, 0).is_none()
+}

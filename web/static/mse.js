@@ -16,6 +16,9 @@ const MOBILE_FEED_AHEAD = 4;
 const DESKTOP_FEED_AHEAD = 6;
 const MOBILE_AHEAD_SECS = 24;
 const DESKTOP_AHEAD_SECS = 36;
+const MOBILE_AHEAD_BYTES = 24 * 1024 * 1024;
+const DESKTOP_AHEAD_BYTES = 60 * 1024 * 1024;
+const LEAST_AHEAD_BYTES = 16 * 1024 * 1024;
 const MAX_SEGMENT_RETRIES = 3;
 const MAX_CONTROL_RETRIES = 3;
 const CONTROL_TIMEOUT_MS = 10000;
@@ -163,6 +166,9 @@ export class MseController {
     const mobile = isMobileDevice();
     this.feedAhead = mobile ? MOBILE_FEED_AHEAD : DESKTOP_FEED_AHEAD;
     this.aheadSecs = mobile ? MOBILE_AHEAD_SECS : DESKTOP_AHEAD_SECS;
+    this.aheadBytes = mobile ? MOBILE_AHEAD_BYTES : DESKTOP_AHEAD_BYTES;
+    this.sampledBytes = 0;
+    this.sampledMs = 0;
 
     this.tracks = Array.isArray(this.mse.audio_tracks) ? this.mse.audio_tracks : [];
     const preferred = typeof preferredAudioTrack === "function" ? preferredAudioTrack(this.tracks) : null;
@@ -463,6 +469,8 @@ export class MseController {
 
   segmentArrived(segment, payload, whole) {
     const track = this.activeTrack;
+    this.sampledBytes += payload.byteLength;
+    this.sampledMs += (this.segments?.[segment]?.durationMs) || 0;
     const broken = this.liveBroken.delete(segment);
     if (whole && !broken) this.appended.add(segment);
     for (const evicted of this.plan.received(segment, payload.byteLength)) {
@@ -699,7 +707,7 @@ export class MseController {
       if (!this.dataReady(this.plan.segment_at(cur))) return;
       if (!this.ensureInit()) return;
     }
-    if (!this.switchingAudioTrack && this.bufferedAhead(cur) >= this.aheadSecs) return;
+    if (!this.switchingAudioTrack && this.bufferedAhead(cur) >= this.aheadLimit(cur)) return;
     let base = this.plan.segment_at(cur);
     if (this.switchingAudioTrack && this.switchFromSegment > base && this.isSegmentBuffered(base)) {
       base = this.switchFromSegment;
@@ -711,6 +719,27 @@ export class MseController {
       this.reading.add(segment);
       this.readTrack(segment);
     }
+  }
+
+  aheadLimit(cur) {
+    const rate = this.bytesPerSecond();
+    const room = rate > 0 ? this.aheadBytes / rate : this.aheadSecs;
+    return Math.max(Math.min(this.aheadSecs, room), this.firmAhead(cur));
+  }
+
+  firmAhead(cur) {
+    if (!this.plan || !this.segments) return 0;
+    const base = this.plan.segment_at(cur);
+    const info = this.segments[base + 1] || this.segments[base];
+    if (!info) return 0;
+    return Math.max(0, (info.startMs + Math.max(0, info.durationMs)) / 1000 - cur);
+  }
+
+  bytesPerSecond() {
+    if (this.sampledMs > 0) return this.sampledBytes * 1000 / this.sampledMs;
+    const total = Number(this.answer?.media?.bytes) || 0;
+    const duration = Number(this.mse?.duration) || 0;
+    return total > 0 && duration > 0 ? total / duration : 0;
   }
 
   dataReady(segment) {
@@ -898,6 +927,7 @@ export class MseController {
   }
 
   recoverQuota(op, cur) {
+    this.aheadBytes = Math.max(LEAST_AHEAD_BYTES, Math.floor(this.aheadBytes / 2));
     op.quota = (op.quota || 0) + 1;
     if (op.quota > MAX_QUOTA_RETRIES) return false;
     const buffered = this.sourceBuffer?.buffered;

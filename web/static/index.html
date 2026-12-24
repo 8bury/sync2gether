@@ -9,6 +9,8 @@
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="tokens.css">
   <link rel="stylesheet" href="style.css">
+  <link rel="modulepreload" href="pkg/sync2gether_web.js">
+  <link rel="preload" href="pkg/sync2gether_web.wasm" as="fetch" type="application/wasm" crossorigin="anonymous">
   <script type="module" src="main.js"></script>
 </head>
 <body>
@@ -68,9 +70,9 @@
       <button class="ghost small" id="join-back" type="button">Voltar</button>
     </section>
 
-    <section class="center-screen" id="connecting" hidden>
+    <section class="center-screen" id="connecting">
       <div class="spinner" aria-hidden="true"></div>
-      <p class="center-title" id="connecting-text">Entrando…</p>
+      <p class="center-title" id="connecting-text">Carregando…</p>
     </section>
 
     <section class="center-screen" id="ended" hidden>

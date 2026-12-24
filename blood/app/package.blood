@@ -19,7 +19,7 @@ Package {
         Dep { name: "words" }
     ]
     ffi: Ffi {
-        symbols: ["s2g_app_*"]
+        symbols: ["s2g_app_*", "blood_ui_wake_host"]
         common: Link { c_sources: ["fonts.c", "calendar.c"], c_flags: ["-std=c23", "-Wall", "-Wextra", "-O2"] }
     }
 }

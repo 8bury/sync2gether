@@ -41,3 +41,24 @@ test "a diagnostic line tells which part stopped and nothing about the session" 
     p.release()
     assert line == "elapsed_ms=8 window_age_ms=never engine_age_ms=4 player_age_ms=never picture_age_ms=never media_loaded=true\n"
 }
+
+test "a picture is shown when it is due, not when the window happens to wake" {
+    let now = 1_000_000_000u64
+    assert rest_at(now + 20_000_000, 0, now, true, true) == 19
+    assert rest_at(now + 1_000_000, 0, now, true, true) == 0
+    assert rest_at(now + 40_000_000, now + 10_000_000, now, true, true) == 11
+    assert rest_at(now, 0, now, false, true) == 0
+    assert rest_at(0, now + 300_000_000, now, false, false) == 100
+    assert rest_at(0, 0, now, false, false) == 100
+    assert rest_at(0, 0, now, false, true) == 21
+    assert rest_at(0, 0, now, true, true) == 0
+}
+
+test "a scheduled start is watched by the control thread and never slept over" {
+    assert turn_ms(1000.0, 0.0) == 10
+    assert turn_ms(1000.0, 1200.0) == 10
+    assert turn_ms(1000.0, 1000.5) == 1
+    assert turn_ms(1000.0, 900.0) == 1
+    assert watch_start(desk.PlayerOrder.Schedule { id: 1, at_ms: 500.0 }, 0.0) == 500.0
+    assert watch_start(desk.PlayerOrder.Pause(true), 500.0) == 500.0
+}

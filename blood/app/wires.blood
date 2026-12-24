@@ -4,6 +4,7 @@ pub struct Picture {
     pub pixels: Vec<u8>
     pub width: u64
     pub height: u64
+    pub due_ns: u64
 }
 
 pub struct Ask {
@@ -76,6 +77,8 @@ pub struct Wires {
     pub drawing: std.sync.Atomic<bool>
     pub mpv: std.sync.Atomic<u64>
     pub size: std.sync.Atomic<u64>
+    pub film: std.sync.Atomic<u64>
+    pub host: std.sync.Atomic<u64>
     pub dismissed: std.sync.Atomic<u64>
 }
 
@@ -114,6 +117,8 @@ pub fn Wires.new() -> Wires {
         drawing: std.sync.Atomic.new(false),
         mpv: std.sync.Atomic.new(0u64),
         size: std.sync.Atomic.new(0u64),
+        film: std.sync.Atomic.new(0u64),
+        host: std.sync.Atomic.new(0u64),
         dismissed: std.sync.Atomic.new(0u64),
     }
 }
@@ -121,6 +126,11 @@ pub fn Wires.new() -> Wires {
 pub fn Wires.is_stopped(w: Wires) -> bool { w.stop.load(.Acquire) }
 
 pub fn Wires.ring(w: Wires) { let _ = w.bell.try_send(true) }
+
+pub fn Wires.alert(w: Wires) needs { Assets } {
+    let host = w.host.load(.Acquire)
+    if host != 0 { Assets.wake(host) }
+}
 
 pub fn Wires.finish(w: Wires) needs { dialog.Portal } {
     w.stop.store(true, .Release)
@@ -142,7 +152,7 @@ pub fn Wires.finish(w: Wires) needs { dialog.Portal } {
 priv const ALL: u64 = 18_446_744_073_709_551_615
 
 pub fn Wires.release(move w: Wires) {
-    let Wires { commands, views, orders, played, films, papers, questions, hashes, hashing, pace, warmed, filed, hauls, streamed, chores, meals, extracts, readings, turn, remux, asks, replies, pictures, spares, bell, shown, pulse, stop, drawing, mpv, size, dismissed } = w
+    let Wires { commands, views, orders, played, films, papers, questions, hashes, hashing, pace, warmed, filed, hauls, streamed, chores, meals, extracts, readings, turn, remux, asks, replies, pictures, spares, bell, shown, pulse, stop, drawing, mpv, size, film, host, dismissed } = w
     std.sync.Channel.release(move commands)
     std.sync.Channel.release(move views)
     std.sync.Channel.release(move orders)
@@ -174,5 +184,7 @@ pub fn Wires.release(move w: Wires) {
     let _ = std.sync.Atomic.into_inner(move drawing)
     let _ = std.sync.Atomic.into_inner(move mpv)
     let _ = std.sync.Atomic.into_inner(move size)
+    let _ = std.sync.Atomic.into_inner(move film)
+    let _ = std.sync.Atomic.into_inner(move host)
     let _ = std.sync.Atomic.into_inner(move dismissed)
 }

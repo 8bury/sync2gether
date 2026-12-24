@@ -1,8 +1,10 @@
 namespace app
 
-priv const TURN_MS: i64 = 2
+priv const TURN_MS: i64 = 10
 priv const REST_MS: i64 = 50
 priv const DARK_MS: i64 = 15
+priv const PAUSE_NS: u64 = 100_000_000
+priv const FILM_MS: f64 = 100.0
 priv const MOST_PIXELS: u64 = 2560 * 1440
 priv const LEAST_SIDE: u64 = 16
 
@@ -20,20 +22,51 @@ priv fn gone(w: Wires, fault: desk.PlayerFault) {
     w.ring()
 }
 
+priv fn turn_ms(now: f64, start_at: f64) -> i64 {
+    if start_at <= 0.0 { return TURN_MS }
+    let left = start_at - now
+    if left <= 0.0 { return 1 }
+    std.num.min(left.to_i64() + 1, TURN_MS)
+}
+
+priv fn watch_start(order: desk.PlayerOrder, start_at: f64) -> f64 {
+    match order {
+        .Schedule { at_ms, .. } => at_ms,
+        _ => start_at,
+    }
+}
+
+priv fn obey(w: Wires, mut p: player.Player, order: desk.PlayerOrder, origin: u64, mut start_at: f64) -> f64 needs { player.Mpv, std.sys.Clock } {
+    start_at = watch_start(order, start_at)
+    p.obey(order, net.clock_ms(origin))
+    while true {
+        let next = w.orders.try_recv() catch { _ => break }
+        start_at = watch_start(next, start_at)
+        p.obey(next, net.clock_ms(origin))
+    }
+    start_at
+}
+
+priv fn keep_film(w: Wires, raw: u64, now: f64, at: f64) -> f64 needs { player.Mpv } {
+    if now < at && w.film.load(.Acquire) != 0 { return at }
+    let (wide, high) = player.film(raw)
+    w.film.store(pack_size(wide, high), .Release)
+    now + FILM_MS
+}
+
 pub fn control(w: Wires, origin: u64) needs { player.Mpv, std.sys.Clock } {
     while !w.shown.wait_timeout(ms_ns(1000)) {}
     if w.is_stopped() { return }
-    let raw = player.open("auto-copy") catch { why => return gone(w, why.fault) }
+    let raw = player.open("auto-safe") catch { why => return gone(w, why.fault) }
     let p = player.Player.new(raw)
     w.mpv.store(raw, .Release)
+    let start_at: f64 = 0.0
+    let film_at: f64 = 0.0
     while !w.is_stopped() {
-        let rest = if p.is_idle() { REST_MS } else { TURN_MS }
+        let now = net.clock_ms(origin)
+        let rest = if p.is_idle() { REST_MS } else { turn_ms(now, start_at) }
         if w.orders.recv_timeout(ms_ns(rest.to_u64())) is .Ok(order) {
-            p.obey(order, net.clock_ms(origin))
-            while true {
-                let next = w.orders.try_recv() catch { _ => break }
-                p.obey(next, net.clock_ms(origin))
-            }
+            start_at = obey(w, mut p, order, origin, mut start_at)
         }
         w.pulse.beat(.Player)
         p.turn(net.clock_ms(origin))
@@ -42,8 +75,9 @@ pub fn control(w: Wires, origin: u64) needs { player.Mpv, std.sys.Clock } {
             let _ = w.played.try_send(news)
             if urgent { w.ring() }
         }
+        film_at = keep_film(w, raw, net.clock_ms(origin), film_at)
     }
-    while w.drawing.load(.Acquire) { std.sys.Clock.sleep(std.time.millis(TURN_MS)) }
+    while w.drawing.load(.Acquire) { std.sys.Clock.sleep(std.time.millis(REST_MS)) }
     player.close(raw)
 }
 
@@ -53,35 +87,50 @@ priv fn canvas(w: Wires, mut made: u64) -> Option<Picture> {
         .Err(_) => {
             if made >= 3 { return .None }
             made += 1
-            .Some(Picture { pixels: [], width: 0, height: 0 })
+            .Some(Picture { pixels: [], width: 0, height: 0, due_ns: 0 })
         },
     }
 }
 
-priv fn paint(w: Wires, raw: u64) needs { player.Mpv, std.sys.Clock } {
+priv fn paint(w: Wires, raw: u64) needs { player.Mpv, std.sys.Clock, Assets } {
     let made: u64 = 0
     let drawn: u64 = 0
+    let woke = false
     while !w.is_stopped() {
         w.pulse.beat(.Picture)
         let wanted = w.size.load(.Acquire)
-        if wanted != 0 && (player.has_frame(raw) || wanted != drawn) {
+        if wanted != 0 && (woke || wanted != drawn) {
             if canvas(w, mut made) is .Some(picture) {
+                let stale = wanted != drawn
                 let (width, height) = (wanted >> 32, wanted & 0xffff_ffff)
-                if picture.width != width || picture.height != height {
-                    picture = Picture { pixels: Vec.filled(width * height * 4, 0u8), width, height }
+                let due = player.frame_due(raw)
+                if due is .Some(_) || stale {
+                    if picture.width != width || picture.height != height {
+                        picture = Picture { pixels: Vec.filled(width * height * 4, 0u8), width, height, due_ns: 0 }
+                    }
+                    let done = player.draw(raw, mut picture.pixels, width, height)
+                    woke = false
+                    if done {
+                        drawn = wanted
+                        picture.due_ns = due ?? 0u64
+                        let _ = w.pictures.try_send(picture)
+                        w.alert()
+                    } else {
+                        let _ = w.spares.try_send(picture)
+                    }
+                    continue
                 }
-                let done = player.draw(raw, mut picture.pixels, width, height)
-                drawn = wanted
-                let _ = if done { w.pictures.try_send(picture) } else { w.spares.try_send(picture) }
+                let _ = w.spares.try_send(picture)
+                woke = false
                 continue
             }
         }
-        std.sys.Clock.sleep(std.time.millis(if wanted == 0 { DARK_MS } else { TURN_MS }))
+        woke = player.wait(raw, PAUSE_NS)
     }
     player.close_render(raw)
 }
 
-pub fn render(w: Wires) needs { player.Mpv, std.sys.Clock } {
+pub fn render(w: Wires) needs { player.Mpv, std.sys.Clock, Assets } {
     w.drawing.store(true, .Release)
     while !w.is_stopped() {
         let raw = w.mpv.load(.Acquire)

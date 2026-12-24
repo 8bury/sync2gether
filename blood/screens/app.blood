@@ -38,6 +38,7 @@ pub enum Msg {
     Stay
     Open(Menu)
     CloseMenu
+    ChangeFilm
     Lan(bool)
     Light(bool)
     Speak(words.Language)
@@ -513,6 +514,13 @@ impl ui.App<Msg> for App {
             .Stay => a.confirm = false,
             .Open(menu) => if a.menu == menu { a.close_menu() } else { a.menu = menu },
             .CloseMenu | .NameDone => a.close_menu(),
+            .ChangeFilm => {
+                a.menu = .Nothing
+                a.room_panel = false
+                a.fullscreen = false
+                if queued(a.view) { a.do(.ClearEpisodes) }
+                a.do(.Open)
+            },
             .Lan(on) => a.lan = on,
             .Light(on) => a.light = on,
             .Speak(language) => {

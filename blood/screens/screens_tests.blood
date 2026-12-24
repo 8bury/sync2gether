@@ -755,6 +755,16 @@ test "the position counts from one, out of the whole list" {
     }
 }
 
+test "the host changes the film even with an episode queue, which is replaced" {
+    let b = Bench.sized(.En, 960.0, 900.0)
+    b.see(.Episodes)
+    assert b.click("Change movie")
+    assert b.asked() == "clear, open"
+    b.see(.Ready)
+    assert b.click("Change movie")
+    assert b.asked() == "open"
+}
+
 test "a guest opens a subtitle just for this computer" {
     let b = Bench.new()
     let view = playing()

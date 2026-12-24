@@ -32,6 +32,8 @@ trocado em **Configurações → Seu nome**. Quem chega depois do começo entra 
 ponto em que os outros estão, sem interrompê-los.
 
 Abaixo do filme, quem abriu a sala tem **Trocar filme** e **Adicionar episódios**.
+**Trocar filme** continua ali mesmo com uma fila de episódios montada, e a fila dá
+lugar ao filme escolhido.
 Enquanto o arquivo é conferido, aparece a porcentagem com **Cancelar**, que restaura o
 arquivo anterior. Se a conexão de quem recebe for mais lenta que o filme, a tela sugere
 quantos minutos esperar para evitar pausas.

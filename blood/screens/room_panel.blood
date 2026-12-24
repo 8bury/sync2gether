@@ -67,7 +67,7 @@ priv fn panel_film(a: App, mut v: ui.View<Msg>, width: f32, c: Palette) {
     if receives(a.view) {
         single(mut v, "film-from", t.room.streaming, sans(13.0), c.muted, width)
         button(mut v, "film-own", Button { kind: .Secondary, label: t.lobby.have_file, scale: .Medium, width: .Fill }, c, .Order(.Open))
-    } else if a.view.role != desk.Role.Guest { button(mut v, "film-change", Button { kind: .Secondary, label: t.lobby.change_film, scale: .Medium, width: .Fill }, c, .Order(.Open)) } else { single(mut v, "film-own", t.lobby.own_file, sans(13.0), c.muted, width) }
+    } else if a.view.role != desk.Role.Guest { button(mut v, "film-change", Button { kind: .Secondary, label: t.lobby.change_film, scale: .Medium, width: .Fill }, c, .ChangeFilm) } else { single(mut v, "film-own", t.lobby.own_file, sans(13.0), c.muted, width) }
 }
 
 priv fn panel_subtitle(a: App, mut v: ui.View<Msg>, width: f32, c: Palette) {

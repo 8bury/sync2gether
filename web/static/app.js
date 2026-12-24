@@ -1230,6 +1230,7 @@ async function openHostFile(file, data, id) {
     onTracksChange: (tracks, active) => setAudioTracks(tracks, active),
     onError: (msg) => player.fail(msg),
     ask: () => hostCtrl.pump(),
+    now,
   });
   hostCtrl.pump();
 }

@@ -208,10 +208,13 @@ priv fn patience(s: Session, seat: Seat, now: f64) -> f64 {
 
 priv fn most_are_stuck(s: Session) -> bool {
     let stuck: u64 = 0
+    let everyone: u64 = 1
     for seat in s.seats {
+        if !seat.connected && !seat.joined { continue }
+        everyone += 1
         if seat.known && standing(s, seat) == .Stuck { stuck += 1 }
     }
-    stuck * 2 > s.present()
+    stuck * 2 > everyone
 }
 
 priv fn leave_behind(mut s: Session, i: u64, now: f64) {

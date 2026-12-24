@@ -292,7 +292,7 @@ priv enum Awaited { Fine, Prepared, Armed }
 priv fn keeps_up(s: Session, seat: Seat, awaited: Awaited) -> bool {
     match awaited {
         .Fine => standing(s, seat) == .Fine,
-        .Prepared => seat.prepared,
+        .Prepared => seat.prepared && (standing(s, seat) == .Fine || seat.presence.ended),
         .Armed => seat.armed,
     }
 }

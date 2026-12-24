@@ -624,6 +624,21 @@ test "a group waits a little for one person then goes on without them" {
     assert !s.state.paused && mood_of(s, 2) == .Behind
 }
 
+test "someone who stalls right after preparing holds a jump only for a moment" {
+    let s = group(["Ana", "Bia"])
+    start_group(mut s, 0.0)
+    assert s.apply(.Seek(50.0), 10_000.0)
+    let id = operation(s)
+    assert !s.prepared(id, 1, 10_100.0)
+    stall(mut s, 0, true)
+    assert !s.prepared(id, 0, 10_200.0)
+    assert !s.prepared(id, 2, 10_200.0)
+    let _ = s.advance(10_000.0 + GROUP_WAIT_MS - 1.0)
+    assert start_at(s).is_none()
+    let _ = s.advance(10_000.0 + GROUP_WAIT_MS)
+    assert start_at(s).is_some() && !s.seats[0].joined && s.seats[1].joined
+}
+
 test "a group pauses when most of it is stuck" {
     let s = group(["Bia"])
     start_group(mut s, 10.0)

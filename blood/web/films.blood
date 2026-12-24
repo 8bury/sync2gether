@@ -77,6 +77,8 @@ priv enum PlanCall {
     Received { segment: u64, bytes: u64 }
     Forget { segment: u64 }
     Failed { segment: u64 }
+    Skip { segment: u64 }
+    IsSkipped { segment: u64 }
     Cancel
     SwitchTrack
     SetBudget { budget: u64 }
@@ -194,6 +196,8 @@ priv fn on_plan(mut p: page.Plan, call: PlanCall) -> Reply {
         .Received { segment, bytes } => return .Data(words_of(p.received(segment, bytes))),
         .Forget { segment } => p.forget(segment),
         .Failed { segment } => p.failed(segment),
+        .Skip { segment } => p.skip(segment),
+        .IsSkipped { segment } => return .Flag(p.is_skipped(segment)),
         .Cancel => p.cancel(),
         .SwitchTrack => p.switch_track(),
         .SetBudget { budget } => return .Data(words_of(p.set_budget(budget))),

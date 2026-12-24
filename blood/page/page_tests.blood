@@ -123,6 +123,22 @@ test "a tight budget is respected inside the window that is needed" {
     for _ in 0..20u64 { assert p.next_requests().is_empty() }
 }
 
+test "a segment that cannot be prepared becomes a hole" {
+    let p = plan(20, std.u64.MAX)?
+    let _ = p.received(1, SEGMENT)
+    p.skip(0)
+    assert p.is_skipped(0) && !p.is_skipped(1)
+    assert p.next_requests() == [2, 3, 4]
+    assert p.wait_seconds(0.0, 16_000_000) == .Some(0.0)
+    p.skip(2)
+    p.skip(3)
+    assert p.complete() == false
+    for i in 2..20u64 { if !p.is_stored(i) { p.skip(i) } }
+    assert p.complete()
+    p.switch_track()
+    assert !p.is_skipped(0) && p.next_requests() == [0, 1, 2]
+}
+
 test "the bytes already stored are the ones reported" {
     let p = plan(100, std.u64.MAX)?
     let _ = p.received(0, 3_000_000)

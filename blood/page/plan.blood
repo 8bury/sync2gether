@@ -33,6 +33,7 @@ pub struct Plan {
     priv prefetch: bool
     priv sampled_bytes: u64
     priv sampled_ms: u64
+    priv skipped: std.Set<u64>
 }
 
 priv fn add_range(mut out: Vec<room.CachedRange>, start: u64, end: u64) {
@@ -60,6 +61,7 @@ pub fn Plan.new(move segments: Vec<room.data.MseSegmentInfo>, budget: u64) -> Pl
         prefetch: true,
         sampled_bytes: 0,
         sampled_ms: 0,
+        skipped: std.Set.new(),
     }
 }
 
@@ -143,11 +145,21 @@ pub fn Plan.forget(mut p: Plan, segment: u64) {
     }
 }
 
+pub fn Plan.skip(mut p: Plan, segment: u64) {
+    if segment >= p.len() { return }
+    p.failed(segment)
+    p.forget(segment)
+    let _ = p.skipped.insert(segment)
+}
+
+pub fn Plan.is_skipped(p: Plan, segment: u64) -> bool { p.skipped.contains(segment) }
+
 pub fn Plan.switch_track(mut p: Plan) {
     p.stored = Vec.filled(p.len(), .None)
     p.count = 0
     p.bytes = 0
     p.in_flight.clear()
+    p.skipped = std.Set.new()
     p.sampled_bytes = 0
     p.sampled_ms = 0
 }
@@ -157,7 +169,7 @@ pub fn Plan.set_budget(mut p: Plan, budget: u64) -> Vec<u32> {
     p.evict()
 }
 
-pub fn Plan.complete(p: Plan) -> bool { p.count == p.len() }
+pub fn Plan.complete(p: Plan) -> bool { p.count + p.skipped.len() >= p.len() }
 
 pub fn Plan.wait_seconds(p: Plan, position: f64, transfer_bps: u64) -> Option<f64> {
     let missing: u64 = 0
@@ -167,6 +179,7 @@ pub fn Plan.wait_seconds(p: Plan, position: f64, transfer_bps: u64) -> Option<f6
         match p.stored[i] {
             .Some(size) => ahead += size,
             .None => {
+                if p.skipped.contains(i) { continue }
                 missing += 1
                 bytes += p.estimate(i) ?? 0
             },
@@ -234,7 +247,9 @@ priv fn Plan.estimate(p: Plan, segment: u64) -> Option<u64> {
     .Some(std.num.max(scale(p.sampled_bytes, p.length(segment), p.sampled_ms), 1))
 }
 
-priv fn Plan.is_missing(p: Plan, segment: u64) -> bool { p.stored[segment].is_none() && !p.in_flight.contains(segment) }
+priv fn Plan.is_missing(p: Plan, segment: u64) -> bool {
+    p.stored[segment].is_none() && !p.in_flight.contains(segment) && !p.skipped.contains(segment)
+}
 
 priv fn Plan.need_end(p: Plan) -> u64 { std.num.min(p.playhead + NEED_AHEAD, p.len()) }
 

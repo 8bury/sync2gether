@@ -31,6 +31,7 @@ const GAP_JUMP_SECS = 0.4;
 const HOLE_JUMP_SECS = 1.5;
 const HOLE_EDGE_SECS = 0.25;
 const AHEAD_SEGMENTS = 64;
+const EMPTY_IN_A_ROW = 3;
 
 export function mediaSourceCtor() {
   if (typeof window === "undefined") return null;
@@ -450,10 +451,45 @@ export class MseController {
     this.failures.set(segment, failures);
     try { this.plan?.failed(segment); } catch {}
     if (failures > MAX_SEGMENT_RETRIES) {
-      this.fail("Quem abriu a sala não conseguiu preparar este trecho do filme.", true);
+      this.emptySegment(segment);
       return;
     }
     this.pump();
+  }
+
+  emptySegment(segment) {
+    try { this.plan?.skip(segment); } catch {}
+    this.failures.delete(segment);
+    this.reading.delete(segment);
+    this.queuedAppend.delete(segment);
+    this.inFlightSince.delete(segment);
+    if (this.emptyRun()) {
+      this.fail("Quem abriu a sala não conseguiu preparar esta parte do filme.", true);
+      return;
+    }
+    this.pump();
+  }
+
+  emptyRun() {
+    if (!this.plan) return true;
+    const base = this.plan.segment_at(this.playheadSeconds());
+    for (let i = 0; i < EMPTY_IN_A_ROW; i++) {
+      if (!this.plan.is_skipped(base + i)) return false;
+    }
+    return true;
+  }
+
+  crossHole() {
+    if (this.closed || !this.plan || !this.segments) return;
+    const cur = Number(this.video.currentTime) || 0;
+    const base = this.plan.segment_at(cur);
+    if (!this.plan.is_skipped(base)) return;
+    const next = base + 1;
+    if (!this.isFed(next)) return;
+    const info = this.segments[next];
+    const start = info.startMs / 1000;
+    if (!(start > cur)) return;
+    try { this.video.currentTime = start + 0.01; } catch {}
   }
 
   indexArrived(payload) {
@@ -1233,6 +1269,7 @@ export class MseController {
     }
     this.schedule();
     this.feed();
+    this.crossHole();
     this.nudgeGap();
     this.evictBehindPlayhead();
     this.maybeEnd();

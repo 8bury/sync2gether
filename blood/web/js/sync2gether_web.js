@@ -371,6 +371,8 @@ export class MseDownloadPlan extends Held {
   hydrate(segment, bytes) { return this.received(segment, bytes); }
   forget(segment) { this.ask("forget", { segment }); }
   failed(segment) { this.ask("failed", { segment }); }
+  skip(segment) { this.ask("skip", { segment }); }
+  is_skipped(segment) { return this.flag("is_skipped", { segment }); }
   cancel() { this.ask("cancel"); }
   switch_track() { this.ask("switch_track"); }
   set_budget(budget) { return numbers(this.bytes("set_budget", { budget: whole(budget) })); }

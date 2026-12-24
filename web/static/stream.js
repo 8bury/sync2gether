@@ -1,7 +1,7 @@
 import { WebStreamClient } from "./pkg/sync2gether_web.js";
 import { MseController, isMseSupported } from "./mse.js";
 import { SegmentStore, memoryBudget } from "./segment-store.js";
-import { ICE_SERVERS, RTC_LABEL as LABEL, waitIceGathered } from "./ui.js";
+import { ICE_SERVERS, RTC_LABEL as LABEL, speedText, waitIceGathered } from "./ui.js";
 
 const GATHER_MS = 4000;
 const ANSWER_MS = 20000;
@@ -30,11 +30,6 @@ let listening = false;
 function mimeFor(name) {
   const extension = (name.split(".").pop() || "").toLowerCase();
   return MIME[extension] || "video/mp4";
-}
-
-function waitText(seconds) {
-  const minutes = Math.max(1, Math.ceil(seconds / 60));
-  return minutes === 1 ? "1 minuto" : `${minutes} minutos`;
 }
 
 function simpleHash(text) {
@@ -150,7 +145,7 @@ function onServiceWorkerMessage(event) {
 
 async function serviceWorker() {
   if (!("serviceWorker" in navigator)) {
-    throw new Error("Este navegador não permite streaming nesta página. Use sua cópia do filme ou o app.");
+    throw new Error("Este navegador não consegue receber o filme nesta página. Use o app ou o seu arquivo.");
   }
   if (!listening) {
     listening = true;
@@ -169,7 +164,7 @@ async function serviceWorker() {
   let onController = null;
   try {
     await new Promise((resolve, reject) => {
-      timer = setTimeout(() => reject(new Error("Não foi possível preparar o streaming nesta aba. Recarregue a página e tente de novo.")), 5000);
+      timer = setTimeout(() => reject(new Error("Não foi possível preparar esta aba. Recarregue a página e tente de novo.")), 5000);
       onController = () => resolve();
       navigator.serviceWorker.addEventListener("controllerchange", onController);
     });
@@ -245,7 +240,7 @@ class Stream {
     } catch {}
     try {
       const sent = await this.negotiate(streamId());
-      if (!sent) throw new Error("O anfitrião não está oferecendo streaming agora.");
+      if (!sent) throw new Error("Quem abriu a sala não está enviando o filme agora.");
     } catch (error) {
       this.fail(String(error && error.message || error), true);
     }
@@ -404,7 +399,7 @@ class Stream {
     if (this.reconnectAttempts >= MAX_RECONNECTS) {
       this.closeTransport();
       this.phase = "reconnect-failed";
-      this.error = "Não foi possível reconectar ao anfitrião. O vídeo continua com o que já foi baixado. Quando a sala reconectar, o streaming tentará novamente.";
+      this.error = "Não foi possível reconectar. O filme segue com o que já chegou.";
       this.ask();
       return;
     }
@@ -488,7 +483,7 @@ class Stream {
   stopped(ended) {
     if (this.closed || this.phase === "failed") return;
     if (ended) {
-      this.fail("O anfitrião encerrou o streaming.", false);
+      this.fail("Quem abriu a sala parou de enviar o filme.", false);
       return;
     }
     const recovering = this.phase === "reconnecting"
@@ -499,7 +494,7 @@ class Stream {
       this.scheduleReconnect("host refused the offer");
       return;
     }
-    this.fail("O anfitrião encerrou o streaming.", false);
+    this.fail("Quem abriu a sala parou de enviar o filme.", false);
   }
 
   async accept(answer) {
@@ -533,7 +528,7 @@ class Stream {
       await pc.setRemoteDescription({ type: "answer", sdp: answer.sdp });
     } catch {
       if (!this.closed && gen === this.transportGen) {
-        this.fail("A resposta de streaming do anfitrião não pôde ser usada.", true);
+        this.fail("A resposta de quem abriu a sala não pôde ser usada.", true);
       }
       return;
     }
@@ -556,7 +551,7 @@ class Stream {
     this.pending = [];
     if (answer.mse) {
       if (!isMseSupported(answer.mse.mime)) {
-        throw new Error("Este navegador não suporta o codec de vídeo deste arquivo. Use o app de desktop.");
+        throw new Error("Este navegador não toca o vídeo deste arquivo. Use o app.");
       }
       const store = await this.openStore(answer);
       if (this.closed || this.phase === "failed") {
@@ -922,35 +917,30 @@ class Stream {
     switch (this.phase) {
       case "preparing":
       case "negotiating":
-        return "Pedindo o streaming ao anfitrião…";
+        return "Pedindo o filme…";
       case "connecting":
-        return "Conectando direto ao computador do anfitrião…";
+        return "Conectando a quem abriu a sala…";
       case "reconnecting":
-        return this.started
-          ? "Reconectando ao computador do anfitrião… o vídeo continua a partir do cache."
-          : "Reconectando ao computador do anfitrião…";
-      case "reconnect-failed":
-        return this.error || "Não foi possível reconectar ao anfitrião. O vídeo continua com o que já foi baixado.";
+        return this.started ? "Reconectando. O filme segue com o que já chegou." : "Reconectando…";
       case "streaming": {
-        const mbps = (this.bps / 1e6).toFixed(1);
-        if (this.mse) {
-          if (!this.started) return "Preparando o fluxo de vídeo e áudio…";
-          const summary = this.mse.summary();
-          if (summary && summary.complete) return "Streaming adaptado: filme inteiro baixado.";
-          const percent = summary ? summary.percent : 0;
-          const text = `Streaming adaptado (${mbps} Mbit/s, ${percent}% baixado)`;
-          const wait = summary ? summary.waitSeconds : null;
-          if (wait === Infinity) return `${text}. A conexão está mais lenta que o filme e pode travar.`;
-          if (wait !== null && wait >= WAIT_NOTICE_SECS) {
-            return `${text}. A conexão está mais lenta que o filme: pausar por ${waitText(wait)} evita travar.`;
-          }
-          return text;
-        }
-        return this.started ? `Streaming direto do anfitrião (${mbps} Mbit/s).` : "Recebendo a lista de blocos…";
+        const speed = speedText(this.bps);
+        if (!this.started) return "Preparando o filme…";
+        if (!this.mse) return speed ? `Recebendo a ${speed}` : "Recebendo o filme";
+        const summary = this.mse.summary();
+        if (summary?.complete) return "O filme inteiro já chegou";
+        return `${summary?.percent || 0}% recebido${speed ? `, a ${speed}` : ""}`;
       }
       default:
-        return this.error || "Streaming encerrado.";
+        return this.error || "";
     }
+  }
+
+  advice() {
+    const summary = this.started && this.phase === "streaming" ? this.mse?.summary() : null;
+    const wait = summary && !summary.complete ? summary.waitSeconds : null;
+    if (wait === null || wait === undefined || wait < WAIT_NOTICE_SECS) return "";
+    const help = wait === Infinity ? "Ele pode parar para carregar." : `Esperar uns ${Math.max(1, Math.ceil(wait / 60))} min evita pausas.`;
+    return `A sua conexão é mais lenta que este filme. ${help}`;
   }
 
   finalProgress() {
@@ -1048,7 +1038,7 @@ class Stream {
     this.purgeStore = Boolean(purge);
     if (this.phase !== "failed") {
       this.phase = "failed";
-      this.error = "Streaming encerrado.";
+      this.error = "";
       this.guest.stop_stream(this.now());
       if (this.started) this.player.unload(this.guest.generation());
     }

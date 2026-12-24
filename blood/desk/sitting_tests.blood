@@ -1,0 +1,186 @@
+namespace desk
+
+priv fn sitting(id: u64, name: str, position: f64) -> Sitting {
+    Sitting { id, name: name.clone(), files: ["/films/${name}"], position, duration: 6000.0, day: 20_000, people: ["Ana"] }
+}
+
+priv fn on_disk(name: str) -> FoundFile { FoundFile { path: "/films/${name}", name: name.clone(), stamp: Stamp { bytes: 4096, modified: 1 } } }
+
+priv fn last_search(d: Desk) -> (u64, EpisodeSource) {
+    let found: (u64, EpisodeSource) = (0, .Files)
+    for job in d.files { if job is .FindEpisodes { scan, source } { found = (scan, source.clone()) } }
+    found
+}
+
+priv fn opens(d: Desk) -> Option<str> {
+    let last: Option<str> = .None
+    for job in d.files { if job is .Identify { path, .. } { last = path.clone() } }
+    last
+}
+
+priv fn load_film(mut d: Desk, name: str) {
+    let generation = d.generation
+    d.filed(.Selected { generation, name: name.clone() })
+    d.filed(.Identified { generation, file: Identified { path: "/films/${name}", media: room.Media { hash: "a".repeat(64), bytes: 4096 }, hashes: [] } })
+}
+
+priv fn plays(mut d: Desk, position: f64, ended: bool) {
+    let status = room.PlayerStatus { generation: d.generation, loaded: true, paused: true, position, duration: 6000.0, ended, measured_ms: d.now }
+    d.played(.Status { playing: Playing { status } })
+    d.heartbeat()
+}
+
+priv const RELAY: str = "relay.example.com:7843"
+
+priv fn chosen(name: str) -> Desk {
+    let d = Desk.new(.En, 7)
+    d.command(.ChooseFilm(RELAY))
+    d.filed(.Found { scan: last_search(d).0, wanted: .None, files: [on_disk(name)] })
+    load_film(mut d, name)
+    d
+}
+
+test "choosing a film opens the room by itself" {
+    let d = Desk.new(.En, 7)
+    d.command(.ChooseFilm(RELAY))
+    assert d.view.choosing && d.view.role is .Local && d.lines.is_empty()
+    let (scan, source) = last_search(d)
+    assert source is .Film
+    d.filed(.Found { scan, wanted: .None, files: [on_disk("aurora.mkv")] })
+    assert !d.view.choosing && d.view.role is .Host && d.view.internet
+    assert d.lines.any { line => line is .Start(.Internet { .. }) }
+    assert opens(d) == .Some("/films/aurora.mkv")
+}
+
+test "closing the picker opens nothing" {
+    let d = Desk.new(.En, 7)
+    d.command(.ChooseFilm(RELAY))
+    d.filed(.Found { scan: last_search(d).0, wanted: .None, files: [] })
+    assert !d.view.choosing && d.view.role is .Local && d.lines.is_empty()
+    d.command(.ChooseFilm(RELAY))
+    assert d.view.choosing
+}
+
+test "several files become the queue of the new room" {
+    let d = Desk.new(.En, 7)
+    d.command(.ChooseFilm(RELAY))
+    d.filed(.Found { scan: last_search(d).0, wanted: .None, files: [on_disk("e1.mkv"), on_disk("e2.mkv")] })
+    assert d.view.role is .Host && d.host.episodes.entries.len() == 2
+    assert opens(d) == .Some("/films/e1.mkv")
+}
+
+test "the host alone may start before anyone arrives" {
+    let d = chosen("aurora.mkv")
+    plays(mut d, 0.0, false)
+    d.refresh()
+    assert d.view.matched && d.view.ready && !d.view.connected
+    d.command(.Control(.Play))
+    d.refresh()
+    assert d.view.watching && d.view.preparing
+}
+
+test "leaving a film halfway keeps the minute and the people" {
+    let d = chosen("aurora.mkv")
+    d.view.today = 20_100
+    d.heard(.Connected { who: 1, name: "Ana" })
+    plays(mut d, 754.0, false)
+    d.command(.Leave)
+    assert d.view.sittings.len() == 1
+    let kept = d.view.sittings[0].clone()
+    assert kept.name == "aurora.mkv" && kept.position == 754.0 && kept.people == ["Ana"] && kept.day == 20_100
+    assert d.files.any { job => job is .SaveSittings(all) && all.len() == 1 }
+}
+
+test "a film barely started or already over leaves nothing behind" {
+    let barely = chosen("aurora.mkv")
+    plays(mut barely, 20.0, false)
+    barely.command(.Leave)
+    assert barely.view.sittings.is_empty()
+    let over = chosen("aurora.mkv")
+    over.view.sittings = [sitting(4, "other.mkv", 900.0)]
+    plays(mut over, 700.0, false)
+    over.now += 20_000.0
+    plays(mut over, 720.0, false)
+    assert over.view.sittings.len() == 2
+    plays(mut over, 6000.0, true)
+    over.command(.Leave)
+    assert over.view.sittings.len() == 1 && over.view.sittings[0].id == 4
+}
+
+test "a finished episode points to the next one" {
+    let series = Sitting { files: ["/films/e1.mkv", "/films/e2.mkv"], ..sitting(1, "e1.mkv", 5990.0) }
+    let next = series.left_off() ?? sitting(0, "", 0.0)
+    assert next.name == "e2.mkv" && next.at == 1 && next.position == 0.0
+    assert Sitting { at: 1, ..series.clone() }.left_off().is_none()
+    let old: Vec<Sitting> = []
+    for i in 2..8u64 { old.push(sitting(i, "film ${i}.mkv", 100.0)) }
+    let kept = kept_sittings(old, series)
+    assert kept.len() == MAX_SITTINGS && kept[0].id == 1 && kept[1].id == 2
+}
+
+test "continuing opens a new room at the same minute" {
+    let d = Desk.new(.En, 7)
+    d.use_sittings([sitting(3, "aurora.mkv", 4360.0), sitting(5, "tide.mkv", 900.0)])
+    d.command(.ContinueSitting { id: 3, relay: RELAY })
+    let (scan, source) = last_search(d)
+    assert source is .Paths(paths) && paths == ["/films/aurora.mkv"]
+    d.filed(.Found { scan, wanted: .None, files: [on_disk("aurora.mkv")] })
+    assert d.view.role is .Host && d.view.internet
+    load_film(mut d, "aurora.mkv")
+    d.player.clear()
+    plays(mut d, 0.0, false)
+    assert d.view.resumed_from == .Some(4360.0)
+    assert d.host.snapshot is .Some(state) && state.position == 4360.0
+    plays(mut d, 4500.0, false)
+    d.command(.Leave)
+    assert d.view.sittings.len() == 2 && d.view.sittings[0].id == 3 && d.view.sittings[0].position == 4500.0
+    assert d.view.resumed_from.is_none()
+}
+
+test "a film that moved is asked for again and keeps the minute" {
+    let d = Desk.new(.En, 7)
+    d.use_sittings([sitting(3, "aurora.mkv", 4360.0)])
+    d.command(.ContinueSitting { id: 3, relay: RELAY })
+    d.filed(.NotFound { scan: last_search(d).0, fault: .NoReadableVideos })
+    let (scan, source) = last_search(d)
+    assert source is .Moved(name) && name == "aurora.mkv"
+    assert d.view.choosing && d.view.error.is_none()
+    d.filed(.Found { scan, wanted: .None, files: [on_disk("moved.mkv")] })
+    load_film(mut d, "moved.mkv")
+    plays(mut d, 0.0, false)
+    assert d.view.resumed_from == .Some(4360.0)
+    plays(mut d, 4400.0, false)
+    d.command(.Leave)
+    assert d.view.sittings.len() == 1 && d.view.sittings[0].files == ["/films/moved.mkv"]
+}
+
+test "continuing a series keeps its order and its episode" {
+    let d = Desk.new(.En, 7)
+    d.use_sittings([Sitting { files: ["/films/e1.mkv", "/films/e2.mkv", "/films/e3.mkv"], at: 1, ..sitting(2, "e2.mkv", 300.0) }])
+    d.command(.ContinueSitting { id: 2, relay: RELAY })
+    d.filed(.Found { scan: last_search(d).0, wanted: .None, files: [on_disk("e2.mkv"), on_disk("e3.mkv")] })
+    assert d.host.episodes.entries.len() == 2
+    assert opens(d) == .Some("/films/e2.mkv")
+}
+
+test "a session is removed from the list only when asked" {
+    let d = Desk.new(.En, 7)
+    d.use_sittings([sitting(1, "a.mkv", 100.0), sitting(2, "b.mkv", 100.0)])
+    d.command(.ForgetSitting(1))
+    assert d.view.sittings.len() == 1 && d.view.sittings[0].id == 2
+    assert d.files.any { job => job is .SaveSittings(all) && all.len() == 1 }
+}
+
+test "a guest asks for the film as soon as the host has it" {
+    let d = Desk.new(.En, 7)
+    d.command(.JoinCode { relay: RELAY, code: "4821-gato-lua" })
+    d.heard(.Connected { who: net.HOST, name: "Ana" })
+    let host = room.Host.new(0.0, 0.0)
+    host.presence.media = .Some(room.Media { hash: "a".repeat(64), bytes: 4096 })
+    host.presence.webrtc_stream = true
+    host.session.state.host = room.Presence { ready: true, ..host.presence.clone() }
+    d.guest.snapshot = .Some(host.session.state.clone())
+    d.tick([])
+    assert d.view.stream.active
+    assert d.streams.any { order => order is .Offer { .. } }
+}

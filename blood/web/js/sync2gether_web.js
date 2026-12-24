@@ -270,7 +270,7 @@ export class WebHost extends Room {
   stream_over(id, now) { this.ask("stream_over", { id: whole(id), now }); }
   stop_stream(id, now) { this.ask("stop_stream", { id: whole(id), now }); }
   end_stream(now) { this.ask("end_stream", { now }); }
-  invite_stream(invited, now) { this.ask("invite_stream", { invited: Boolean(invited), now }); }
+  set_name(name, now) { this.ask("set_name", { name: String(name), now }); }
 }
 
 export class FileHasher extends Held {

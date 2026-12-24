@@ -42,13 +42,11 @@ priv fn page(a: App, mut v: ui.View<Msg>, wide: f32, high: f32, c: Palette) {
     let gutter: f32 = if wide < 860.0 { 16.0 } else { 28.0 }
     let short = high < 560.0
     let body = a.body()
-    let sticky = (v.height() < 600.0 || (queued(a.view) && v.height() < 760.0)) && body == Body.Preparation && a.view.join_request.is_none()
     let top: f32 = if short { 48.0 } else { 64.0 }
-    let foot: f32 = if sticky { 132.0 } else { 0.0 }
     let inner = Room { width: wide - gutter * 2.0, window_w: wide, window_h: high }
     let side = v.style(ui.Style { pad: ui.Insets.xy(gutter, 0.0) })
-    let floor: f32 = std.num.max<f32>(high - top - foot, 0.0)
-    v.row("header", ui.Box { style: side, w: .Fill, h: pt(top), align: .Center, gap: 4.0 }) { mut v => header(a, mut v, body, inner, c) }
+    let floor: f32 = std.num.max<f32>(high - top, 0.0)
+    v.row("header", ui.Box { style: side, w: .Fill, h: pt(top), align: .Center, gap: 4.0 }) { mut v => header(a, mut v, body, c) }
     v.scroll("page", ui.Box { w: .Fill, h: pt(floor) }) { mut v =>
         let pad = v.style(ui.Style { pad: ui.Insets { left: gutter, right: gutter, top: 0.0, bottom: if short { 8.0 } else { gutter } } })
         v.col("body", ui.Box { style: pad, w: .Fill, h: .Hug, min_h: floor, align: .Center, justify: .Center }) { mut v =>
@@ -56,14 +54,10 @@ priv fn page(a: App, mut v: ui.View<Msg>, wide: f32, high: f32, c: Palette) {
                 .Home => home(a, mut v, inner, c),
                 .Join => join(a, mut v, inner, c),
                 .Browse => browse(a, mut v, inner.narrow(640.0), c),
-                .Room => waiting_room(a, mut v, inner.narrow(760.0), c),
                 .Connecting => connecting(a, mut v, inner.narrow(460.0), c),
-                .Preparation => preparation(a, mut v, inner.narrow(1120.0), sticky, c),
+                .Lobby => lobby(a, mut v, inner.narrow(680.0), c),
             }
         }
-    }
-    if sticky {
-        v.col("foot", ui.Box { style: side, w: .Fill, h: pt(foot), align: .Center, justify: .Center, gap: 10.0 }) { mut v => start_action(a, mut v, inner.narrow(680.0), c) }
     }
 }
 
@@ -77,7 +71,7 @@ priv fn leave_label(t: words.Strings, role: desk.Role) -> str {
     }
 }
 
-priv fn header(a: App, mut v: ui.View<Msg>, body: Body, r: Room, c: Palette) {
+priv fn header(a: App, mut v: ui.View<Msg>, body: Body, c: Palette) {
     let t = a.text()
     if body == Body.Home {
         v.row("brand", ui.Box { w: .Hug, h: .Hug, gap: 9.0, align: .Center }) { mut v =>
@@ -93,19 +87,7 @@ priv fn header(a: App, mut v: ui.View<Msg>, body: Body, r: Room, c: Palette) {
         button(mut v, "back", Button { kind: .Ghost, label, scale: .Small, lead: .Some(.ChevronLeft) }, c, .Back)
     }
     v.spacer("gap", .Fill, pt(1.0))
-    if r.width >= 600.0 && body == Body.Preparation && a.view.internet && a.view.room_code is .Some(code) { room_chip(a, mut v, code, c) }
     icon_button(mut v, "settings", .Gear, t.settings.title, 36.0, 17.0, c, .Open(.Settings))
-}
-
-priv fn room_chip(a: App, mut v: ui.View<Msg>, code: str, c: Palette) {
-    let t = a.text()
-    let shown = if a.was_copied(code) { t.common.copied } else { code }
-    quiet_text(mut v, "chip", shown, words.fill(t.settings.copy_room_code, code), mono(13.0), 10.0, c, .Copy(code.clone()))
-}
-
-priv fn copy_button(a: App, mut v: ui.View<Msg>, key: str, label: str, value: str, scale: Scale, c: Palette) {
-    let done = a.was_copied(value)
-    button(mut v, key, Button { kind: .Secondary, label: if done { a.text().common.copied } else { label }, scale, lead: .Some(if done { Glyph.Check } else { Glyph.Copy }) }, c, .Copy(value.clone()))
 }
 
 priv fn heading(mut v: ui.View<Msg>, key: str, words: str, size: f32, width: f32, c: Palette) {

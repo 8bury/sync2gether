@@ -2,6 +2,7 @@ namespace app
 
 pub shareable extern service Assets {
     priv fn font(which: i32, mut path: [u8]) -> i32 = "s2g_app_font"
+    priv fn today() -> i64 = "s2g_app_today"
 }
 
 pub const WIDTH: f32 = 960.0

@@ -18,6 +18,7 @@ sleep 0.5
 node "$here/page.mjs" "$out/page" "$here/saved/page.json" "$root/.cache/clips" "$out/compare" &
 calls=$!
 status=0
+node "$here/sittings.mjs" "$out/page" || status=1
 node "$here/pages.mjs" "$out/page" "$here/saved/room.json" "ws://127.0.0.1:$port/relay" || status=1
 wait $calls || status=1
 exit $status

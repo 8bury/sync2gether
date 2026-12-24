@@ -89,6 +89,8 @@ pub fn Session.any_buffering(s: Session) -> bool {
     s.state.host.buffering || s.seats.any { seat => seat.joined && standing(s, seat) == .Stuck }
 }
 
+pub fn Session.can_play(s: Session) -> bool { host_fine(s) }
+
 pub fn Session.ready(s: Session) -> bool { host_fine(s) && all_joined(s, .Fine) }
 
 pub fn Session.position(s: Session, now: f64) -> f64 { s.state.position_at(now) }
@@ -138,7 +140,7 @@ pub fn Session.apply(mut s: Session, command: Control, now: f64) -> bool {
         .None => !s.state.paused || s.state.waiting_buffer,
     }
     s.state.position = match command {
-        .Seek(target) => target.min(s.state.host.duration),
+        .Seek(target) => target.min((s.state.host.duration - END_SLACK).max(0.0)),
         .Play | .Pause => position,
     }
     s.state.host_ms = now

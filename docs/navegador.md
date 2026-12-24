@@ -1,109 +1,73 @@
-# Navegador (anfitrião e convidado)
+# Navegador
 
-É possível usar o sync2gether pelo navegador sem instalar o app: tanto para
-**entrar como convidado** (com link ou código) quanto para **criar uma sala
-como anfitrião**. Nos dois casos, o convidado no navegador pode assistir com a
-**própria cópia** ou receber o arquivo por **streaming P2P direto (WebRTC)**
-sem passar vídeo pelo servidor relay.
+A página do sync2gether faz quase tudo o que o app faz, sem instalar nada: quem recebeu o
+convite assiste por ela, e também dá para abrir uma sala. O filme vai direto de um
+computador para o outro (WebRTC), sem passar pelo servidor.
 
 ## Como usar
 
-### Entrar como convidado
+### Entrar com o convite
 
-1. O anfitrião cria uma sala pela internet (no app ou no navegador) e copia o
-   código ou o link.
-2. O link tem o formato `https://sync2gether.pedrosales.dev/#4821-gato-lua`. O
-   código fica depois do `#`: o navegador nunca o envia a um servidor.
-3. O convidado abre o link e escolhe:
-   - **Usar minha cópia**: o navegador lê o arquivo local, calcula a mesma
-     identidade BLAKE3 do app e só libera a reprodução se as cópias forem
-     iguais. Também é possível selecionar vários arquivos de uma vez ou usar
-     **Escolher pasta** (oculto onde o navegador não suporta, como no iOS) para
-     conferir automaticamente uma série inteira (inclusive contra anfitriões sem
-     fila): o navegador calcula o hash sob demanda (o episódio atual primeiro e
-     no máximo os dois seguintes) e reaproveita o cache de hashes da aba;
-   - **Assistir por streaming**: disponível quando o anfitrião está no app de
-     desktop ou no navegador com arquivo compatível; o navegador conecta direto
-     por WebRTC e recebe o arquivo em blocos verificados (ou segmentos fMP4 via
-     MSE no caso de MKV).
-4. Com tudo conferido, os dois continuam na preparação até alguém clicar em
-   **Começar a assistir**; qualquer um pode começar, e os dois entram no player
-   juntos.
-5. Play, pause, buscas e troca de episódio seguem o anfitrião, como no app.
-   Quando o anfitrião tem uma fila de episódios, a página exibe a lista
-   **Episódios** na preparação e no painel da sala (com o episódio atual
-   destacado, o estado da cópia local e salto por clique), botões de episódio
-   anterior e próximo nos controles e um cartão de contagem regressiva ao fim de
-   cada episódio (**Assistir agora** ou **Cancelar**) que permanece visível em
-   tela cheia e com os controles ocultos. Durante a troca, o player mostra
-   **Carregando o próximo episódio…**, ativa a cópia local pronta sem precisar
-   clicar ou acompanha o anfitrião automaticamente no streaming (mantendo a
-   faixa de áudio e a legenda embutida equivalentes por idioma/nome e limpando o
-   cache do episódio anterior somente após o novo episódio ser confirmado). Se
-   faltar a cópia local do episódio atual fora do streaming, a página oferece
-   **Escolher meu arquivo** e **Assistir por streaming**. O anfitrião pelo
-   navegador ainda não gerencia fila de episódios nesta versão.
+1. Abra o link, como `https://sync2gether.pedrosales.dev/#4821-gato-lua`. O código fica
+   depois do `#`: o navegador nunca o envia a um servidor. Sem o link, abra a página,
+   clique em **Recebi um convite** e digite o código.
+2. Diga como quer aparecer para os outros e clique em **Entrar**. A página lembra o nome
+   neste navegador.
+3. O filme começa a chegar sozinho. Quem já tem o mesmo arquivo pode clicar em **Já tenho
+   este arquivo**: o navegador compara o conteúdo inteiro (BLAKE3) e só usa o arquivo se
+   for igual. Se não for, avisa e o filme continua chegando. Numa série, **Usar meus
+   arquivos** aceita vários de uma vez, e **Escolher pasta** aparece onde o navegador
+   permite; a página confere o episódio atual e os dois seguintes.
+4. Qualquer pessoa pode clicar em **Começar** e, depois, pausar, continuar, saltar e trocar
+   de episódio. Quem entra com o filme em andamento vai direto para o ponto atual.
 
-Também é possível abrir a página sem link e colar o código.
+Os círculos mostram quem está na sala. Durante o filme eles ficam no canto superior direito
+e abrem o painel com as pessoas, o filme e os episódios. Se a conexão cair, o player fica
+aberto enquanto a página volta para a sala. Quando quem abriu encerra, aparece **Esta sala
+já acabou**; o mesmo acontece ao abrir um convite antigo.
 
-O streaming sempre parte de quem vai receber. O anfitrião, no app ou no
-navegador, vê **Enviando o filme para** com o nome da pessoa e pode usar
-**Convidar para assistir por streaming**: o convite aparece na página do
-convidado e o envio só começa quando ele aceitar. Os dois lados têm **Parar
-streaming**, na preparação e no painel da sala; depois de parar, a página não
-reconecta sozinha e os dois voltam à preparação.
+Se quem abriu a sala tem uma fila de episódios, há botões de episódio anterior e próximo e
+um cartão com contagem ao fim de cada um (**Assistir agora** ou **Cancelar**). O próximo
+episódio chega sozinho, com a faixa de áudio e a legenda embutida equivalentes, e o cache do
+anterior só é apagado depois que o novo está confirmado.
 
-**Trocar arquivo**, no painel da sala, pausa a sessão e abre a escolha do
-arquivo. Cancelar a escolha, ou clicar em **Voltar ao filme**, retorna ao
-player. Uma queda da conexão mantém o player aberto enquanto a página
-reconecta. **Sair da sala** e **Encerrar sala** pedem confirmação quando a outra
-pessoa está conectada e voltam à tela inicial.
+### Abrir uma sala
 
-### Criar sala pelo navegador (anfitrião)
+1. Clique em **Escolher o filme**. A sala é criada na hora, e **Copiar convite** copia o
+   link. O convite vale para o app e para o navegador, para até 8 pessoas.
+2. O filme sai desta aba: **deixe-a aberta e à vista**. Navegadores reduzem a atividade de
+   abas escondidas; o envio usa os eventos do canal de dados e um Worker (`ticker.js`), mas
+   isso não garante a mesma velocidade.
+3. **Trocar filme** mantém a sala e as pessoas. Ao fim do filme, **Escolher outro** também.
+   Escolher vários episódios pela página ainda não é possível.
 
-1. Abra a página e clique em **Criar sala**. O navegador abre uma conexão de
-   controle por WebSocket com o relay, gera o código da sala (com as duas
-   palavras sorteadas localmente) e exibe os botões **Copiar código** e
-   **Copiar link**.
-2. Escolha a sua cópia local do filme. O convidado pode entrar pelo app de
-   desktop ou pelo navegador, tanto com a própria cópia quanto por **streaming
-   P2P direto via WebRTC**.
-3. Assim que as duas cópias forem conferidas (ou o streaming estiver conectado)
-   e os relógios estiverem prontos, clique em **Começar a assistir** para
-   preparar os dois players e agendar o início em conjunto.
-4. **Limites do anfitrião no navegador**:
-   - A aba do anfitrião precisa permanecer aberta e visível enquanto a sala e o
-     streaming estiverem ativos. Navegadores reduzem a atividade de abas em
-     segundo plano; o envio é guiado pelos eventos do canal de dados WebRTC
-     (`onmessage` e `bufferedamountlow`) e por um Worker (`ticker.js`), mas a
-     página avisa se a aba for ocultada durante o streaming.
-   - **Formatos no streaming a partir do navegador**: arquivos que o navegador
-     toca diretamente (MP4 com H.264/VP9/AV1 e AAC/Opus/MP3, WebM) são enviados
-     em blocos verificados pela mesma tabela BLAKE3 do app. Para **MKV** com
-     vídeo H.264/HEVC e áudio AAC, Opus ou MP3, um Worker em WebAssembly
-     reempacota os trechos sob demanda para fMP4 (MSE) sem recodificar vídeo e
-     com escolha de faixa de áudio. Áudio **AC-3, E-AC-3 e DTS** exige
-     decodificador e não é suportado quando o anfitrião está no navegador (a
-     página avisa claramente para usar o app de desktop como anfitrião ou um
-     arquivo compatível).
-   - **Convidado no app de desktop**: como o app de desktop também usa WebRTC
-     para o streaming P2P, um convidado no app pode assistir tanto com a própria
-     cópia quanto recebendo o arquivo por streaming direto do navegador
-     anfitrião em blocos verificados por BLAKE3 (desde que o navegador consiga
-     abrir o arquivo local para leitura e hash).
-   - O servidor relay publicado precisa estar atualizado com suporte a `Host`,
-     `Accept` e `Alive` por WebSocket.
+A página guarda as **Últimas sessões** como o app: as cinco mais recentes, com o filme, onde
+parou, o dia e os nomes, só no `localStorage` deste navegador. Ela não consegue reabrir o
+arquivo sozinha, então **Continuar** pede para escolhê-lo de novo e abre uma sala nova no
+minuto certo. O **X** tira a entrada da lista.
+
+O que cada pessoa recebe depende do arquivo:
+
+- **MP4 (H.264, VP9 ou AV1 com AAC, Opus ou MP3) e WebM** são enviados como estão, em blocos
+  conferidos por BLAKE3, para navegadores e para o app.
+- **MKV com vídeo H.264 ou HEVC e áudio AAC, Opus ou MP3** é reempacotado por um Worker em
+  WebAssembly, sem recodificar o vídeo e com escolha da faixa de áudio.
+- **Áudio AC-3, E-AC-3 e DTS** precisa de um decodificador que o navegador não tem. A página
+  avisa para abrir a sala pelo app ou escolher outro arquivo.
+
+Quem está na sala consegue ver o IP dos outros, porque o filme vai de um computador para o
+outro. A página diz isso antes de entrar e antes de convidar.
 
 ## O que funciona no navegador
 
 A reprodução usa o `<video>` do navegador, sem decodificação própria:
 
-- **Com a própria cópia do convidado**, funcionam os formatos que o navegador toca
+- **Com o próprio arquivo**, funcionam os formatos que o navegador toca
   nativamente: em geral **MP4 com H.264 e AAC** e **WebM com VP8/VP9/AV1 e
   Opus**. Áudio **AC-3, E-AC-3 e DTS** não toca direto na maioria dos
   navegadores; a página avisa quando percebe que o áudio não está sendo
   decodificado.
-- **Por streaming P2P direto**, formatos nativos de faixa única (como MP4 com
+- **Recebendo da sala**, formatos nativos de faixa única (como MP4 com
   H.264 e AAC ou WebM com VP8/VP9/AV1 e Opus) continuam usando o envio direto do
   arquivo original em blocos verificados por BLAKE3. Para **MKV** (e outros
   contêineres como AVI, TS e FLV), áudio **AC-3, E-AC-3 ou DTS**, ou arquivos
@@ -172,8 +136,8 @@ pouca memória e 128 MiB no computador. Quando o espaço acaba, a página descar
 primeiro o que já foi assistido e nunca o trecho atual. Em reconexões WebRTC,
 trocas de rede ou suspensão em segundo plano no celular (`pagehide`/`pageshow`),
 o cache permanece em disco e a reprodução retoma sem baixar tudo de novo. Ao
-recarregar a página no modo de streaming, o navegador reconecta à sala, reinicia
-o streaming automaticamente e reaproveita o cache em disco (o navegador pode
+recarregar a página no modo de streaming, o navegador reconecta à sala, volta
+a receber o filme automaticamente e reaproveita o cache em disco (o navegador pode
 exigir um toque para ativar o som ou iniciar a reprodução por política de
 autoplay). No modo com a própria cópia, o navegador exige escolher o arquivo
 local de novo por segurança, mas um cache temporário no `sessionStorage` (nome
@@ -196,8 +160,8 @@ e a tabela de hashes também são persistidos no mesmo armazenamento em disco e
 reaproveitados em buscas e reconexões.
 
 Não há servidor TURN. Quando as duas redes bloqueiam conexão direta (NAT
-simétrico nos dois lados, por exemplo), o streaming falha com uma mensagem
-clara e a pessoa pode usar a própria cópia ou o app. O vídeo nunca passa pelo
+simétrico nos dois lados, por exemplo), a página diz que o filme não chegou, oferece
+**Tentar de novo** e aceita o arquivo da própria pessoa. O vídeo nunca passa pelo
 relay.
 
 Se o navegador bloquear o início com som, a página tenta começar sem som e
@@ -233,6 +197,9 @@ No player do navegador:
   convidado, sem caminhos de pasta; número da sala, segredo, palavras e chave de
   retomada no anfitrião) fica apenas no `sessionStorage` da aba, apagado ao sair
   ou encerrar a sala, nunca em logs ou URLs.
+- O nome da pessoa e as últimas sessões (filme, minuto, dia e nomes) ficam no
+  `localStorage` deste navegador e não são enviados. O nome é visto só por quem está na
+  mesma sala.
 - No streaming, a oferta e a resposta WebRTC (incluindo as impressões digitais
   DTLS) passam pelo canal cifrado da sala, então outro computador não consegue
   se passar pelo anfitrião. No envio direto do arquivo original, cada bloco é
@@ -303,16 +270,18 @@ firefox --headless --screenshot="$PWD/.cache/web-paused.png" --window-size=1440,
   "http://127.0.0.1:8000/?preview=paused"
 ```
 
-Os cenários disponíveis em `web/preview/` são `entry`, `connecting`, `ended`,
-`prepare`, `mkv-prepare`, `mkv-prepare-fallback`, `mkv-streaming`, `audio-menu`,
-`player`, `paused`, `reconnecting`, `buffering`, `subtitles`,
-`subtitles-menu`, `host-waiting`, `host-matched`, `host-mismatch`,
-`host-playing`, `host-streaming`, `host-streaming-playing`, `host-mkv-remux`,
-`host-mkv-unsupported`, `host-invite`, `guest-matched`, `guest-invited` e
-`guest-browser-host-stream`, com `&theme=light` ou
-`&theme=dark` opcionais. O build padrão
-(`bash scripts/build-web.sh`) e o `web/Dockerfile` nunca incluem `web/preview/`
-e ignoram `?preview=`.
+Os cenários de `web/preview/` são:
+
+- início: `entry`, `sittings`, `invite`, `join`, `connecting` e `room-over`;
+- quem abriu a sala: `host-empty`, `host-waiting`, `host-ready`, `host-resuming` e
+  `host-refused`;
+- quem entrou: `guest-choosing`, `guest-ready`, `guest-own`, `guest-different` e `episodes`;
+- filme: `player`, `panel`, `host-panel`, `paused`, `awaited`, `loading`, `reconnecting`,
+  `ended`, `guest-ended`, `countdown`, `audio-menu`, `subtitles` e `subtitles-menu`.
+
+`&theme=light` e `&theme=dark` são opcionais. O build padrão
+(`bash scripts/build-web.sh`) e o `web/Dockerfile` nunca incluem `web/preview/` e ignoram
+`?preview=`.
 
 O código fica em:
 
@@ -322,7 +291,8 @@ O código fica em:
 - `blood/web/`: as exportações para WebAssembly e o JavaScript que as carrega;
 - `web/static/`: a página, os tokens CSS gerados a partir de `blood/room/theme.blood`
   (`tokens.css`, conferidos por `scripts/check.sh`), o controlador do anfitrião
-  (`host.js`), o streaming WebRTC e MSE local do anfitrião (`host-stream.js`), a fila
+  (`host.js`), as pessoas, a sala e as últimas sessões (`people.js`, `lobby.js`,
+  `sittings.js`), o streaming WebRTC e MSE local do anfitrião (`host-stream.js`), a fila
   de episódios (`episodes.js`), o
   controlador MSE (`mse.js`), o armazenamento dos segmentos baixados
   (`segment-store.js`), o Worker de remux MKV (`remux-worker.js`), os controles e avisos
@@ -337,7 +307,10 @@ Testes:
 - `blood test page`: papéis, download, cache e protocolo do canal de dados;
 - `tests/page.sh`: a página compilada contra respostas gravadas da 0.9.0, partes de cada
   filme iguais às do app e duas páginas numa sala pelo relay (código errado, início em
-  sincronia, pausa, salto, streaming, queda e volta de cada lado);
+  sincronia, pausa, salto, filme recebido, queda e volta de cada lado), e as regras das
+  últimas sessões;
+- `tests/group.sh`: quatro páginas numa sala; em outra, arquivo próprio, arquivo diferente,
+  troca de filme, sala acabada e **Continuar** no minuto certo;
 - `tests/web.sh`: app como anfitrião de Firefox e Chrome reais, com um MKV sintético com
   duas faixas AC-3 e legendas SRT e ASS: conversão, início em sincronia, legendas, salto,
   troca de áudio e filme inteiro baixado.

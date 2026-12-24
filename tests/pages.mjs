@@ -154,14 +154,14 @@ async function scenario() {
     await until("aviso", () => host.view().notice);
     guest = new GuestPage(new page.WebGuest(code, "Beto no Chrome"));
     pages.push(guest);
-    const joined = () => host.view().connected && guest.view().connected && host.view().clock_ready && guest.view().clock_ready;
+    const joined = () => host.view().connected && guest.view().connected && host.view().guest_clock_ready && guest.view().clock_ready;
     await until("entrada", joined);
     host.act("set_loading", "filme.mkv", 10, 20);
     await until("carregando", () => guest.view().host_loading);
     const load = (page) => page.room.set_media(MEDIA.hash, MEDIA.bytes, "filme.mkv", now());
     load(host);
     load(guest);
-    const settled = () => host.view().ready && guest.view().matched && guest.view().ready && guest.view().host_ready
+    const settled = () => host.view().ready && host.view().guest_ready && guest.view().matched && guest.view().ready && guest.view().host_ready
       && !host.view().preparing && !guest.view().preparing;
     await until("prontos", settled);
     snap(notes, "prontos", host, guest);
@@ -189,8 +189,7 @@ async function scenario() {
     snap(notes, "salto", host, guest);
 
     host.act("set_stream_capability", true, true);
-    host.act("invite_stream", true);
-    await until("convite", () => guest.view().stream_invite && guest.view().host_web_remux);
+    await until("oferta do anfitrião", () => guest.view().host_web_stream && guest.view().host_web_remux);
     if (!guest.act("stream_offer", 77, SDP)) throw new Error("oferta recusada");
     await until("oferta", () => host.seen.some((c) => c.kind === "web_stream_offer" && c.id === 77 && c.sdp === SDP));
     const answer = {

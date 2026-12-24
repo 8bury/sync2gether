@@ -55,6 +55,7 @@ pub struct Desk {
     priv shelf: Shelf
     priv pages: Vec<Parcel>
     priv warmed: Option<str>
+    priv table: Table
     pub pace: Pace
     priv has_embedded: bool
     priv can_remux: bool
@@ -95,6 +96,7 @@ pub fn Desk.new(language: words.Language, seed: u64) -> Desk {
         shelf: Shelf {},
         pages: [],
         warmed: .None,
+        table: Table {},
         pace: .Full,
         has_embedded: false,
         can_remux: false,
@@ -203,6 +205,9 @@ priv fn Desk.keep_preferences(mut d: Desk) { d.files.push(FileJob.SavePreference
 
 pub fn Desk.command(mut d: Desk, command: Command) {
     match command {
+        .ChooseFilm(relay) => d.choose_film(relay),
+        .ContinueSitting { id, relay } => d.continue_sitting(id, relay),
+        .ForgetSitting(id) => d.forget_sitting(id),
         .Open => d.open(.None),
         .OpenPath(path) => d.open(.Some(path.clone())),
         .CancelOpen => d.cancel_open(),
@@ -300,4 +305,5 @@ pub fn Desk.heartbeat(mut d: Desk) {
     d.pump_hashing()
     d.warm_next()
     d.refresh()
+    d.note_sitting()
 }

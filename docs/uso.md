@@ -1,136 +1,108 @@
 # Guia de uso
 
-Salas pela internet com código, escolha dos arquivos, controles e salas na rede local ou VPN.
+Salas pela internet, convite, escolha do filme, controles e salas na rede local ou VPN.
 
 [Voltar ao README](../README.md)
 
 ## Usar o aplicativo
 
-O fluxo passa por três momentos: **sala**, **filme** e **assistir**. Na tela
-inicial ficam **Criar sala**, **Entrar com código** e **Abrir um filme sozinho**.
-As salas na rede local ficam nas opções avançadas, descritas em
-[Rede local ou VPN](#rede-local-ou-vpn).
+Uma pessoa escolhe o filme, manda o convite e as outras entram. Cabem 8 pessoas.
 
-1. O anfitrião clica em **Criar sala**. O app abre a sala no relay e mostra o
-   código, como `4821-gato-lua`, em destaque, abaixo de **Envie este código**,
-   com o botão **Copiar código**, que passa a dizer **Copiado**. Enquanto o
-   código não chega, a tela mostra **Gerando o código…**; sem contato com o
-   servidor, avisa e tenta de novo. O filme é escolhido na etapa seguinte, quando a outra
-   pessoa entrar.
-2. O anfitrião envia o código por qualquer mensageiro. O convidado abre
-   **Entrar com código**, digita o código ou cola o link da sala e clica em **Entrar** (ou Enter). Maiúsculas,
-   acentos e espaços no lugar dos hífens são aceitos. O botão só fica disponível
-   com o número e duas palavras da lista. Enquanto a sala responde, o botão
-   mostra **Entrando** e **Cancelar**, no cabeçalho, desiste da tentativa.
-   **Voltar** retorna à tela inicial.
-3. Quem acerta o código entra direto na etapa **Filme**, sem aprovação. Um
-   código errado mostra **Código incorreto** na linha abaixo do campo, mantém o
-   texto para correção e avisa o anfitrião; na terceira tentativa errada a sala
-   fecha por segurança. Há uma vaga de convidado por vez.
-4. Cada pessoa escolhe sua cópia do filme e aguarda a verificação. O botão
-   **Começar a assistir** só fica disponível quando a sessão estiver pronta;
-   qualquer participante pode iniciar, e os dois entram no player juntos. O app
-   não dá play automaticamente.
+1. Clique em **Escolher o filme**. Assim que o arquivo é escolhido, o app cria a sala e
+   mostra o filme, quem está nela e o botão **Copiar convite**.
+2. Mande o convite por qualquer mensageiro. É um link, como
+   `https://sync2gether.pedrosales.dev/#4821-gato-lua`: quem não tem o app assiste por
+   ele no navegador.
+3. No app, quem recebeu clica em **Recebi um convite**, cola o link ou digita só o código
+   (`4821-gato-lua`) e clica em **Entrar**. Maiúsculas, acentos e espaços no lugar dos
+   hífens são aceitos.
+4. Quem entra não precisa ter o arquivo: o filme começa a chegar sozinho, direto do PC de
+   quem abriu a sala. Quem já tem o mesmo arquivo pode clicar em **Já tenho este arquivo**
+   e usar o seu, o que poupa a conexão dos dois.
+5. **Começar** vale para todos, e qualquer pessoa pode clicar. Dali em diante, qualquer
+   uma pode pausar, continuar e saltar. O app não começa sozinho.
 
-Quem não tem o arquivo clica em **Assistir por streaming P2P**: o pedido parte
-sempre de quem vai receber. O anfitrião vê **Ana pediu para assistir por
-streaming** e depois **Enviando o filme para Ana**, com **Parar** ao lado; não
-é preciso aceitar. Se preferir, o anfitrião clica em **Convidar para assistir
-por streaming**: a outra pessoa vê o convite e o envio só começa quando ela
-aceitar. **Cancelar convite** desfaz. Quando a sala foi criada no navegador, o
-streaming só funciona para quem também abre o link no navegador, e o app avisa.
+Um código errado mostra **Código incorreto**, mantém o texto para correção e avisa quem
+abriu a sala; na terceira tentativa errada a sala fecha por segurança.
 
-Depois da entrada, o código da sala fica discreto no cabeçalho; um clique copia.
+### Enquanto as pessoas chegam
 
-Os dois PCs só precisam de TCP de saída para `relay.pedrosales.dev:7843`.
-As mensagens são cifradas de ponta a ponta; o relay não vê o código completo,
-os nomes dos arquivos nem os comandos. Se a conexão cair, o convidado volta
-sozinho, sem digitar o código de novo. Detalhes em [Salas pela internet e relay](relay.md).
+Cada pessoa é um círculo com a inicial do nome. O nome vem do computador e pode ser
+trocado em **Configurações → Seu nome**. Quem chega depois do começo entra direto no
+ponto em que os outros estão, sem interrompê-los.
 
-A etapa **Filme** mostra os dois arquivos lado a lado, **Você** à esquerda e a
-outra pessoa à direita; em janelas estreitas as cópias ficam empilhadas. Cada
-cópia é uma linha compacta com o estado acima e, dentro dela, o nome do arquivo
-com extensão; o app não exibe prévia do vídeo. Durante a verificação, a linha
-mostra a porcentagem ao lado do nome.
-**Escolher arquivo** fica em destaque quando falta sua cópia; depois,
-**Trocar arquivo** permanece junto ao nome. A escolha da outra pessoa não pode
-ser alterada neste PC. Entre as cópias, dois círculos resumem a comparação:
-separados enquanto esperam ou conferem, sobrepostos quando são iguais e com o
-contorno de alerta quando são diferentes.
+Abaixo do filme, quem abriu a sala tem **Trocar filme** e **Adicionar episódios**.
+Enquanto o arquivo é conferido, aparece a porcentagem com **Cancelar**, que restaura o
+arquivo anterior. Se a conexão de quem recebe for mais lenta que o filme, a tela sugere
+quantos minutos esperar para evitar pausas.
 
-O título acompanha o estado: **Escolham o mesmo filme**, **Conferindo as
-cópias**, **As cópias são diferentes**, **Quase pronto** e **Vocês têm o mesmo
-filme** (**Tudo pronto** ao assistir sozinho). O
-estado é dito uma vez, numa frase acima do botão principal. Enquanto não dá
-para começar, o botão fica desativado e diz o que falta, como **Escolha seu
-arquivo para começar** ou **Esperando o arquivo de Ana**. Com conteúdos
-diferentes, as duas cópias mostram **Conteúdo diferente** e o botão vira
-**Trocar meu arquivo**. Quando a sessão está pronta, o botão passa a ser
-**Começar a assistir**.
+O arquivo de quem clica em **Já tenho este arquivo** é comparado pelo conteúdo inteiro
+(BLAKE3 e tamanho), não pelo nome. Se for diferente, o app avisa e o filme continua
+chegando pela sala. O nome do arquivo é compartilhado dentro da sala, sem as pastas, com
+caracteres de controle substituídos e no máximo 1024 bytes.
 
-Os dois participantes veem as duas escolhas. Ao passar o mouse sobre um nome,
-a dica mostra o nome completo e **Clique para copiar**. O clique copia o nome:
-por um instante, o nome dá lugar a **✓ Nome copiado** (ou **✓ Copiado**, se
-faltar espaço); a dica passa a dizer **Copiado**. Os nomes têm rótulos acessíveis que
-distinguem seu arquivo do arquivo da outra pessoa.
-Apenas o nome é compartilhado
-dentro da sala, após a conexão autorizada, sem o caminho das pastas e sem
-incluí-lo nos anúncios de descoberta. Caracteres de controle são substituídos
-e o nome compartilhado é limitado a 1024 bytes.
+O filme vai de um computador para o outro, sem passar pelo servidor. Por isso **quem está
+na sala consegue ver o IP dos outros**; o app lembra disso antes de entrar e antes de
+convidar. As mensagens são cifradas de ponta a ponta, e o relay não vê o código completo,
+os nomes dos arquivos nem os comandos. Os PCs só precisam de TCP de saída para
+`relay.pedrosales.dev:7843`. Se duas redes não permitirem a conexão direta, a tela diz que
+o filme não chegou e oferece **Tentar de novo**; ter o próprio arquivo sempre funciona.
+Detalhes em [Salas pela internet e relay](relay.md).
 
-Os nomes ajudam a comparar escolhas; a identidade continua sendo o hash BLAKE3
-do conteúdo completo e o tamanho. Nomes diferentes podem resultar em arquivos
-iguais; nomes iguais não liberam o play quando o conteúdo é diferente.
-A verificação mostra porcentagem nos dois PCs. **Cancelar verificação** interrompe
-a leitura entre blocos, restaura o arquivo anterior e mantém a sala aberta,
-com reprodução pausada. A janela nativa de seleção tem seu próprio cancelamento.
+Quando a sala foi aberta no navegador, ou quando alguém usa uma versão anterior à 0.9.0,
+pode ser preciso ter o próprio arquivo. O app mostra **Escolher meu arquivo** nesse caso.
 
-Em janelas altas, o botão principal fica junto às cópias. O conteúdo pode ser
-rolado e, abaixo de 600 pixels de altura, a frase de estado e o botão ficam no
-rodapé, inclusive em 480 × 480. Uma solicitação de entrada recebe destaque
-antes dos arquivos. Os detalhes da conexão ficam no painel da sala, dentro do
-player.
+### Durante o filme
 
-A ação no canto superior esquerdo volta ao início em todas as etapas, inclusive
-no player, e **Esc** faz o mesmo fora do player. Nas salas,
-voltar é sair: a ação se chama **Encerrar sala** no anfitrião e **Sair da sala**
-no convidado. Com a outra pessoa conectada, o app pergunta antes (**Encerrar a
-sala?** ou **Sair da sala?**) e oferece **Continuar na sala**; sozinho na sala,
-sai na hora. A tela inicial permite continuar um filme que ficou carregado após
-sair. Esse filme não segue para outra sala: ao criar ou entrar em uma nova, a
-escolha recomeça do zero. Um filme aberto na tela inicial depois disso é
-mantido ao criar a sala.
-Durante a reprodução, o vídeo ocupa a janela sem rolagem. No canto superior
-direito, dois círculos, o nome e o estado mostram a presença: **Ana em
-sincronia** com a conexão ativa, ou **reconectando** (no anfitrião,
-**desconectado**) quando ela cai. Nesse caso, um aviso no centro do vídeo diz
-**Reconectando com Ana…** ou **Esperando Ana voltar…**, e os controles
-permanecem visíveis. Na pausa, o vídeo escurece e mostra quem pausou, como **Ana pausou** ou
-**Você pausou**, com a posição. Pausas automáticas, como a espera pelo
-carregamento ou a queda da conexão, mostram apenas **Pausado**. A linha do tempo marca a posição da outra pessoa enquanto essa
-informação estiver atualizada. A ação no canto superior esquerdo sai da sala,
-com a mesma confirmação. Um clique na presença abre um painel com
-participante, troca do filme, saída e detalhes da conexão; em janelas
-estreitas, abre uma janela sobre o vídeo. **Trocar filme** pausa a sessão e
-retorna à preparação. Sair da sala retorna ao início e deixa o arquivo
-carregado e pausado. Estatísticas não ficam permanentemente no player.
+O vídeo ocupa a janela. No canto superior direito ficam os círculos de quem está
+assistindo; um clique abre o painel com as pessoas, o convite, o filme, os episódios, as
+legendas e os detalhes da conexão. Avisos curtos dizem quem chegou, saiu, ficou para trás
+ou perdeu a conexão.
+
+Na pausa, o vídeo escurece e mostra quem pausou, como **Ana pausou**, com a posição. Se a
+internet de alguém falhar, a sala espera com **Esperando Ana…**: com duas pessoas, o tempo
+que for preciso; com três ou mais, até 4 segundos, e quem ficou para trás alcança os
+outros sozinho. Se a conexão cair, a pessoa volta sozinha, sem novo convite.
+
+No fim, a tela **Fim** mostra com quem você assistiu. Quem abriu a sala pode **Escolher
+outro** sem mandar um convite novo. Saltar para o fim leva ao último segundo.
+
+### Sair e continuar outro dia
+
+A ação no canto superior esquerdo se chama **Encerrar sala** para quem abriu e **Sair da
+sala** para os outros; fora do player, **Esc** faz o mesmo. Com mais alguém na sala, o app
+pergunta antes. Quem sai pode voltar pelo mesmo convite enquanto a sala existir.
+
+A sala acaba quando quem abriu a encerra, e o convite deixa de valer. O que fica é a lista
+**Últimas sessões**, no computador de quem abriu:
+
+- as últimas cinco, com o filme, onde parou, o dia e os nomes de quem estava. Cada grupo
+  tem a sua entrada, mesmo com o mesmo filme;
+- **Continuar** abre uma sala nova no minuto em que parou, com um convite novo. **Começar
+  do início** fica logo abaixo. Se o arquivo mudou de lugar, o app pede para escolhê-lo de
+  novo e mantém o minuto;
+- numa série, a entrada passa para o episódio seguinte quando o anterior termina. Um filme
+  visto até o fim sai da lista, e um fechado antes do primeiro minuto não entra;
+- o **X** tira a entrada da lista.
+
+A lista fica só nesse computador, em `~/.config/sync2gether/sessions.json`, com o caminho
+dos arquivos. Nada dela é enviado.
 
 ## Assistir vários episódios
 
 Para maratonar uma série sem escolher um arquivo a cada episódio, o anfitrião
-pode montar uma fila na tela de preparação. Antes de abrir qualquer vídeo,
-**Escolher vários episódios** e **Escolher pasta** aparecem junto a **Escolher
-arquivo**; depois que um arquivo já está aberto, a seção **Episódios** oferece
-**Adicionar episódios**, **Escolher pasta** e **Limpar lista**. Pela linha de
-comando, repita `--file` para cada episódio.
+pode montar uma fila. Em **Escolher o filme**, selecione vários arquivos de uma vez; com
+um arquivo já aberto, use **Adicionar episódios**. A seção **Episódios** da sala também
+oferece **Escolher pasta** e **Limpar lista**. Pela linha de comando, repita `--file` para
+cada episódio.
 
 Os arquivos adicionados de uma vez ou lidos de uma pasta são ordenados em ordem
 natural pelo nome (por exemplo, `S01E02` antes de `S01E10` e `ep 9` antes de
 `ep 10`), até o limite de 200 episódios. Apenas o anfitrião adiciona, reordena
 ou remove itens da fila; o episódio atual não pode ser removido, e **Limpar
-lista** desfaz a fila mantendo o vídeo aberto como arquivo único. Os dois
-participantes podem pular para qualquer episódio clicando na lista (na
-preparação ou no painel da sala), pelos botões de episódio anterior e próximo no
+lista** desfaz a fila mantendo o vídeo aberto como arquivo único. Todos
+podem pular para qualquer episódio clicando na lista (antes de começar ou no
+painel da sala), pelos botões de episódio anterior e próximo no
 player ou pelos atalhos **Shift+P** e **Shift+N**.
 
 Quando um episódio termina, aparece no canto inferior direito do player um
@@ -146,22 +118,21 @@ ele tem uma equivalente. Se o anfitrião compartilhou uma legenda e cada episód
 tem um arquivo `.srt` ou `.vtt` com o mesmo nome na pasta, a legenda
 compartilhada também troca sozinha.
 
-O convidado recebe a lista do anfitrião e pode assistir de duas formas:
+Quem entra recebe a lista e pode assistir de duas formas:
 
+- **Recebendo da sala:** é o normal. A cada troca de episódio, o próximo vídeo começa a
+  chegar sozinho.
 - **Com os próprios arquivos:** clica em **Usar meus arquivos** ou **Escolher
   pasta**. O app confere apenas os
   arquivos com tamanho compatível, priorizando o episódio atual e os próximos, e
   mostra o estado de cada linha (**Pronto**, **Conferindo…**, **Encontrado**,
   **Falta seu arquivo** ou **Conteúdo diferente**). Se faltar o arquivo do
-  episódio atual, um cartão em destaque oferece **Escolher meu arquivo** ao lado
-  da opção de streaming.
-- **Por streaming P2P:** quando o convidado já está assistindo por streaming, a
-  troca de episódio reinicia o envio automaticamente para o próximo vídeo, sem
-  precisar pedir o streaming de novo.
+  episódio atual e o filme não puder chegar pela sala, o botão principal vira
+  **Escolher meu arquivo**.
 
 Se a outra pessoa estiver em uma versão antiga do sync2gether sem suporte a
 fila, o anfitrião vê um aviso na seção **Episódios** e a outra pessoa escolhe
-cada episódio à mão na tela de preparação.
+cada episódio à mão.
 
 ## Rede local ou VPN
 
@@ -183,19 +154,17 @@ escolha vale até fechar o app; os argumentos `--host` e `--join` a ativam.
    ocupadas são removidas e anúncios expiram após cinco segundos. Até 128
    endereços são verificados, com 16 consultas simultâneas e prazo de 800 ms.
 4. O convidado clica em **Solicitar entrada**. O anfitrião aceita ou recusa na
-   etapa **Sala**. A solicitação expira após 60 segundos e pode ser cancelada pelo
+   tela da sala. A solicitação expira após 60 segundos e pode ser cancelada pelo
    convidado. A tela de conexão distingue **Conectando à sala…** de
    **Aguardando aprovação**; só confirma **Anfitrião encontrado** depois que
    o anfitrião recebe a solicitação. **Cancelar solicitação** sai desse fluxo.
-   Após a aprovação, o convidado passa à preparação dos arquivos.
    Há uma vaga de convidado, inclusive durante a aprovação.
-5. A preparação segue como nas salas pela internet.
-
+5. Depois da aprovação, tudo segue como nas salas pela internet.
 
 **Conectar por endereço** permite informar `IP:porta` quando a sala não aparece.
 O campo valida o IP antes de enviar e aceita Enter para solicitar entrada.
-Enquanto ninguém entra numa sala local, a etapa **Sala** do anfitrião mostra os
-endereços em destaque, cada um com **Copiar endereço**, que confirma a cópia.
+Numa sala local, a tela do anfitrião mostra os endereços, cada um com **Copiar
+endereço**, que confirma a cópia.
 IP sem porta usa 7842; IPv6 com porta usa `[IP]:porta`. A conexão manual aceita
 IPs numéricos de destino IPv4 e IPv6, sem resolver nomes. Os detalhes da sala
 mostram endereços IPv4 locais que podem ser copiados, além da porta.
@@ -279,7 +248,7 @@ podem ser exploradas na demo.
 Também é possível abrir um arquivo ou conectar por argumentos:
 
 ```sh
-sync2gether --file /caminho/filme.mkv
+sync2gether --file /caminho/filme.mkv                  # abre só neste PC
 sync2gether --internet --file /caminho/filme.mkv
 sync2gether --internet --file ep1.mkv --file ep2.mkv
 sync2gether --code 4821-gato-lua --file /caminho/filme.mkv
@@ -293,7 +262,7 @@ salas pela internet. Para testes locais, `--host 127.0.0.1:7842` abre uma sala c
 endereço, sem consultar qualquer VPN. `--join` solicita aprovação, sem código.
 Na rede local, os dois apps precisam usar o protocolo 5. O streaming P2P entre
 apps exige uma versão posterior à 0.8.4 nos dois lados; com uma versão mais
-antiga do outro lado, dá para assistir com a própria cópia de cada um.
+antiga do outro lado, cada um precisa ter o próprio arquivo.
 
 A biblioteca `libmpv.so.2` é carregada em execução. Se ela faltar, o app exibe
 um erro de instalação. A demo não precisa dela.

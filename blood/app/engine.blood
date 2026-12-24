@@ -10,6 +10,12 @@ priv enum Line { Off, On { id: u64, talk: net.Room } }
 
 priv enum Search { Off, Hearing { scout: net.Scout, until: f64 }, Asking { scout: net.Scout } }
 
+pub struct Known {
+    pub name: str
+    pub config: Option<str>
+    pub sittings: Vec<desk.Sitting>
+}
+
 priv struct Engine {
     d: desk.Desk
     line: Line
@@ -237,7 +243,7 @@ priv fn send_view(w: Wires, mut e: Engine) {
     let _ = w.views.try_send(view)
 }
 
-pub fn engine(w: Wires, language: words.Language, name: str, origin: u64) needs { net.LanSys, secure.Sodium, peer.PeerName, dialog.Portal, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Clock, std.sys.TlsRoots } {
+pub fn engine(w: Wires, language: words.Language, known: Known, origin: u64) needs { Assets, net.LanSys, secure.Sodium, peer.PeerName, dialog.Portal, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Clock, std.sys.TlsRoots } {
     let e = Engine {
         d: desk.Desk.new(language, std.sys.Clock.now()),
         line: Line.Off,
@@ -250,7 +256,8 @@ pub fn engine(w: Wires, language: words.Language, name: str, origin: u64) needs 
         show: true,
         shown: .None,
     }
-    e.d.use_name(name)
+    e.d.use_name(known.name)
+    e.d.use_sittings(known.sittings)
     let (step_at, beat_at): (f64, f64) = (0.0, 0.0)
     while !w.is_stopped() {
         w.pulse.beat(.Engine)
@@ -268,6 +275,7 @@ pub fn engine(w: Wires, language: words.Language, name: str, origin: u64) needs 
         }
         if now >= beat_at {
             beat_at = now + BEAT_MS
+            e.d.view.today = Assets.today()
             e.d.allow_remux(w.remux.load(.Acquire))
             e.d.heartbeat()
             e.show = true
@@ -279,6 +287,8 @@ pub fn engine(w: Wires, language: words.Language, name: str, origin: u64) needs 
             send_view(w, mut e)
         }
     }
+    e.d.close_sitting()
+    if known.config is .Some(dir) { let _ = try jobs.save_sittings(dir, e.d.view.sittings) }
     hang_up(mut e)
     let until = net.clock_ms(origin) + 400.0
     while !e.leaving.is_empty() && net.clock_ms(origin) < until {

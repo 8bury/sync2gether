@@ -1,0 +1,25 @@
+namespace jobs
+
+@derive(std.Json)
+priv struct SavedSittings { sittings: Vec<desk.Sitting> }
+
+pub fn sittings_of(text: str) -> Vec<desk.Sitting> {
+    let saved = std.json.decode<SavedSittings>(text) catch { _ => return [] }
+    let out: Vec<desk.Sitting> = []
+    for each in saved.sittings { if each.valid() && out.len() < desk.MAX_SITTINGS && !out.any({ known => known.id == each.id }) { out.push(each.clone()) } }
+    out
+}
+
+pub fn load_sittings(dir: str) -> Vec<desk.Sitting> needs { std.sys.Fs } {
+    sittings_of(std.sys.Fs.read_text("${dir}/sessions.json") catch { _ => return [] })
+}
+
+pub fn save_sittings(dir: str, sittings: Vec<desk.Sitting>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(dir)?
+    let path = "${dir}/sessions.json"
+    if sittings.is_empty() {
+        let _ = try std.sys.Fs.remove(path)
+        return
+    }
+    std.sys.Fs.write_atomic(path, std.bytes.of_str(std.json.encode(SavedSittings { sittings: sittings.clone() })))?
+}

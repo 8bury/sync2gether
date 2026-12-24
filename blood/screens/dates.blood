@@ -1,0 +1,31 @@
+namespace screens
+
+priv struct Civil {
+    month: u64
+    day: i64
+}
+
+priv fn civil(day: i64) -> Civil {
+    let shifted = day + 719_468
+    let era = shifted / 146_097
+    let of_era = shifted - era * 146_097
+    let year = (of_era - of_era / 1460 + of_era / 36_524 - of_era / 146_096) / 365
+    let of_year = of_era - (365 * year + year / 4 - year / 100)
+    let march = (5 * of_year + 2) / 153
+    Civil { month: ((march + 2) % 12).to_u64(), day: of_year - (153 * march + 2) / 5 + 1 }
+}
+
+pub fn day_label(t: words.Dates, day: i64, today: i64) -> str {
+    let ago = today - day
+    if ago <= 0 { return t.today.clone() }
+    if ago == 1 { return t.yesterday.clone() }
+    if ago < 7 { return t.weekdays[((day + 4) % 7).to_u64()].clone() }
+    let at = civil(day)
+    let month = t.months[at.month]
+    if t.month_first { words.fill_two(t.month_day, month, "${at.day}") } else { words.fill_two(t.month_day, "${at.day}", month) }
+}
+
+pub fn length_label(seconds: f64) -> str {
+    let minutes = (seconds.max(0.0) / 60.0).round().to_u64()
+    if minutes >= 60 { "${minutes / 60}h${two(minutes % 60)}" } else { "${std.num.max(minutes, 1)} min" }
+}

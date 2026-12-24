@@ -43,31 +43,23 @@ o outro.
 ## Modo demo
 
 ```sh
-.cache/out/app --demo --demo-state synchronized
+.cache/out/app --demo --demo-state watching
 ```
 
-Os valores de `--demo-state` são `idle`, `browsing`, `connecting`,
-`pending-approval`, `waiting`, `approval`,
-`choosing`, `verifying`, `mismatch`, `stabilizing`, `player-error`, `ready`,
-`synchronized`, `paused`, `reconnecting`, `peer-left` e `room-closed`. Eles usam as mesmas telas
-do app, com dados fictícios e sem abrir player ou rede. Use `--demo-light` para o tema claro
-e `--lang en` ou `--lang pt-BR` para escolher o idioma; sem `--lang`, a demo segue o idioma do sistema.
+Os valores de `--demo-state` são:
 
-Para revisar o fluxo inicial, use `idle` para a tela de boas-vindas,
-`browsing` para a lista e conexão manual, `connecting` para a tentativa de
-conexão e `pending-approval` para a espera do convidado. `approval` continua
-mostrando a solicitação na tela do anfitrião. `join-code` mostra a entrada com
-código. As fontes Geist (regular e medium) e Geist Mono (regular) estão
-incorporadas em `assets/fonts/`, com a licença SIL OFL 1.1; a interface não lê
-fontes do disco durante o desenho.
+- início: `idle` (primeira vez), `sittings` (últimas sessões), `join`, `room-closed` e, na
+  rede local, `browsing`, `connecting`, `pending-approval` e `approval`;
+- sala: `waiting`, `choosing`, `verifying`, `settling`, `player-error`, `ready`, `resuming`,
+  `guest`, `episodes` e `episode-missing`;
+- filme: `watching`, `paused`, `awaited`, `behind`, `reconnecting`, `episode-countdown` e
+  `ended`.
 
-Os cenários `choosing`, `verifying`, `ready`, `mismatch` e `player-error`
-permitem revisar a lista de arquivos, progresso, liberação do play e falhas.
-Use os menus **⋯** para consultar e copiar os nomes fictícios. `approval` e
-`waiting` exercitam a solicitação e o convite na preparação do anfitrião.
-`peer-left` mostra o anfitrião depois que o convidado saiu da sala, e
-`room-closed` mostra o convidado de volta ao início depois que o anfitrião
-encerrou a sala.
+Eles usam as mesmas telas do app, com dados fictícios e sem abrir player ou rede. Use
+`--demo-light` para o tema claro e `--lang en` ou `--lang pt-BR` para escolher o idioma; sem
+`--lang`, a demo segue o idioma do sistema. As fontes Geist (regular e medium) e Geist Mono
+(regular) estão incorporadas em `assets/fonts/`, com a licença SIL OFL 1.1; a interface não
+lê fontes do disco durante o desenho.
 
 Para salvar uma captura sem abrir janela:
 
@@ -87,8 +79,8 @@ desenvolvimento, com `bash scripts/build-web.sh --preview`), veja
 O fluxo das telas foi decidido num protótipo React em `prototype/`, com o kit
 Stageshow. Ele roda com `npm install` e `npm run dev` dentro da pasta e serve
 de referência visual; veja `prototype/README.md`.
-As quatro imagens do README, em `docs/images/`, foram geradas pela versão 0.9.0 em
-960 × 640 e usam dados fictícios.
+As imagens do README, em `docs/images/`, foram geradas em 960 × 640 com os cenários
+`idle`, `sittings`, `ready` (nos dois temas) e `watching`, e usam dados fictícios.
 
 ## Idiomas
 
@@ -111,6 +103,7 @@ bash tests/player.sh     # libmpv e ffmpeg
 bash tests/page.sh       # Node 22 ou mais novo e ffmpeg
 bash tests/films.sh      # ffmpeg
 bash tests/kitchen.sh    # ffmpeg
+bash tests/group.sh      # Node 22 ou mais novo, ffmpeg, Firefox e Chrome ou Chromium
 docker build -f relay/Dockerfile -t sync2gether-relay . && bash tests/relay.sh
 ```
 

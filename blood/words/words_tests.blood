@@ -13,6 +13,6 @@ test "locales map to supported languages and fall back to none" {
 test "templates receive the value and plain texts have no gap" {
     assert fill(Language.PtBr.text().room.closed_by, "Ana") == "Ana encerrou a sala."
     assert fill(Language.En.text().common.room_of, "Ana") == "Ana's room"
-    assert fill(Language.En.text().common.cached, "40") == "40% cached"
+    assert fill(Language.En.text().home.stopped_at, "40") == "stopped at 40"
     assert !Language.En.text().room.closed_by_host.contains("{}")
 }

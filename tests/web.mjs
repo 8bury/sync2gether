@@ -1,17 +1,16 @@
-import { cue, run, seek, sleep, text, until, video, visit } from "./browser.mjs";
+import { cue, run, seek, sleep, starts, text, until, video, visit } from "./browser.mjs";
 
-await visit(async () => {
-  await until("the page offers to stream", "Boolean(document.getElementById('room')) && !document.getElementById('room').hidden && !document.getElementById('stream').hidden");
-  await run("document.getElementById('video').muted = true; document.getElementById('stream').click()");
-  await until("the converted film is ready", "!document.getElementById('start-watching').disabled && document.getElementById('status').textContent.startsWith('Pronto')");
+await visit(async (page) => {
+  await page.enter("Ana");
+  await until("the converted film arrives by itself", starts);
   await until("both audio tracks are listed", "document.querySelectorAll('#audio-list button').length === 2");
   await until("both subtitles are listed", "document.querySelectorAll('#embedded-subtitle-list button').length === 2");
   await run("document.getElementById('start-watching').click()");
   await until("the browser plays", video("!v.paused && v.currentTime > 1"));
   await sleep(4000);
-  const synced = await text("status");
-  console.log(`status: ${synced}`);
-  if (!synced.startsWith("Sincronizado")) throw new Error(synced);
+  const synced = await text("popover-metrics");
+  console.log(synced);
+  if (!(Number(synced.match(/Diferença: (\d+) ms/)?.[1]) <= 150)) throw new Error(`fora de sincronia: ${synced}`);
   await run("document.getElementById('subtitles-btn').click(); document.querySelector('#embedded-subtitle-list button[data-embedded-index=\"0\"]').click()");
   await until("the SRT subtitle shows", cue("Legenda embutida SRT"));
   await run("document.querySelector('#embedded-subtitle-list button[data-embedded-index=\"1\"]').click()");
@@ -21,5 +20,5 @@ await visit(async () => {
   await until("the second ASS line shows", cue("Embedded ASS middle"));
   await run("document.querySelector('#audio-list button[data-audio-index=\"1\"]').click()");
   await until("the second audio track is chosen", "document.querySelector('#audio-list button[data-audio-index=\"1\"]').getAttribute('aria-checked') === 'true'");
-  await until("the whole film arrives", "document.getElementById('stream-hud').textContent.includes('filme inteiro baixado')", 25);
+  await until("the whole film arrives", "document.getElementById('popover-flow').textContent === 'O filme inteiro já chegou'", 25);
 });

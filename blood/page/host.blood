@@ -39,9 +39,7 @@ pub struct HostView {
     pub guest_stream_progress: Option<room.StreamProgress> = .None
     pub guest_web: bool = false
     pub guest_outdated: bool = false
-    pub stream_invite: bool
     pub matched: bool = false
-    pub mismatch: bool = false
     pub paused: bool
     pub paused_by: Option<room.Side> = .None
     pub paused_name: Option<str> = .None
@@ -79,7 +77,6 @@ pub struct Host {
     priv relay_offline: bool
     priv web_stream: bool
     priv web_remux: bool
-    priv invited: bool
     priv sendings: Vec<Sending>
     priv last_heartbeat: f64
     priv last_correct: f64
@@ -101,7 +98,6 @@ pub fn Host.new(name: str, move identity: link.Identity) -> Host needs { secure.
         relay_offline: false,
         web_stream: false,
         web_remux: false,
-        invited: false,
         sendings: [],
         last_heartbeat: NEVER,
         last_correct: NEVER,
@@ -280,10 +276,10 @@ pub fn Host.stream_over(mut h: Host, id: u64, now: f64) needs { secure.Sodium } 
     h.publish()
 }
 
-pub fn Host.invite_stream(mut h: Host, invited: bool, now: f64) needs { secure.Sodium } {
+pub fn Host.set_name(mut h: Host, name: str, now: f64) needs { secure.Sodium } {
     h.now = now
-    h.invited = invited && h.web_stream && h.core.is_connected() && !h.core.guest_outdated()
-    h.feed()
+    h.link.set_name(name)
+    h.core.session.name = room.person_name(name)
     h.publish()
 }
 
@@ -354,7 +350,6 @@ priv fn Host.reply(mut h: Host, to: u64, move message: room.Message) -> bool nee
 
 priv fn Host.clear_streams(mut h: Host) {
     for each in std.mem.take(mut h.sendings) { h.orders.push(.StreamStop { id: each.id }) }
-    h.invited = false
 }
 
 priv fn Host.stop_sending(mut h: Host, who: u64) {
@@ -368,7 +363,7 @@ priv fn Host.feed(mut h: Host) {
     h.core.presence.web_stream = h.web_stream && h.core.presence.media.is_some()
     h.core.presence.web_remux = h.core.presence.web_stream && h.web_remux
     h.core.presence.web_host = true
-    h.core.presence.stream_invite = h.invited
+    h.core.presence.stream_invite = h.core.presence.web_stream
 }
 
 priv fn Host.on_event(mut h: Host, move event: link.HostEvent) needs { secure.Sodium } {
@@ -421,7 +416,6 @@ priv fn Host.stream_asked(mut h: Host, who: u64, offer: room.WebStreamOffer) nee
     }
     h.stop_sending(who)
     h.sendings.push(Sending { who, id: offer.id })
-    h.invited = false
     h.orders.push(.WebStreamOffer { id: offer.id, sdp: offer.sdp.clone() })
 }
 
@@ -477,7 +471,7 @@ pub fn Host.view(h: Host) -> HostView {
         peer: h.peer(),
         error: h.error.clone(),
         notice: h.notice.clone(),
-        clock_ready: guest.clock_ready,
+        clock_ready: h.core.clock.ready(h.now),
         rtt_ms: guest.rtt_ms,
         host_media: presence.media.clone(),
         host_file_name: presence.file_name.clone(),
@@ -489,7 +483,6 @@ pub fn Host.view(h: Host) -> HostView {
         host_web_stream: presence.web_stream,
         host_web_remux: presence.web_remux,
         streaming: !h.sendings.is_empty(),
-        stream_invite: h.invited,
         paused: state.paused,
         position: h.player.position,
         buffered_until: h.player.cache_time,
@@ -508,6 +501,22 @@ pub fn Host.view(h: Host) -> HostView {
     view.me = company.me
     view.paused_name = company.pauser.clone()
     if steps.scheduled { view.scheduled_start_ms = h.core.driver.scheduled_start_ms }
+    let same = connected && presence.media.is_some() && presence.media == guest.media
+    view.waiting_buffer = state.waiting_buffer
+    view.matched = h.core.session.has_film()
+    view.ready = view.matched && h.core.session.can_play() && view.clock_ready && state.transition.is_none()
+    if h.core.clock.host_now(h.now) is .Some(now) {
+        view.playing = state.playing_at(now)
+        view.position = state.position_at(now)
+        if connected && guest.playback is .Some(playback) {
+            let age = now - playback.host_ms
+            if age >= 0.0 && age <= FRESH_PLAYBACK_MS {
+                let at = playback.position_at(now)
+                view.guest_position = .Some(at)
+                if same { view.drift_ms = .Some((h.player.position_at(h.now) - at) * 1000.0) }
+            }
+        }
+    }
     if !connected { return view }
     view.guest_media = guest.media.clone()
     view.guest_file_name = guest.file_name.clone()
@@ -520,21 +529,5 @@ pub fn Host.view(h: Host) -> HostView {
     view.guest_stream_progress = guest.stream_progress.clone()
     view.guest_web = guest.web_guest
     view.guest_outdated = h.core.guest_outdated()
-    view.waiting_buffer = state.waiting_buffer
-    view.matched = presence.media.is_some() && presence.media == guest.media
-    view.mismatch = presence.media.is_some() && guest.media.is_some() && presence.media != guest.media
-    view.ready = view.matched && h.core.session.ready() && guest.at_ease() && state.transition.is_none()
-    if h.core.clock.host_now(h.now) is .Some(now) {
-        view.playing = state.playing_at(now)
-        view.position = state.position_at(now)
-        if guest.playback is .Some(playback) {
-            let age = now - playback.host_ms
-            if age >= 0.0 && age <= FRESH_PLAYBACK_MS {
-                let at = playback.position_at(now)
-                view.guest_position = .Some(at)
-                if view.matched { view.drift_ms = .Some((h.player.position_at(h.now) - at) * 1000.0) }
-            }
-        }
-    }
     view
 }

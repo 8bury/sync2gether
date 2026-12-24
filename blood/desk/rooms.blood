@@ -33,6 +33,7 @@ priv fn drop_leftover(mut d: Desk) {
 }
 
 pub fn Desk.leave(mut d: Desk) {
+    d.close_sitting()
     d.stop_search()
     d.cancel_open()
     d.view.join_request = .None
@@ -162,6 +163,7 @@ pub fn Desk.request_join(mut d: Desk, input: str) {
     d.leave()
     let .Some(address) = given_address(mut d, input) else { return }
     d.view.role = .Guest
+    d.shelf.follows_stream = true
     d.view.room_address = .Some(address)
     for each in d.view.rooms { if each.address == address { d.view.peer_name = .Some(each.name.clone()) } }
     d.lines.push(RoomOrder.Start(net.Start.Request { address, name: "" }))
@@ -175,6 +177,7 @@ pub fn Desk.join_direct(mut d: Desk, input: str, key: str) {
         return
     }
     d.view.role = .Guest
+    d.shelf.follows_stream = true
     d.lines.push(RoomOrder.Start(net.Start.Join { address, key: key.clone() }))
 }
 
@@ -192,6 +195,7 @@ pub fn Desk.join_code(mut d: Desk, input: str, typed: str) {
         return
     }
     d.view.role = .Guest
+    d.shelf.follows_stream = true
     d.view.internet = true
     d.view.room_code = .Some(code.text())
     d.lines.push(RoomOrder.Start(net.Start.Code { relay, code, name: "" }))

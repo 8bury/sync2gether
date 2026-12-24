@@ -1,0 +1,196 @@
+namespace desk
+
+pub const MAX_SITTINGS: u64 = 5
+priv const WORTH_KEEPING: f64 = 60.0
+priv const CREDITS: f64 = 0.04
+priv const KEEP_MS: f64 = 15_000.0
+priv const MAX_COMPANY: u64 = 12
+
+@derive(std.Json, Eq)
+pub struct Sitting {
+    pub id: u64
+    pub name: str
+    pub files: Vec<str>
+    pub at: u64 = 0
+    pub position: f64 = 0.0
+    pub duration: f64 = 0.0
+    pub day: i64 = 0
+    pub people: Vec<str> = []
+}
+
+pub fn Sitting.valid(s: Sitting) -> bool {
+    s.at < s.files.len() && s.position.is_finite() && s.position >= 0.0 && s.duration.is_finite()
+        && !room.has_control(s.name) && s.people.all({ name => !room.has_control(name) })
+}
+
+priv struct Plan {
+    relay: str
+    sitting: Option<Sitting> = .None
+    moved: bool = false
+}
+
+priv struct Table {
+    plan: Option<Plan> = .None
+    sitting: Option<Sitting> = .None
+    resume_at: Option<f64> = .None
+    kept_at: f64 = 0.0
+}
+
+pub fn file_title(path: str) -> str {
+    match (try std.text.rsplit_once(path, "/")) {
+        .Ok(pair) => pair.after.clone(),
+        .Err(_) => path.clone(),
+    }
+}
+
+pub fn Sitting.left_off(s: Sitting) -> Option<Sitting> {
+    let ended = s.duration > 0.0 && s.position >= s.duration * (1.0 - CREDITS)
+    if !ended { return .Some(s.clone()) }
+    if s.at + 1 >= s.files.len() { return .None }
+    .Some(Sitting { name: file_title(s.files[s.at + 1]), at: s.at + 1, position: 0.0, duration: 0.0, ..s.clone() })
+}
+
+pub fn kept_sittings(old: Vec<Sitting>, s: Sitting) -> Vec<Sitting> {
+    let out: Vec<Sitting> = []
+    if s.left_off() is .Some(next) { out.push(next) }
+    for each in old { if each.id != s.id && out.len() < MAX_SITTINGS { out.push(each.clone()) } }
+    out
+}
+
+pub fn Desk.use_sittings(mut d: Desk, sittings: Vec<Sitting>) { d.view.sittings = sittings.clone() }
+
+priv fn save_sittings(mut d: Desk) { d.files.push(FileJob.SaveSittings(d.view.sittings.clone())) }
+
+pub fn Desk.forget_sitting(mut d: Desk, id: u64) {
+    d.view.sittings.retain { each => each.id != id }
+    save_sittings(mut d)
+}
+
+priv fn look_for(mut d: Desk, plan: Plan, source: EpisodeSource) {
+    d.table.plan = .Some(plan.clone())
+    d.view.choosing = true
+    d.shelf.picking = true
+    d.shelf.scan += 1
+    d.files.push(FileJob.FindEpisodes { scan: d.shelf.scan, source: source.clone() })
+}
+
+pub fn Desk.choose_film(mut d: Desk, relay: str) {
+    if d.view.choosing { return }
+    d.leave()
+    look_for(mut d, Plan { relay: relay.clone() }, .Film)
+}
+
+pub fn Desk.continue_sitting(mut d: Desk, id: u64, relay: str) {
+    if d.view.choosing { return }
+    let .Some(i) = d.view.sittings.find_index { each => each.id == id } else { return }
+    let sitting = d.view.sittings[i].clone()
+    d.leave()
+    look_for(mut d, Plan { relay: relay.clone(), sitting: .Some(sitting.clone()) }, .Paths(sitting.files.clone()))
+}
+
+pub fn Desk.stop_choosing(mut d: Desk) {
+    d.table.plan = .None
+    d.view.choosing = false
+}
+
+priv fn ordered(found: Vec<FoundFile>, files: Vec<str>) -> Vec<FoundFile> {
+    let out: Vec<FoundFile> = []
+    for path in files { if found.find_index({ file => file.path == path }) is .Some(i) { out.push(found[i].clone()) } }
+    out
+}
+
+pub fn Desk.planned_files(mut d: Desk, found: Vec<FoundFile>) -> bool {
+    let .Some(plan) = d.table.plan.clone() else { return false }
+    d.stop_choosing()
+    let files = found.clone()
+    let first: u64 = 0
+    let wanted = plan.sitting.clone()
+    if wanted is .Some(sitting) && !plan.moved {
+        files = ordered(found, sitting.files)
+        let .Some(at) = files.find_index { file => file.path == sitting.files[sitting.at] } else {
+            look_for(mut d, Plan { relay: plan.relay.clone(), sitting: .Some(sitting.clone()), moved: true }, .Moved(sitting.name.clone()))
+            return true
+        }
+        first = at
+    }
+    if files.is_empty() { return true }
+    d.host_internet(plan.relay)
+    if !(d.view.role is .Host) { return true }
+    if wanted is .Some(sitting) {
+        let paths: Vec<str> = []
+        for file in files { paths.push(file.path.clone()) }
+        d.table.sitting = .Some(Sitting { files: paths, at: first, ..sitting.clone() })
+        d.table.resume_at = .Some(sitting.position)
+        d.table.kept_at = d.now
+    }
+    if files.len() == 1 { d.open(.Some(files[0].path.clone())) } else { d.add_to_queue(files, first) }
+    true
+}
+
+priv fn next_id(d: Desk) -> u64 {
+    let last: u64 = 0
+    for each in d.view.sittings { last = std.num.max(last, each.id) }
+    last + 1
+}
+
+priv fn queue_paths(d: Desk) -> Vec<str> {
+    let out: Vec<str> = []
+    for entry in d.host.episodes.entries { if d.shelf.at(entry.episode.id) is .Some(at) { out.push(d.shelf.files[at].path.clone()) } }
+    out
+}
+
+priv fn keep_sitting(mut d: Desk) {
+    let .Some(sitting) = d.table.sitting else { return }
+    let known = d.view.sittings.any { each => each.id == sitting.id }
+    d.table.kept_at = d.now
+    if !known && sitting.at == 0 && sitting.position < WORTH_KEEPING { return }
+    let kept = kept_sittings(d.view.sittings, sitting)
+    if kept == d.view.sittings { return }
+    d.view.sittings = kept
+    save_sittings(mut d)
+}
+
+priv fn resume(mut d: Desk) {
+    let .Some(at) = d.table.resume_at else { return }
+    if !d.host.session.has_film() || d.view.player.status.duration <= 0.0 { return }
+    d.table.resume_at = .None
+    if at <= 0.0 || at >= d.view.player.status.duration { return }
+    d.view.resumed_from = .Some(at)
+    d.control(.Seek(at))
+}
+
+pub fn Desk.note_sitting(mut d: Desk) {
+    if !(d.view.role is .Host) { return }
+    resume(mut d)
+    let .Some(film) = d.local_media else { return }
+    let status = d.view.player.status
+    if d.view.loading || !status.loaded || status.seeking || d.table.resume_at.is_some() || d.switching_episode() { return }
+    let queue = queue_paths(d)
+    let files: Vec<str> = [film.path.clone()]
+    if queue.any({ path => path == film.path }) { files = queue }
+    let sitting = d.table.sitting.clone() ?? Sitting { id: next_id(d), name: "", files: [] }
+    if !sitting.files.is_empty() && !sitting.files.any({ path => files.any { each => each == path } }) {
+        keep_sitting(mut d)
+        sitting = Sitting { id: next_id(d), name: "", files: [] }
+        d.view.resumed_from = .None
+    }
+    if d.table.sitting.is_none() { d.table.kept_at = d.now }
+    sitting.at = files.find_index({ path => path == film.path }) ?? 0
+    sitting.files = files
+    sitting.name = film.name.clone()
+    sitting.position = if status.ended { status.duration } else { status.position }
+    sitting.duration = status.duration
+    sitting.day = d.view.today
+    for person in d.view.people {
+        if person.id != d.view.me && sitting.people.len() < MAX_COMPANY && !sitting.people.any({ name => name == person.name }) { sitting.people.push(person.name.clone()) }
+    }
+    d.table.sitting = .Some(sitting)
+    if d.now - d.table.kept_at >= KEEP_MS { keep_sitting(mut d) }
+}
+
+pub fn Desk.close_sitting(mut d: Desk) {
+    d.stop_choosing()
+    keep_sitting(mut d)
+    d.table = Table {}
+    d.view.resumed_from = .None
+}

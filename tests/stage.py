@@ -82,6 +82,20 @@ def copied():
     return subprocess.run(["wl-paste", "-n"], capture_output=True, text=True, timeout=3).stdout
 
 
+INVITE, START = (430, 495), (397, 505)
+QUEUE_INVITE, QUEUE_START = (430, 407), (397, 417)
+
+
+def invite(mouse, at=INVITE):
+    for _ in range(12):
+        time.sleep(0.4)
+        mouse.click(*at)
+        code = copied().strip()
+        if code.count("-") == 2:
+            return code
+    raise SystemExit("FAILED: no invite")
+
+
 def finish(relay):
     for app in apps:
         if app.poll() is None:

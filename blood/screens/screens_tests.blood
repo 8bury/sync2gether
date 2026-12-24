@@ -106,6 +106,10 @@ priv fn order_name(order: desk.Command) -> str {
         .RequestJoin(address) => "ask ${address}",
         .Approve { id, accept } => "approve ${id} ${accept}",
         .Leave => "leave",
+        .ChooseFilm(relay) => "choose ${relay}",
+        .ContinueSitting { id, relay } => "continue ${id} ${relay}",
+        .ForgetSitting(id) => "forget ${id}",
+        .SetName(name) => "name ${name}",
         .StartStream => "stream",
         .StopStream => "stop stream",
         .Volume(level) => "volume ${level.round().to_i64()}",
@@ -137,27 +141,61 @@ priv fn playing() -> desk.View {
 test "the start button works from edge to edge after having been disabled" {
     let b = Bench.new()
     b.see(.Choosing)
-    b.see(.Stabilizing)
+    b.see(.Settling)
+    b.a.scenario = .None
     b.see(.Ready)
-    assert b.click("Start watching")
+    assert b.click("Start")
     assert b.asked() == "play"
 }
 
-test "every home action asks for the right thing" {
+test "the first screen only chooses a movie or takes an invite" {
     let b = Bench.new()
     b.paint()
-    assert b.click("Create room")
-    assert b.asked() == "internet ${net.DEFAULT_RELAY}"
-    assert b.click("Watch a movie alone")
-    assert b.asked() == "open"
-    assert b.click("Join with code")
+    assert b.click("Choose the movie")
+    assert b.asked() == "choose ${net.DEFAULT_RELAY}"
+    assert !b.has("Continue")
+    b.adopt(desk.View { choosing: true })
+    assert !b.click("Choose the movie")
+    b.adopt(desk.View {})
+    assert b.click("I got an invite")
     assert b.a.place == Place.Join
+}
+
+test "a recent session is continued or removed from the list" {
+    let b = Bench.sized(.En, 960.0, 800.0)
+    b.see(.Sittings)
+    assert b.click("Continue")
+    assert b.asked() == "continue 3 ${net.DEFAULT_RELAY}"
+    assert b.click("High Tide")
+    assert b.asked() == "continue 2 ${net.DEFAULT_RELAY}"
+    assert b.click("Remove Aurora from the list")
+    assert b.asked() == "forget 3"
+    assert b.click("Choose another")
+    assert b.asked() == "choose ${net.DEFAULT_RELAY}"
+}
+
+test "sessions say when, where they stopped and with whom" {
+    let t = words.Language.PtBr.text()
+    let today: i64 = 20_440
+    assert day_label(t.dates, today, today) == "Hoje"
+    assert day_label(t.dates, today - 1, today) == "Ontem"
+    assert day_label(t.dates, today - 4, today) == "Domingo"
+    assert day_label(t.dates, today - 12, today) == "6 de dezembro"
+    assert day_label(words.Language.En.text().dates, 19_782, today) == "February 29"
+    let sitting = desk.Sitting { id: 1, name: "a.mkv", files: ["a.mkv"], position: 4360.0 }
+    assert stopped(t.home, sitting, false) == "parou em 1:12:40"
+    sitting.position = 0.0
+    assert stopped(t.home, sitting, true) == "É o próximo"
+    assert beside(t, "Ontem", ["Ana", "Léo", "Bia"]) == "Ontem, com Ana, Léo e Bia"
+    assert beside(t, "Ontem", []) == "Ontem"
+    assert length_label(6720.0) == "1h52"
+    assert length_label(1500.0) == "25 min"
 }
 
 test "the code is typed, checked, sent with enter and kept after a refusal" {
     let b = Bench.new()
     b.paint()
-    assert b.click("Join with code")
+    assert b.click("I got an invite")
     b.write("4821")
     b.press(.Enter)
     assert b.asked() == ""
@@ -175,22 +213,63 @@ test "the code is typed, checked, sent with enter and kept after a refusal" {
 test "a pasted room link becomes the code" {
     let b = Bench.new()
     b.paint()
-    assert b.click("Join with code")
+    assert b.click("I got an invite")
     b.write("https://sync2gether.example/#4821-gato-lua")
     assert b.a.code.value == "4821-gato-lua"
 }
 
-test "the invite is copied and never shows the local address" {
+test "a single invite is copied, then starting becomes the main action" {
     let b = Bench.new()
     let view = example(.Waiting)
-    view.room_code = .Some("4821-gato-lua")
-    view.internet = true
-    b.adopt(view)
-    assert b.click("Copy code")
-    assert b.a.clipboard == .Some("4821-gato-lua")
+    b.adopt(view.clone())
+    b.a.link = web_link(.Some("https://watch.example"), view)
+    b.paint()
+    assert b.has("Start")
+    assert b.click("Copy invite")
+    assert b.a.clipboard == .Some("https://watch.example/#4821-gato-lua")
     assert b.has("Copied")
     b.wait(2100)
-    assert b.has("Copy code")
+    assert b.has("Copy again")
+}
+
+test "a room without a page is invited to by its code" {
+    let b = Bench.new()
+    b.a.use_relay("relay.example.com", .None)
+    b.see(.Waiting)
+    assert b.click("Copy invite")
+    assert b.a.clipboard == .Some("4821-gato-lua")
+}
+
+test "a guest starts, or uses a file of their own, and has no invite to send" {
+    let b = Bench.new()
+    b.see(.Guest)
+    assert !b.has("Copy invite")
+    assert b.click("Start")
+    assert b.asked() == "play"
+    assert b.click("I already have this file")
+    assert b.asked() == "open"
+}
+
+test "a continued movie may start over and go back to where it was" {
+    let b = Bench.new()
+    b.see(.Resuming)
+    assert b.click("Start from the beginning")
+    assert b.asked() == "seek 0"
+    let view = example(.Resuming)
+    view.player.status.position = 0.0
+    b.adopt(view)
+    assert b.click("Go back to 1:12:40")
+    assert b.asked() == "seek 4360"
+}
+
+test "a room open on the local network waits for its movie" {
+    let b = Bench.new()
+    b.see(.Choosing)
+    assert !b.has("Start")
+    assert b.click("Choose the movie")
+    assert b.asked() == "open"
+    assert b.click("Choose several episodes")
+    assert b.asked() == "add"
 }
 
 test "leaving asks first only when someone is there" {
@@ -201,7 +280,7 @@ test "leaving asks first only when someone is there" {
     assert b.a.confirm
     b.press(.Escape)
     assert !b.a.confirm
-    b.adopt(desk.View { role: .Host, internet: true, room_code: .Some("4821-gato-lua") })
+    b.see(.Waiting)
     assert b.click("End room")
     assert b.asked() == "leave"
 }
@@ -214,11 +293,18 @@ test "a visitor is let in or refused by the host" {
     assert b.asked() == "approve ${id} true"
 }
 
-test "each file name is copied by a click" {
+test "the name is saved once, when the settings close" {
     let b = Bench.new()
-    b.see(.Ready)
-    assert b.click("Copy your file name")
-    assert b.a.clipboard == b.a.view.file
+    b.adopt(desk.View { my_name: "Rafa" })
+    assert b.click("Settings")
+    b.a.name.set("Rafaela")
+    b.paint()
+    assert b.asked() == ""
+    b.press(.Escape)
+    assert b.asked() == "name Rafaela"
+    assert b.click("Settings")
+    b.a.name.set("  ")
+    b.press(.Escape)
     assert b.asked() == ""
 }
 
@@ -336,17 +422,75 @@ test "tracks are chosen by name" {
     assert b.asked() == "subtitle 3"
 }
 
-test "streaming is an invite from the host and a request from the guest" {
+test "a movie that does not arrive is asked for again, or replaced by a copy" {
     let b = Bench.new()
-    for role in [desk.Role.Host, desk.Role.Guest] {
-        let hosting = role == desk.Role.Host
-        let view = desk.View { role, connected: true, internet: true, can_stream: true, verified: hosting, peer_verified: !hosting, peer_name: .Some("ana") }
-        if hosting { view.file = .Some("a.mkv") } else { view.peer_file = .Some("a.mkv") }
-        b.adopt(view)
-        let label = offer(b.a.text(), b.a.view).label
-        assert b.click(label)
-        assert b.asked() == "stream"
-    }
+    let view = example(.EpisodeMissing)
+    view.episodes = .None
+    view.stream.phase = .Error("No route")
+    view.can_stream = true
+    b.adopt(view.clone())
+    assert b.click("Try again")
+    assert b.asked() == "stream"
+    view.can_stream = false
+    b.adopt(view)
+    assert b.click("Choose my file")
+    assert b.asked() == "open"
+}
+
+test "the middle of the picture says what is being waited for" {
+    let t = words.Language.En.text()
+    assert centre(example(.Watching)) == Centre.Nothing
+    assert centre(example(.Behind)) == Centre.Nothing
+    assert centre(example(.Paused)) == Centre.Paused
+    assert paused_title(t, example(.Paused)) == "Ana paused"
+    let waiting = example(.Awaited)
+    assert centre(waiting) == Centre.Waiting
+    assert waited_for(waiting) == ["Léo"]
+    waiting.buffering = true
+    assert centre(waiting) == Centre.Loading
+    assert centre(example(.Reconnecting)) == Centre.Lost
+    assert centre(example(.Ended)) == Centre.Ended
+    assert centre(example(.EpisodeCountdown)) == Centre.Nothing
+}
+
+test "news about several people become one line" {
+    let t = words.Language.PtBr.text()
+    let news: Vec<desk.Headline> = []
+    assert news_text(t, news).is_none()
+    news.push(desk.Headline { serial: 1, name: "Rui", change: .Left, at: 0.0 })
+    news.push(desk.Headline { serial: 2, name: "Léo", change: .Arrived, at: 0.0 })
+    assert news_text(t, news) == .Some("Léo chegou")
+    news.push(desk.Headline { serial: 3, name: "Bia", change: .Arrived, at: 0.0 })
+    assert news_text(t, news) == .Some("Léo e Bia chegaram")
+}
+
+test "initials are upper case, accents included" {
+    assert initial("ana") == "A"
+    assert initial(" érica") == "É"
+    assert initial("") == "?"
+}
+
+test "whoever is not following stands apart in the row" {
+    let ring = Ring { size: 100.0, edge: 0.0, back: ui.Color.clear() }
+    assert circles_width([], ring) == 0.0
+    assert circles_width(example(.Watching).people, ring) == 328.0
+    let (line, _) = lined_up(example(.Behind).people, ring)
+    assert line[3].person.name == "Léo"
+    assert line[3].x - line[2].x > 100.0
+}
+
+test "the end offers another movie to whoever opened the room" {
+    let b = Bench.new()
+    b.see(.Ended)
+    assert b.click("Choose another")
+    assert b.asked() == "open"
+    assert b.click("Close")
+    assert b.asked() == "leave"
+    let view = example(.Ended)
+    view.role = .Guest
+    b.adopt(view)
+    assert !b.has("Choose another")
+    assert b.has("Close")
 }
 
 test "browser links need a safe base and an internet room hosted here" {
@@ -363,6 +507,22 @@ test "the published page is the default only for the default relay" {
     assert web_base(.None, "relay.example.com").is_none()
     assert web_base(.Some(" https://b.example "), "relay.example.com") == .Some("https://b.example")
     assert web_base(.Some(""), net.DEFAULT_RELAY).is_none()
+}
+
+test "a room stopped by the end of the film shows the end to someone a moment behind" {
+    let view = playing()
+    view.connected = true
+    view.player.status.paused = true
+    view.player.status.position = view.player.status.duration - 0.4
+    assert over(view)
+    view.paused_by = .Some(room.Side.Host)
+    assert !over(view)
+    view.paused_by = .None
+    view.preparing = true
+    assert !over(view)
+    view.preparing = false
+    view.player.status.position = 10.0
+    assert !over(view)
 }
 
 test "a finished film is not a blocked player" {
@@ -452,18 +612,6 @@ test "a guest without the current episode is asked for a file and cannot edit th
     assert !b.has("Remove from the list: Aurora.S01E03.The.Crossing")
 }
 
-test "a host without a film may choose several episodes" {
-    let b = Bench.new()
-    for wide in [960.0f32, 500.0] {
-        b = Bench.sized(.En, wide, 800.0)
-        b.adopt(desk.View { role: .Host, connected: true, internet: true, peer_name: .Some("ana") })
-        assert b.click("Choose several episodes")
-        assert b.asked() == "add"
-        assert b.click("Choose folder")
-        assert b.asked() == "add folder"
-    }
-}
-
 test "the countdown is answered on the card, even with the controls hidden" {
     let b = Bench.new()
     b.see(.EpisodeCountdown)
@@ -529,18 +677,15 @@ test "a long list opens at the current episode and stays where it was scrolled" 
 }
 
 test "changing episodes shows what is being waited for" {
-    let b = Bench.new()
     let view = example(.EpisodeCountdown)
     let .Some(queue) = view.episodes else { fail Missing {} }
     view.episodes = .Some(desk.EpisodesView { switching: true, countdown: .None, ..queue })
     view.player.status.loaded = false
-    let (first, _, _) = loading_title(b.a.text(), view)
-    assert first == "Loading the next episode…"
-    assert centre_loading(view)
+    assert centre(view) == Centre.Loading
+    assert loading_title(words.Language.En.text(), view) == "Loading the next episode…"
     view.player.status.loaded = true
-    view.peer_ready = false
-    let (second, _, _) = loading_title(b.a.text(), view)
-    assert second == "Waiting for notebook-ana to open the episode…"
+    view.people[1].mood = .Awaited
+    assert loading_title(words.Language.En.text(), view) == "Waiting for Ana to open the episode…"
 }
 
 test "the position counts from one, out of the whole list" {

@@ -20,6 +20,6 @@ Package {
     ]
     ffi: Ffi {
         symbols: ["s2g_app_*"]
-        common: Link { c_sources: ["fonts.c"], c_flags: ["-std=c23", "-Wall", "-Wextra", "-O2"] }
+        common: Link { c_sources: ["fonts.c", "calendar.c"], c_flags: ["-std=c23", "-Wall", "-Wextra", "-O2"] }
     }
 }

@@ -74,7 +74,7 @@ priv enum HostCall {
     StreamOver { id: u64, now: f64 }
     StopStream { id: u64, now: f64 }
     EndStream { now: f64 }
-    InviteStream { invited: bool, now: f64 }
+    SetName { name: str, now: f64 }
 }
 
 @derive(std.Json)
@@ -224,7 +224,7 @@ priv fn on_host(mut h: page.Host, move call: HostCall, data: [u8]) -> Reply need
         .StreamOver { id, now } => h.stream_over(id, now),
         .StopStream { id, now } => h.stop_stream(id, now),
         .EndStream { now } => h.end_stream(now),
-        .InviteStream { invited, now } => h.invite_stream(invited, now),
+        .SetName { name, now } => h.set_name(name, now),
     }
     .Nothing
 }

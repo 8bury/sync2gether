@@ -144,7 +144,7 @@ test "a paused seek stays paused and the end can seek back" {
     s.state.host.blocked = true
     s.seats[0].presence.blocked = true
     assert s.apply(.Seek(999.0), 0.0)
-    assert s.state.position == 120.0
+    assert s.state.position == 120.0 - END_SLACK
     s.state.host.blocked = false
     s.seats[0].presence.blocked = false
     prepare_both(mut s, operation(s), 1.0, 2.0)
@@ -192,7 +192,7 @@ priv fn finish(mut s: Session, ended: bool) {
     s.seats[0].presence.blocked = ended
 }
 
-test "a jump to the very end stops there at once" {
+test "a jump to the very end lands in the last second and may finish at once" {
     let s = ready_session()
     assert start(mut s)
     assert s.apply(.Seek(500.0), 400.0)
@@ -200,7 +200,7 @@ test "a jump to the very end stops there at once" {
     assert s.state.transition.is_some()
     finish(mut s, true)
     let _ = s.advance(500.0)
-    assert s.state.transition.is_none() && s.state.paused && !s.state.waiting_buffer && s.state.position == 120.0
+    assert s.state.transition.is_none() && s.state.paused && !s.state.waiting_buffer && s.state.position == 120.0 - END_SLACK
 }
 
 test "a jump away from the end ignores an old report of the end" {

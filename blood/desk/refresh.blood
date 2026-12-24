@@ -17,13 +17,8 @@ priv fn show_peer(mut v: View, peer: room.Presence) {
     v.stream_invite = peer.stream_invite
 }
 
-priv fn may_stream(d: Desk, state: room.Snapshot) -> bool {
-    if !d.view.connected || d.view.peer_outdated || d.view.stream.active { return false }
-    match d.view.role {
-        .Host => d.local_media.is_some() && d.presence.media.is_some() && !d.view.loading,
-        .Guest => state.host.media.is_some() && !state.host.loading && (!state.host.web_host || state.host.web_stream),
-        .Local => false,
-    }
+pub fn can_send_film(host: room.Presence) -> bool {
+    host.media.is_some() && !host.loading && host.can_negotiate_stream() && (!host.web_host || host.web_stream)
 }
 
 priv const NEWS_MS: f64 = 5000.0
@@ -52,15 +47,11 @@ priv fn show_state(mut d: Desk, state: room.Snapshot, clock: room.Clock) {
     show_people(mut d, state)
     let outdated = if hosting { d.host.guest_outdated() } else { d.guest.host_outdated() }
     d.view.peer_outdated = d.view.connected && !(d.view.role is .Local) && outdated
-    d.view.can_stream = may_stream(d, state)
+    d.view.can_stream = !hosting && d.view.connected && !d.view.stream.active && can_send_film(state.host)
     d.view.peer_ready = peer.ready
-    let mine = if hosting { peer.media.clone() } else { state.guest.media.clone() }
-    d.view.matched = d.view.connected && state.host.media.is_some() && state.host.media == mine
-    if hosting {
-        d.stream.invited = d.stream.invited && !d.view.matched
-        d.view.stream_invite = d.stream.invited
-    }
-    let both = if hosting { d.host.session.ready() && peer.at_ease() } else { state.host.at_ease() && state.guest.at_ease() }
+    let mine = state.guest.media.clone()
+    d.view.matched = if hosting { d.host.session.has_film() } else { d.view.connected && state.host.media.is_some() && state.host.media == mine }
+    let both = if hosting { d.host.session.can_play() } else { state.host.at_ease() && state.guest.at_ease() }
     d.view.ready = d.view.matched && both && state.transition.is_none() && clock.ready(d.now)
     if state.transition is .Some(transition) {
         d.view.preparing = transition.start_at_ms.is_none()

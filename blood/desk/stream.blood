@@ -19,7 +19,6 @@ pub struct StreamDesk {
     pub waiting_since: Option<f64> = .None
     pub reconnect_at: Option<f64> = .None
     pub attempts: u64 = 0
-    pub invited: bool = false
     pub session: Option<Holding> = .None
 }
 
@@ -56,7 +55,6 @@ pub fn Desk.end_stream(mut d: Desk) -> Option<u64> {
     if held { d.streams.push(StreamOrder.Forget) }
     d.stream.session = .None
     d.stream.attempts = 0
-    d.stream.invited = false
     d.view.stream = Telemetry {}
     d.presence.streaming = false
     d.presence.stream_progress = .None
@@ -178,12 +176,6 @@ priv fn schedule_reconnect(mut d: Desk, reason: str) {
 }
 
 pub fn Desk.ask_for_stream(mut d: Desk) {
-    if d.view.role is .Host {
-        if d.view.can_stream {
-            d.stream.invited = true
-        }
-        return
-    }
     if !(d.view.role is .Guest) || !d.view.connected { return }
     d.follow_stream()
     if d.stream.session.is_some() {

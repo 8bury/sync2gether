@@ -1,115 +1,143 @@
 namespace screens
 
-@derive(Copy, Eq)
-pub enum Centre { Nothing, Paused, Lost, Left }
+@derive(Copy, Eq, Show)
+pub enum Centre { Nothing, Paused, Waiting, Loading, Stopped, Lost, Ended }
+
+pub fn over(v: desk.View) -> bool {
+    let more = v.episodes is .Some(q) && q.next.is_some()
+    v.watching && v.player.status.loaded && v.player.status.paused && !more && !switching(v) && (v.player.status.ended || stopped_at_the_end(v))
+}
+
+priv fn stopped_at_the_end(v: desk.View) -> bool {
+    let p = v.player.status
+    let moving = v.preparing || v.scheduled || v.waiting_buffer
+    v.connected && v.paused_by.is_none() && !moving && p.duration > 0.0 && p.position + room.END_SLACK >= p.duration
+}
+
+priv fn holding(v: desk.View) -> Centre {
+    let me = v.people.any { person => person.id == v.me && person.mood == .Awaited }
+    if v.buffering || me { return .Loading }
+    if !waited_for(v).is_empty() { return .Waiting }
+    if v.waiting_buffer { .Loading } else { .Nothing }
+}
 
 pub fn centre(v: desk.View) -> Centre {
     let p = v.player.status
-    if !p.loaded || centre_loading(v) || v.error.is_some() || v.preparing || v.scheduled || p.blocked { return .Nothing }
-    if v.role == desk.Role.Host && v.peer_left { return .Left }
-    if v.role != desk.Role.Local && !v.connected { return .Lost }
+    let guest = v.role == desk.Role.Guest
+    if v.error.is_some() || hard_blocked(v) { return .Nothing }
+    if guest && !v.connected { return .Lost }
+    if guest && v.stream.phase is .Error(_) && (p.paused || !p.loaded) { return .Stopped }
+    if switching(v) || !p.loaded { return .Loading }
+    if over(v) { return .Ended }
+    if v.waiting_buffer || v.preparing || v.scheduled { return holding(v) }
+    if v.buffering || (guest && v.stream.phase == desk.StreamPhase.Reconnecting && p.paused) { return .Loading }
     if p.paused && !p.ended && !counting(v) { .Paused } else { .Nothing }
 }
 
-pub fn video_dim(v: desk.View) -> f32 {
-    match centre(v) {
-        .Lost | .Left => 0.7,
-        .Paused => 0.38,
+pub fn video_dim(at: Centre) -> f32 {
+    match at {
+        .Lost | .Stopped | .Ended => 0.7,
+        .Paused | .Waiting | .Loading => 0.38,
         .Nothing => 0.0,
     }
 }
 
-pub fn paused_title(t: words.Strings, v: desk.View, peer: str) -> str {
+pub fn paused_title(t: words.Strings, v: desk.View) -> str {
+    if v.paused_name is .Some(name) { return words.fill(t.player.peer_paused, name) }
     let own = match v.role {
         .Host => room.Side.Host,
         .Guest => room.Side.Guest,
         .Local => return t.common.paused.clone(),
     }
     let .Some(side) = v.paused_by else { return t.common.paused.clone() }
-    if side == own { t.player.you_paused.clone() } else { words.fill(t.player.peer_paused, peer) }
+    if side == own { return t.player.you_paused.clone() }
+    if v.people.is_empty() && v.peer_name is .Some(name) { words.fill(t.player.peer_paused, name) } else { t.common.paused.clone() }
 }
 
-priv fn middle(a: App, mut v: ui.View<Msg>, wide: f32, top: f32, high: f32) {
-    if high < 40.0 { return }
-    let loading = centre_loading(a.view)
-    if !loading && centre(a.view) == Centre.Nothing { return }
+pub fn loading_title(t: words.Strings, v: desk.View) -> str {
+    if !switching(v) { return t.player.loading.clone() }
+    let names = waited_for(v)
+    if v.player.status.loaded && !names.is_empty() { words.fill(t.episodes.waiting_peer, joined(t, names)) } else { t.episodes.loading_next.clone() }
+}
+
+priv struct Notice {
+    title: str
+    detail: str = ""
+    mark: Option<Glyph> = .None
+}
+
+priv fn centre_words(a: App, at: Centre) -> Notice {
+    let strings = a.text()
+    let t = strings.player
+    match at {
+        .Paused => Notice { title: paused_title(strings, a.view), detail: words.fill(t.at, timestamp(a.position)) },
+        .Waiting => Notice { title: words.fill(t.waiting_for, joined(strings, waited_for(a.view))) },
+        .Loading => Notice { title: loading_title(strings, a.view), detail: if receives(a.view) { flow_line(strings, a.view) ?? "" } else { "" }, mark: .Some(.Spinner) },
+        .Lost => Notice { title: t.connection_lost.clone(), detail: t.coming_back.clone(), mark: .Some(.Spinner) },
+        .Stopped => Notice { title: t.film_stopped.clone(), detail: if a.view.stream.phase is .Error(why) { why.clone() } else { "" } },
+        .Nothing | .Ended => Notice { title: "" },
+    }
+}
+
+priv fn middle(a: App, mut v: ui.View<Msg>, at: Centre, wide: f32, top: f32, high: f32) {
+    if high < 40.0 || at == .Nothing { return }
     v.col("centre", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         space(mut v, "above", top)
         v.col("middle", ui.Box { w: .Fill, h: pt(high), align: .Center, justify: .Center }) { mut v =>
-            if loading { loading_card(a, mut v, wide) } else { centre_notice(a, mut v, wide) }
+            if at == .Ended { ending(a, mut v, wide) } else { centre_notice(a, mut v, at, wide) }
         }
     }
 }
 
-priv fn centre_notice(a: App, mut v: ui.View<Msg>, wide: f32) {
-    let strings = a.text()
-    let t = strings.player
-    let name = a.view.peer_name ?? strings.common.other_person
-    let peer = a.view.peer_name ?? strings.common.other_person_object
-    let (who, title, detail): (Option<Presence>, str, str) = match centre(a.view) {
-        .Nothing => return,
-        .Paused => (
-            if a.view.role == desk.Role.Local { .None } else { .Some(.Together) },
-            paused_title(strings, a.view, name),
-            words.fill(t.at, timestamp(a.position)),
-        ),
-        .Left => (.Some(.Solo), words.fill(t.left_title, name), t.left_detail.clone()),
-        .Lost if a.view.role == desk.Role.Host => (.Some(.Lost), words.fill(t.peer_lost, name), words.fill(t.waiting_return, peer)),
-        .Lost => (.Some(.Lost), t.connection_lost.clone(), words.fill(t.reconnecting_with, peer)),
-    }
-    let size: f32 = (wide * 0.024).clamp(22.0, 34.0)
-    let room: f32 = std.num.max<f32>(wide - 32.0, 120.0)
-    if who is .Some(state) {
-        pair(mut v, "pair", state, if state == Presence.Together { 22.0 } else { 30.0 }, Palette.player())
-        space(mut v, "pair-gap", 10.0)
-    }
-    single(mut v, "title", title, sans(size), white(1.0), room)
-    space(mut v, "title-gap", 5.0)
-    single(mut v, "detail", detail, sans(15.0), white(0.78), room)
-}
-
-priv fn peer_opens(v: desk.View) -> bool {
-    v.role != desk.Role.Local && v.player.status.loaded && !v.loading && !v.buffering && (!v.peer_ready || v.peer_loading || v.peer_buffering || !v.matched)
-}
-
-priv fn loading_title(strings: words.Strings, v: desk.View) -> (str, bool, bool) {
-    let t = strings.player
-    let peer = v.peer_name ?? strings.common.other_person_object.clone()
-    if live_flow(v) is .Some(f) && f.error.is_some() { return (t.p2p_interrupted.clone(), false, true) }
-    if switching(v) { return (if peer_opens(v) { words.fill(strings.episodes.waiting_peer, peer) } else { strings.episodes.loading_next.clone() }, true, false) }
-    if live_flow(v) is .Some(f) {
-        if f.reconnecting { return (if v.role == desk.Role.Host { words.fill(t.reconnecting_stream_with, peer) } else { strings.common.reconnecting_stream.clone() }, true, true) }
-        if f.connecting { return (strings.common.connecting_stream.clone(), true, false) }
-    }
-    if v.buffering { return (strings.common.loading_video.clone(), true, false) }
-    if v.peer_buffering { return (words.fill(t.waiting_peer_load, peer), true, false) }
-    (t.loading_to_resume.clone(), true, false)
-}
-
-priv fn loading_detail(strings: words.Strings, v: desk.View) -> Option<str> {
-    let .Some(f) = live_flow(v) else { return .None }
-    if f.error.is_some() { return f.error }
-    if f.total == 0 { return .None }
-    let parts: Vec<str> = [words.fill(strings.common.cached, percent(f.fraction())), format_bps(f.bps)]
-    if f.seconds() is .Some(ahead) { parts.push(words.fill(strings.common.ahead, rounded(ahead))) }
-    .Some(std.text.join(parts, " · "))
-}
-
-priv fn loading_card(a: App, mut v: ui.View<Msg>, wide: f32) {
-    let strings = a.text()
+priv fn centre_notice(a: App, mut v: ui.View<Msg>, at: Centre, wide: f32) {
     let c = Palette.player()
-    let (title, busy, warn) = loading_title(strings, a.view)
-    let look = v.style(ui.Style { bg: .Some(ui.Color.srgb(22, 22, 22, 0.91)), border_w: 1.0, border: .Some(c.border), radius: 8.0, pad: ui.Insets.xy(16.0, 12.0) })
-    let widest: f32 = (wide - 16.0).clamp(200.0, 380.0)
-    let detail = loading_detail(strings, a.view)
-    let natural: f32 = std.num.max<f32>(v.measure_text(title, medium(15.0)) + 28.0, v.measure_text(detail ?? "", sans(13.0))) + 36.0
-    let broken = !busy && a.view.can_stream && a.view.role == desk.Role.Guest
-    v.col("loading", ui.Box { style: look, w: pt(natural.clamp(std.num.min<f32>(200.0, widest), widest)), h: .Hug, gap: 6.0 }) { mut v =>
-        v.row("line", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
-            glyph(mut v, "mark", if busy { .Spinner } else { .Alert }, 18.0, 16.0, if warn { c.warning } else { c.accent })
-            wrapped(mut v, "title", title, medium(15.0), white(1.0))
-        }
-        if detail is .Some(words) { wrapped(mut v, "detail", words, sans(13.0), c.muted) }
-        if broken { button(mut v, "retry", Button { kind: .Primary, label: strings.common.reconnect_p2p, scale: .Small, lead: .Some(.Refresh) }, c, .Order(.StartStream)) }
+    let n = centre_words(a, at)
+    let size: f32 = (wide * 0.026).clamp(20.0, 34.0)
+    let room: f32 = std.num.max<f32>(wide - 32.0, 120.0)
+    if n.mark is .Some(g) {
+        glyph(mut v, "mark", g, 26.0, 22.0, white(0.86))
+        space(mut v, "mark-gap", 12.0)
+    }
+    single(mut v, "title", n.title, sans(size), white(1.0), room)
+    if !n.detail.is_empty() {
+        space(mut v, "title-gap", 6.0)
+        v.row("detail", ui.Box { w: pt(std.num.min<f32>(room, 520.0)), h: .Hug }) { mut v => wrapped(mut v, "words", n.detail, centered(sans(15.0)), white(0.8)) }
+    }
+    if at == .Stopped && a.view.can_stream {
+        space(mut v, "retry-gap", 16.0)
+        button(mut v, "retry", Button { kind: .Primary, label: a.text().player.reconnect, scale: .Medium, lead: .Some(.Refresh) }, c, .Order(.StartStream))
+    }
+}
+
+priv fn ending(a: App, mut v: ui.View<Msg>, wide: f32) {
+    let strings = a.text()
+    let t = strings.ending
+    let c = Palette.player()
+    let film = if a.view.file is .Some(file) { media_title(file) } else { "" }
+    let names = others(a.view)
+    let seen = if names.is_empty() { words.fill(t.watched, film) } else { words.fill_two(t.watched_with, film, joined(strings, names)) }
+    if a.view.people.len() > 1 {
+        circles(mut v, "people", a.view.people, false, Ring { size: 44.0, edge: 3.0, back: ui.Color.srgb(12, 12, 12, 1.0) }, c)
+        space(mut v, "people-gap", 16.0)
+    }
+    text(mut v, "title", t.title, sans((wide * 0.04).clamp(26.0, 40.0)), white(1.0))
+    space(mut v, "title-gap", 8.0)
+    single(mut v, "seen", seen, sans(15.0), white(0.8), std.num.max<f32>(wide - 48.0, 120.0))
+    space(mut v, "seen-gap", 22.0)
+    v.row("answers", ui.Box { w: .Hug, h: .Hug, gap: 10.0 }) { mut v =>
+        if a.view.role != desk.Role.Guest { button(mut v, "another", Button { kind: .Primary, label: strings.home.choose_other.clone() }, c, .Order(.Open)) }
+        button(mut v, "close", Button { kind: .Secondary, label: t.close.clone() }, c, .LeaveNow)
+    }
+}
+
+priv fn toast(a: App, mut v: ui.View<Msg>, wide: f32, below: f32) {
+    let .Some(words) = news_text(a.text(), a.view.news) else { return }
+    let c = Palette.player()
+    let room: f32 = std.num.max<f32>(wide - 60.0, 80.0)
+    let look = v.style(ui.Style { bg: .Some(ui.Color.srgb(26, 26, 26, 0.94)), border_w: 1.0, border: .Some(c.border_strong), radius: 8.0, pad: ui.Insets.xy(13.0, 8.0) })
+    v.col("toast-place", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+        v.spacer("above", pt(1.0), .Fill)
+        v.row("toast", ui.Box { style: look, w: .Hug, h: .Hug }) { mut v => single(mut v, "words", words, sans(14.0), white(1.0), room) }
+        space(mut v, "below", below)
     }
 }

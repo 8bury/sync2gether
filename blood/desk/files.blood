@@ -100,7 +100,17 @@ pub fn Desk.activate(mut d: Desk, file: Identified, name: str) {
     d.player.push(PlayerOrder.Load { path: file.path.clone(), generation: d.generation })
 }
 
+priv fn another_film(d: Desk, media: room.Media) -> bool {
+    if !(d.view.role is .Guest) || !d.shelf.follows_stream { return false }
+    let .Some(state) = d.guest.snapshot else { return false }
+    can_send_film(state.host) && state.host.media is .Some(wanted) && wanted != media
+}
+
 priv fn finish(mut d: Desk, opening: Option<u64>, file: Identified) {
+    if opening.is_none() && another_film(d, file.media) {
+        d.view.notice = .Some(d.text().lobby.other_file)
+        return restore(mut d)
+    }
     if !d.opened_file(opening, file) { return restore(mut d) }
     let name = std.mem.take(mut d.view.pending_file) ?? ""
     d.activate(file, name)

@@ -290,17 +290,6 @@ test "a final stop ends the stream even with another id" {
     assert !d.view.stream.active
 }
 
-test "the host shortcut only invites and can be cancelled" {
-    let d = in_room(.Host)
-    d.view.can_stream = true
-    d.ask_for_stream()
-    assert d.stream.invited
-    assert !d.view.stream.active
-    d.stop_stream(true)
-    assert !d.stream.invited
-    assert sent(d).is_empty()
-}
-
 test "giving up on reconnects closes the guest cache" {
     let d = in_room(.Guest)
     d.stream.session = .Some(Holding { media: film(), digest: "d", stats: CacheStats {} })

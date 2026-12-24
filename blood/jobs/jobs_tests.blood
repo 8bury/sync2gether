@@ -166,3 +166,11 @@ test "files are verified ahead until another one is wanted" {
         assert hashed == 101
     }
 }
+
+test "the last sessions survive a round trip and broken ones are dropped" {
+    let good = desk.Sitting { id: 1, name: "Aurora.mkv", files: ["/films/Aurora.mkv"], position: 754.5, duration: 6000.0, day: 20_000, people: ["Ana"] }
+    let broken = desk.Sitting { at: 3, id: 2, ..good.clone() }
+    let text = std.json.encode(SavedSittings { sittings: [good.clone(), broken, good.clone()] })
+    assert sittings_of(text) == [good]
+    assert sittings_of("nope").is_empty()
+}

@@ -23,7 +23,7 @@ Workspace Blood 0.0.20 com o app, o relay e a lógica da página do navegador.
 - `rtc/`: canal de dados WebRTC sobre libdatachannel.
 - `stream/`: streaming P2P, cache em disco e proxy HTTP. `kitchen/`: conversão
   para o navegador com os programas `ffmpeg` e `ffprobe`.
-- `jobs/`: identidade dos arquivos e preferências. `dialog/`: portal de arquivos.
+- `jobs/`: identidade dos arquivos, preferências e últimas sessões. `dialog/`: portal de arquivos.
 - `desk/`: regras entre salas, player e telas, sem janela.
 - `screens/`: desenho das telas, sem I/O. `app/`: argumentos, janela, modo demo,
   tarefas em segundo plano e diagnóstico.
@@ -72,11 +72,11 @@ de `tests/` usam mídia sintética e, quando há janela, uma sessão oculta. Com
 
 | Script | O que verifica |
 | --- | --- |
-| `app.sh` | dois apps com janela, com cópia própria e por streaming, num filme e numa fila de episódios |
+| `app.sh` | dois apps com janela, com o próprio arquivo e recebendo o filme, num filme e numa fila de episódios |
 | `web.sh` | app como anfitrião de Firefox e Chrome reais, num filme, com três pessoas recebendo o filme e numa fila de episódios |
-| `group.sh` | uma página abre um MKV e transmite para outras três, em Firefox e Chrome reais: início, pausa, salto e entrada com o filme em andamento |
+| `group.sh` | uma página abre um MKV e transmite para outras três, em Firefox e Chrome reais: início, pausa, salto, entrada com o filme em andamento e fim; em outra sala, arquivo próprio ou diferente, troca de filme, sala acabada e continuação |
 | `player.sh` | libmpv real sem janela, com desenho na placa e no processador |
-| `page.sh` | respostas gravadas da página e duas páginas numa sala pelo relay |
+| `page.sh` | respostas gravadas da página e duas páginas numa sala pelo relay e regras das últimas sessões |
 | `films.sh [SEMENTE]` | partes de cada filme conferidas com o próprio filme, e filmes danificados |
 | `kitchen.sh` | conversão com ffmpeg conferida com o próprio filme |
 | `relay.sh [IMAGEM]` | imagem do relay: TLS, salas e limites por cliente |
@@ -86,7 +86,7 @@ legendas, planejamento do download, protocolo do canal de dados e as telas de um
 inteira. Elas mantêm a compatibilidade com quem ainda usa essa versão. Foram
 regravadas só onde a fila de episódios acrescentou campos e a troca da faixa de áudio
 passou a recomeçar a medição do download, e onde as salas com várias pessoas
-acrescentaram a lista de quem está presente.
+acrescentaram a lista de quem está presente e a página passou a receber o filme sozinha.
 
 ## Limites
 

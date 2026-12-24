@@ -200,10 +200,17 @@ pub struct View {
     pub peer_outdated: bool = false
     pub shared_subtitle: Option<str> = .None
     pub episodes: Option<EpisodesView> = .None
+    pub sittings: Vec<Sitting> = []
+    pub today: i64 = 0
+    pub choosing: bool = false
+    pub resumed_from: Option<f64> = .None
     pub language: words.Language = .En
 }
 
 pub enum Command {
+    ChooseFilm(str)
+    ContinueSitting { id: u64, relay: str }
+    ForgetSitting(u64)
     Open
     OpenPath(str)
     CancelOpen
@@ -309,6 +316,8 @@ pub struct FoundFile {
 }
 
 pub enum EpisodeSource {
+    Film
+    Moved(str)
     Files
     Folder
     Paths(Vec<str>)
@@ -329,6 +338,7 @@ pub enum FileJob {
     LoadSubtitle { path: Option<str>, id: u64 }
     ExtractSubtitle { track: u8, id: u64 }
     SavePreferences { language: words.Language, name: str }
+    SaveSittings(Vec<Sitting>)
 }
 
 @derive(Copy, Eq)

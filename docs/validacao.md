@@ -111,3 +111,20 @@ Validada em dezembro de 2026 no mesmo ambiente, com dois episódios sintéticos:
 As regras de cópia própria na página, arquivo ausente, cancelamento da contagem e
 legenda compartilhada têm só testes sem janela. Não foram testados: escolha de vários
 arquivos ou de pasta com um portal real, séries longas e dois PCs em redes diferentes.
+
+## Salas com várias pessoas e telas novas
+
+Validadas em dezembro de 2026 no mesmo ambiente, com vídeos sintéticos e tudo no mesmo
+computador:
+
+- quatro páginas numa sala, em Firefox e Chrome: entrada pelo convite, filme recebido sem
+  pedir, início, pausa e salto pedidos por pessoas diferentes, entrada com o filme em
+  andamento e tela final com os nomes;
+- app abrindo a sala para três páginas, com as mesmas etapas;
+- dois apps, com o próprio arquivo e recebendo o filme, num filme e numa fila;
+- páginas: arquivo próprio igual e diferente, troca de filme, sala encerrada, convite antigo
+  e **Continuar** no minuto certo.
+
+Não foram testados: três ou mais apps na mesma sala, pessoas em casas diferentes, o limite de
+envio de uma conexão real com várias pessoas, Safari e celulares. **Continuar** no app e o
+arquivo que mudou de lugar têm só testes sem janela.

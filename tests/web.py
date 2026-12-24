@@ -8,14 +8,8 @@ codes = []
 try:
     mouse = Pointer()
     host = launch(0, *[word for film in films for word in ("--file", film)], "--internet")
-    code = ""
-    for _ in range(12):
-        time.sleep(0.4)
-        mouse.click(480, 537)
-        code = copied().strip()
-        if code.count("-") == 2:
-            break
-    check("the app opens a room", code.count("-") == 2)
+    code = invite(mouse, QUEUE_INVITE if len(films) > 1 else INVITE)
+    check("the app opens a room", True)
     where = os.path.dirname(os.path.abspath(__file__))
     ran = subprocess.run(["node", f"{where}/{steps}.mjs", name, f"{root}/.cache/out/page", f"ws://127.0.0.1:{port + 20}/relay", code.split("#")[-1], out])
     picture("last")

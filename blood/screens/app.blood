@@ -1,10 +1,10 @@
 namespace screens
 
 @derive(Copy, Eq, Show)
-pub enum Place { Home, Join, Browse, Preparation, Watching }
+pub enum Place { Home, Join, Browse, Lobby, Watching }
 
 @derive(Copy, Eq)
-pub enum Body { Home, Join, Browse, Room, Connecting, Preparation }
+pub enum Body { Home, Join, Browse, Connecting, Lobby }
 
 @derive(Copy, Eq)
 pub enum Menu { Nothing, Settings, Tracks, Volume, Scenarios }
@@ -17,12 +17,13 @@ pub struct Video {
 }
 
 pub enum Msg {
-    CreateRoom
+    ChooseFilm
+    Continue(u64)
     OpenJoin
-    WatchAlone
     HostLan
     BrowseLan
-    Resume
+    Name(ui.FieldChange)
+    NameDone
     Code(ui.FieldChange)
     Relay(ui.FieldChange)
     Address(ui.FieldChange)
@@ -81,6 +82,8 @@ pub struct App {
     pub refocused: bool
     priv web_url: Option<str>
     priv link: Option<str>
+    priv invited: bool
+    priv name: ui.TextField
     priv code: ui.TextField
     priv relay: ui.TextField
     priv address: ui.TextField
@@ -132,6 +135,8 @@ pub fn App.new(language: words.Language) -> App {
         refocused: false,
         web_url: .None,
         link: .None,
+        invited: false,
+        name: field(""),
         code: field(""),
         relay: field(net.DEFAULT_RELAY),
         address: field(""),
@@ -223,6 +228,8 @@ pub fn App.follow(mut a: App) {
     let role = a.view.role
     let local = role == desk.Role.Local
     if a.view.error.is_none() { a.dismissed = .None }
+    if local { a.invited = false }
+    if a.menu != Menu.Settings { a.name.set(a.view.my_name) }
     if a.last_role != desk.Role.Local && local {
         a.place = if a.joining { .Join } else { .Home }
         a.joining = false
@@ -232,16 +239,16 @@ pub fn App.follow(mut a: App) {
     }
     a.last_role = role
     if a.view.connected || role == desk.Role.Host { a.joining = false }
-    if local && !a.view.loading && a.view.file.is_none() && a.place == Place.Preparation { a.place = .Home }
+    if local && !a.view.loading && a.view.file.is_none() && a.place == Place.Lobby { a.place = .Home }
     if local && a.place == Place.Watching && !a.view.watching && !a.view.loading {
         a.fullscreen = false
         a.place = .Home
     }
     if !local && !(a.joining && !a.view.connected) {
         if a.place == Place.Watching && !a.view.watching { a.fullscreen = false }
-        a.place = if a.view.watching { .Watching } else { .Preparation }
+        a.place = if a.view.watching { .Watching } else { .Lobby }
     } else if a.view.loading || a.view.watching {
-        a.place = if a.view.player.status.loaded && !a.view.loading { .Watching } else { .Preparation }
+        a.place = if a.view.player.status.loaded && !a.view.loading { .Watching } else { .Lobby }
     }
     if local || !a.view.connected { a.confirm = false }
     if a.last_generation != a.view.player.status.generation {
@@ -260,9 +267,8 @@ pub fn App.body(a: App) -> Body {
     if a.connecting_by_code() || a.place == Place.Join { return .Join }
     if a.place == Place.Home { return .Home }
     if a.place == Place.Browse { return .Browse }
-    if !a.view.connected && a.view.role == desk.Role.Host { return .Room }
     if !a.view.connected && a.view.role == desk.Role.Guest { return .Connecting }
-    .Preparation
+    .Lobby
 }
 
 pub fn App.text(a: App) -> words.Strings { a.view.language.text() }
@@ -280,16 +286,7 @@ pub fn App.cancelling(a: App) -> bool { a.view.preparing || a.view.scheduled || 
 
 pub fn App.must_show_controls(a: App) -> bool {
     let v = a.view
-    a.room_panel || !v.player.status.loaded || v.player.status.paused || v.player.status.blocked || v.preparing || v.scheduled || (v.role != desk.Role.Local && !v.connected) || switching(v) || busy_stream(v) || a.seek.is_some() || a.menu != Menu.Nothing || a.held
-}
-
-priv fn busy_stream(v: desk.View) -> bool {
-    if v.buffering || v.peer_buffering || v.waiting_buffer { return true }
-    if v.peer_stream is .Some(peer) && peer.reconnecting { return true }
-    match v.stream.phase {
-        .Offering | .Connecting | .Probing | .Reconnecting | .Error(_) => true,
-        _ => false,
-    }
+    a.room_panel || centre(v) != Centre.Nothing || v.player.status.paused || v.player.status.blocked || v.preparing || v.scheduled || a.seek.is_some() || a.menu != Menu.Nothing || a.held
 }
 
 priv fn App.do(mut a: App, move order: desk.Command) { if a.scenario.is_none() { a.orders.push(order) } }
@@ -378,8 +375,14 @@ priv fn App.mute(mut a: App) {
     }
 }
 
+priv fn App.close_menu(mut a: App) {
+    let named = a.menu == Menu.Settings && !a.name.value.trim().is_empty() && a.name.value != a.view.my_name
+    a.menu = .Nothing
+    if named { a.do(.SetName(a.name.value.clone())) } else { a.name.set(a.view.my_name) }
+}
+
 priv fn App.escape(mut a: App) {
-    if a.menu != Menu.Nothing { a.menu = .Nothing } else if a.confirm { a.confirm = false } else if a.watching() { a.fullscreen = false } else { a.back() }
+    if a.menu != Menu.Nothing { a.close_menu() } else if a.confirm { a.confirm = false } else if a.watching() { a.fullscreen = false } else { a.back() }
 }
 
 priv fn App.edit_code(mut a: App, change: ui.FieldChange) {
@@ -438,21 +441,24 @@ pub fn App.was_copied(a: App, value: str) -> bool { a.copied is .Some(copied) &&
 
 priv fn App.handle_home(mut a: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
     match msg {
-        .CreateRoom => {
+        .ChooseFilm => {
             a.code_entry = false
-            a.do(.HostInternet(a.relay.value.clone()))
+            a.do(.ChooseFilm(a.relay.value.clone()))
+        },
+        .Continue(id) => {
+            a.code_entry = false
+            a.do(.ContinueSitting { id, relay: a.relay.value.clone() })
         },
         .OpenJoin => {
             a.place = .Join
             cmds.focus(ui.Id.root().child("root").child("frame").child("page").child("body").child("field").child("code"))
         },
-        .WatchAlone => a.do(.Open),
         .HostLan => if a.lan_port() is .Some(port) { a.do(.HostAuto(port)) },
         .BrowseLan => {
             a.place = .Browse
             a.do(.Discover)
         },
-        .Resume => a.do(.Control(room.Control.Play)),
+        .Name(change) => { let _ = a.name.apply_change(change) },
         .Code(change) => a.edit_code(change),
         .Relay(change) => { let _ = a.relay.apply_change(change) },
         .Address(change) => { let _ = a.address.apply_change(change) },
@@ -505,8 +511,8 @@ impl ui.App<Msg> for App {
             .RequestLeave => a.request_leave(),
             .LeaveNow => a.leave(),
             .Stay => a.confirm = false,
-            .Open(menu) => a.menu = if a.menu == menu { .Nothing } else { menu },
-            .CloseMenu => a.menu = .Nothing,
+            .Open(menu) => if a.menu == menu { a.close_menu() } else { a.menu = menu },
+            .CloseMenu | .NameDone => a.close_menu(),
             .Lan(on) => a.lan = on,
             .Light(on) => a.light = on,
             .Speak(language) => {
@@ -514,7 +520,10 @@ impl ui.App<Msg> for App {
                 a.do(.SetLanguage(language))
                 if a.scenario is .Some(shown) { a.show(shown) }
             },
-            .Copy(value) => a.copy_out(value, mut cmds),
+            .Copy(value) => {
+                if invite(a) is .Some(offered) && offered == value { a.invited = true }
+                a.copy_out(value, mut cmds)
+            },
             .CopyOver(turn) => if turn == a.copies { a.copied = .None },
             .Order(order) => {
                 a.menu = .Nothing

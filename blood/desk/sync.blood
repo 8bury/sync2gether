@@ -23,7 +23,7 @@ pub fn Desk.feed_host(mut d: Desk) {
     d.host.presence.streaming = d.view.stream.active
     d.host.presence.web_stream = streams
     d.host.presence.web_remux = streams && d.can_remux
-    d.host.presence.stream_invite = d.stream.invited
+    d.host.presence.stream_invite = streams
 }
 
 pub fn Desk.flush_host(mut d: Desk) {

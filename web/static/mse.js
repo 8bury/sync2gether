@@ -322,7 +322,7 @@ export class MseController {
     if (this.closed) return;
     const frag = decodeFragment(buffer);
     if (!frag) {
-      this.fail("O anfitrião enviou dados de streaming inválidos.", true);
+      this.fail("O filme chegou com dados inválidos.", true);
       return;
     }
     if (!this.expects(frag.kind, frag.index)) return;
@@ -338,7 +338,7 @@ export class MseController {
       return;
     }
     if (frag.total > MAX_MSE_SEGMENT_BYTES) {
-      this.fail("Segmento de streaming maior que o limite permitido.", true);
+      this.fail("O filme chegou com um trecho grande demais.", true);
       return;
     }
     if (frag.offset === 0 || !this.assembly || this.assembly.kind !== frag.kind || this.assembly.index !== frag.index) {
@@ -393,7 +393,7 @@ export class MseController {
       this.awaiting.delete(key);
       this.awaitingSentAt.delete(key);
       this.controlRetries.delete(key);
-      this.fail("O anfitrião não conseguiu preparar este trecho do filme.", true);
+      this.fail("Quem abriu a sala não conseguiu preparar este trecho do filme.", true);
       return;
     }
     const segment = frag.index & 0x00ffffff;
@@ -404,7 +404,7 @@ export class MseController {
     this.failures.set(segment, failures);
     try { this.plan?.failed(segment); } catch {}
     if (failures > MAX_SEGMENT_RETRIES) {
-      this.fail("O anfitrião não conseguiu preparar este trecho do filme.", true);
+      this.fail("Quem abriu a sala não conseguiu preparar este trecho do filme.", true);
       return;
     }
     this.pump();
@@ -808,13 +808,13 @@ export class MseController {
 
   maybeEnd() {
     const ms = this.mediaSource;
-    if (!this.plan || this.endedSignaled || this.video.seeking || !ms || ms.readyState !== "open") return;
+    if (!this.plan || this.endedSignaled || !ms || ms.readyState !== "open") return;
     if (this.appendQueue.length > 0 || this.reading.size > 0) return;
     const len = this.plan.len();
     if (len <= 0) return;
     if (!this.isFed(len - 1)) return;
     const cur = this.video.currentTime || 0;
-    if (this.plan.segment_at(cur) < len - 2) return;
+    if (this.plan.segment_at(cur) < len - (this.video.seeking ? 1 : 2)) return;
     try {
       const duration = this.targetDuration();
       if (duration > 0) ms.duration = Math.max(Number(ms.duration) || 0, duration);
@@ -1025,7 +1025,7 @@ export class MseController {
     if (this.timeoutBurst > MAX_TIMEOUT_BURST && !this.stallReported) {
       this.stallReported = true;
       if (this.onStall) this.onStall();
-      else this.fail("O anfitrião não está enviando os trechos do filme.", true);
+      else this.fail("Os trechos do filme pararam de chegar.", true);
     }
   }
 

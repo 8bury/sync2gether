@@ -20,7 +20,7 @@ priv fn copy_of(d: Desk, media: room.Media) -> Option<u64> {
 pub fn Desk.follow_host(mut d: Desk) {
     if !(d.view.role is .Guest) || !d.view.connected || d.view.loading { return }
     let .Some(state) = d.guest.snapshot.clone() else { return }
-    let .Some(media) = state.host.media else { return }
+    let .Some(media) = state.host.media.clone() else { return }
     if d.presence.media is .Some(mine) && mine == media {
         d.shelf.handled = .Some(media)
         return
@@ -34,13 +34,13 @@ pub fn Desk.follow_host(mut d: Desk) {
     }
     if d.shelf.follows_stream && d.stream.session.is_none() {
         let waiting = d.shelf.stream_after is .Some(at) && d.now < at
-        if state.host.ready && !waiting && !d.view.stream.active {
+        if state.host.ready && can_send_film(state.host) && !waiting && !d.view.stream.active {
             d.shelf.handled = .Some(media)
             d.start_guest_stream()
         }
         return
     }
-    d.shelf.handled = .Some(media)
+    d.shelf.handled = .Some(media.clone())
     if d.switching_episode() && d.view.watching { d.set_watching(false, .None) }
 }
 

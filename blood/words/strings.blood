@@ -4,11 +4,12 @@ pub struct Strings {
     pub common: Common
     pub settings: Settings
     pub home: Home
+    pub dates: Dates
+    pub people: People
+    pub lobby: Lobby
+    pub ending: Ending
     pub browse: Browse
     pub room: Room
-    pub preparation: Preparation
-    pub copies: Copies
-    pub stream: Stream
     pub player: Player
     pub episodes: Episodes
     pub status: Status
@@ -23,26 +24,15 @@ pub struct Common {
     pub back: str
     pub cancel: str
     pub copied: str
-    pub copy_code: str
     pub copy_address: str
     pub other_person: str
     pub other_person_object: str
     pub room_of: str
-    pub loading: str
-    pub loading_video: str
-    pub reconnecting_stream: str
-    pub connecting_stream: str
-    pub preparing_stream: str
-    pub reconnect_p2p: str
-    pub cached: str
-    pub ahead: str
     pub relay_offline: str
     pub local_playback: str
     pub refresh_rooms: str
     pub request_join: str
     pub waiting_approval: str
-    pub files_match: str
-    pub preparing_playback: str
     pub volume_here: str
     pub paused: str
     pub cannot_continue: str
@@ -51,14 +41,14 @@ pub struct Common {
 
 pub struct Settings {
     pub title: str
-    pub copy_room_code: str
+    pub your_name: str
+    pub name_hint: str
     pub appearance: str
     pub dark: str
     pub light: str
     pub language: str
     pub network: str
     pub advanced_network: str
-    pub advanced_network_hint: str
     pub lan_port: str
     pub relay_server: str
     pub change_before_room: str
@@ -74,24 +64,102 @@ pub struct Settings {
 
 pub struct Home {
     pub lead: str
-    pub code_placeholder: str
-    pub creating_room: str
-    pub create_room: str
-    pub join_with_code: str
-    pub join_with_code_hint: str
-    pub watch_alone: str
-    pub watch_alone_hint: str
+    pub choose_film: str
+    pub choose_other: str
+    pub got_invite: str
+    pub resume: str
+    pub opening: str
+    pub last_sittings: str
+    pub stopped_at: str
+    pub stopped_at_row: str
+    pub up_next: str
+    pub up_next_row: str
+    pub with: str
+    pub forget: str
     pub lan_host: str
     pub lan_host_hint: str
     pub lan_browse: str
     pub lan_browse_hint: str
-    pub resume_movie: str
-    pub code_question: str
-    pub code_tooltip: str
-    pub code_help: str
+    pub invite_question: str
+    pub invite_placeholder: str
+    pub invite_help: str
     pub joining: str
     pub try_again: str
     pub join: str
+}
+
+pub struct Dates {
+    pub today: str
+    pub yesterday: str
+    pub weekdays: [str; 7]
+    pub months: [str; 12]
+    pub month_day: str
+    pub month_first: bool
+}
+
+pub struct People {
+    pub you: str
+    pub and: str
+    pub here: str
+    pub ready: str
+    pub awaited: str
+    pub behind: str
+    pub arriving: str
+    pub away: str
+    pub idle: str
+    pub one_here: str
+    pub many_here: str
+    pub one_arrived: str
+    pub many_arrived: str
+    pub one_left: str
+    pub many_left: str
+    pub one_behind: str
+    pub many_behind: str
+    pub one_caught_up: str
+    pub many_caught_up: str
+    pub one_dropped: str
+    pub many_dropped: str
+    pub one_returned: str
+    pub many_returned: str
+}
+
+pub struct Lobby {
+    pub choose: str
+    pub host_choosing: str
+    pub picker_open: str
+    pub checking: str
+    pub cancel_check: str
+    pub opening: str
+    pub settling: str
+    pub reselect: str
+    pub continues_at: str
+    pub from_start: str
+    pub back_to: str
+    pub call_people: str
+    pub invite_copied: str
+    pub copy_invite: str
+    pub copy_again: str
+    pub creating_invite: str
+    pub start: str
+    pub cancel_start: str
+    pub change_film: str
+    pub have_file: str
+    pub own_file: str
+    pub other_file: str
+    pub needs_file: str
+    pub choose_copy: str
+    pub different: str
+    pub slow_link: str
+    pub cannot_receive: str
+    pub outdated: str
+    pub addresses_seen: str
+}
+
+pub struct Ending {
+    pub title: str
+    pub watched: str
+    pub watched_with: str
+    pub close: str
 }
 
 pub struct Browse {
@@ -123,17 +191,13 @@ pub struct Room {
     pub stay: str
     pub title: str
     pub close: str
-    pub watching_alone: str
-    pub connected: str
-    pub disconnected: str
-    pub your_file: str
+    pub film: str
     pub no_file: str
-    pub peer_file: str
-    pub waiting_file: str
-    pub change_movie: str
+    pub streaming: str
+    pub sending: str
+    pub receiving: str
     pub connection_details: str
     pub internet_room: str
-    pub code: str
     pub port: str
     pub address: str
     pub drift: str
@@ -144,106 +208,11 @@ pub struct Room {
     pub end_room: str
     pub leave_room: str
     pub back_home: str
-    pub left_room: str
     pub closed_by: str
     pub closed_by_host: str
 }
 
-pub struct Preparation {
-    pub start_watching: str
-    pub checking_your_file_note: str
-    pub checking_your_file: str
-    pub picker_open: str
-    pub choose_to_start: str
-    pub choose_video_here: str
-    pub peer_checking: str
-    pub waiting_peer_file: str
-    pub peer_missing: str
-    pub pick_same_content: str
-    pub loading_to_start: str
-    pub reselect_if_waiting: str
-    pub waiting_player: str
-    pub movie_ready: str
-    pub stabilizing: str
-    pub preparing_connection: str
-    pub preparing_files: str
-    pub preparing: str
-    pub all_set: str
-    pub same_movie: str
-    pub did_not_open: str
-    pub copies_differ: str
-    pub checking_copies: str
-    pub almost_ready: str
-    pub choose_movie: str
-    pub choose_same_movie: str
-    pub cancel_start: str
-    pub change_my_file: str
-    pub send_code: str
-    pub send_address: str
-    pub click_to_copy: str
-    pub name_copied: str
-    pub generating_code: str
-    pub browser_hint: str
-    pub copy_browser_link: str
-}
-
-pub struct Copies {
-    pub not_joined: str
-    pub choosing_file: str
-    pub checking: str
-    pub player_unavailable: str
-    pub different_content: str
-    pub verified: str
-    pub preparing_player: str
-    pub waiting_choice: str
-    pub not_chosen: str
-    pub you: str
-    pub cancel_verification: str
-    pub change_file: str
-    pub choose_file: str
-    pub copy_your_file_name: str
-    pub copy_peer_file_name: str
-    pub receiving_movie: str
-    pub no_file_yet: str
-}
-
-pub struct Stream {
-    pub loading: str
-    pub via_stream: str
-    pub unavailable: str
-    pub retry: str
-    pub guest_offer_title: str
-    pub guest_offer_button: str
-    pub host_offer_title: str
-    pub host_offer_button: str
-    pub guest_invited: str
-    pub invite_sent: str
-    pub cancel_invite: str
-    pub web_host_hint: str
-    pub peer_outdated: str
-    pub peer_asked: str
-    pub opening: str
-    pub probing: str
-    pub sending: str
-    pub receiving: str
-    pub complete: str
-    pub streaming: str
-    pub stop: str
-    pub sent: str
-    pub link: str
-    pub movie_rate: str
-    pub now: str
-    pub advice_ready: str
-    pub advice_tight: str
-    pub advice_prebuffer: str
-    pub direct_title: str
-    pub direct: str
-    pub stop_streaming: str
-}
-
 pub struct Player {
-    pub preparing_movie: str
-    pub open_local_copy: str
     pub interrupted: str
     pub cancel_operation: str
     pub play: str
@@ -272,31 +241,12 @@ pub struct Player {
     pub you_paused: str
     pub peer_paused: str
     pub at: str
-    pub peer_lost: str
-    pub waiting_return: str
     pub connection_lost: str
-    pub reconnecting_with: str
-    pub p2p_offline: str
-    pub p2p_reconnecting: str
-    pub p2p_connecting: str
-    pub p2p_done: str
-    pub p2p_progress: str
-    pub p2p_interrupted: str
-    pub reconnecting_stream_with: str
-    pub waiting_peer_load: str
-    pub loading_to_resume: str
-    pub alone: str
-    pub peer_disconnected: str
-    pub peer_reconnecting: str
-    pub peer_left: str
-    pub left_title: str
-    pub left_detail: str
-    pub peer_loading: str
-    pub peer_waiting_video: str
-    pub peer_p2p: str
-    pub peer_reconnecting_p2p: str
-    pub peer_in_sync: str
-    pub movie_together: str
+    pub coming_back: str
+    pub loading: str
+    pub waiting_for: str
+    pub film_stopped: str
+    pub reconnect: str
     pub room_details: str
 }
 
@@ -348,22 +298,26 @@ pub struct Status {
 
 pub struct States {
     pub idle: str
-    pub join_code: str
+    pub sittings: str
+    pub join: str
     pub browsing: str
     pub connecting: str
     pub pending_approval: str
     pub approval: str
+    pub waiting: str
     pub choosing: str
     pub verifying: str
-    pub mismatch: str
-    pub stabilizing: str
+    pub settling: str
     pub player_error: str
     pub ready: str
-    pub waiting: str
-    pub synchronized: str
+    pub resuming: str
+    pub guest: str
+    pub watching: str
     pub paused: str
+    pub awaited: str
+    pub behind: str
     pub reconnecting: str
-    pub peer_left: str
+    pub ended: str
     pub room_closed: str
     pub episodes: str
     pub episode_countdown: str
@@ -374,9 +328,9 @@ pub struct Demo {
     pub badge: str
     pub scenarios: str
     pub video: str
-    pub file: str
-    pub peer_file: str
-    pub peer_other_file: str
+    pub film: str
+    pub other_film: str
+    pub episode: str
     pub subtitle: str
     pub episodes: [str; 4]
     pub error: str
@@ -390,6 +344,7 @@ pub struct Errors {
     pub address_format: str
     pub app_busy: str
     pub pick_title: str
+    pub pick_moved_title: str
     pub pick_subtitle_title: str
     pub subtitle_too_large: str
     pub subtitle_invalid: str

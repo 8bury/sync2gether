@@ -706,3 +706,30 @@ test "a retry while connected clears the connection" {
         assert orders[n - 1] is .Connect { at } && at == 900.0
     }
 }
+
+test "whoever opens the room starts alone and changes the name on the way" {
+    provide { secure.Sodium } {
+        let g = group([])?
+        assert g.host.view().matched && g.host.view().ready && !g.host.view().connected
+        g.host.control(.Play, g.now)
+        turn(mut g, 200)
+        assert g.host.view().playing && !g.player.paused
+        g.host.set_name("Léo", g.now)
+        comes(mut g, "Ana")?
+        turn(mut g, 100)
+        assert g.watchers[0].guest.view().people.map({ p => p.name.clone() }) == ["Léo", "Ana"]
+        assert g.watchers[0].guest.view().peer == .Some("Léo")
+    }
+}
+
+test "someone without the film does not hold the others back" {
+    provide { secure.Sodium } {
+        let g = group(["Ana", "Bia"])?
+        let _ = g.watchers[1].guest.set_media(.None, .None)
+        turn(mut g, 60)
+        assert g.host.view().ready && g.host.view().matched
+        g.host.control(.Play, g.now)
+        turn(mut g, 300)
+        assert g.host.view().playing && !g.watchers[0].player.paused
+    }
+}

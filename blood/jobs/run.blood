@@ -72,6 +72,8 @@ priv fn find_episodes(scan: u64, source: desk.EpisodeSource, language: words.Lan
     let wanted: Option<u64> = .None
     let picked = match source {
         .Paths(paths) => dialog.Choice.Picked(paths.clone()),
+        .Film => dialog.choose(text.pick_title, .Videos, NEVER),
+        .Moved(name) => dialog.choose(words.fill(text.pick_moved_title, name), .Videos, NEVER),
         .Files => dialog.choose(text.pick_episodes_title, .Videos, NEVER),
         .Folder => dialog.choose(text.pick_folder_title, .Folder, NEVER),
         .FileOf { id, name } => {
@@ -124,6 +126,7 @@ pub fn run(work: Work, places: Places, cancelled: std.sync.Atomic<u64>, say: |de
         .SavePreferences { language, name } => {
             if places.config is .Some(dir) { let _ = try save_preferences(dir, language, name) }
         },
+        .SaveSittings(sittings) => { if places.config is .Some(dir) { let _ = try save_sittings(dir, sittings) } },
         .CancelIdentify | .Hash { .. } | .Warm(_) => {},
     }
 }

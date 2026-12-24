@@ -418,7 +418,6 @@ export class HostStreamController {
 
     this.sessions = new Map();
     this.error = null;
-    this.hiddenWhileStreaming = false;
   }
 
   setFile({ file, media, chunkSize, digest, hashTable, remux }) {
@@ -430,18 +429,10 @@ export class HostStreamController {
     this.hashTable = hashTable || null;
     this.remux = remux || null;
     this.error = null;
-    this.hiddenWhileStreaming = false;
   }
 
   active() {
     return this.sessions.size > 0;
-  }
-
-  noteHidden() {
-    if (this.active()) {
-      this.hiddenWhileStreaming = true;
-      this.onStateChange?.();
-    }
   }
 
   describeFilm(id, sdp) {
@@ -466,7 +457,6 @@ export class HostStreamController {
       return;
     }
     this.error = null;
-    if (!this.active()) this.hiddenWhileStreaming = false;
     const session = new HostStreamSession(this, id);
     this.sessions.set(id, session);
     this.onStateChange?.();
@@ -517,7 +507,6 @@ export class HostStreamController {
       uniqueChunks: sessions.length ? slowest : 0,
       totalChunks: sessions.length ? sessions[0].server.total_chunks() : 0,
       remux: Boolean(this.remux && this.remux.mse),
-      hiddenWarning: this.hiddenWhileStreaming,
       error: this.error,
     };
   }

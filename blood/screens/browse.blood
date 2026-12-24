@@ -49,10 +49,10 @@ priv fn room_row(a: App, mut v: ui.View<Msg>, at: u64, r: Room, c: Palette) {
     }
 }
 
-priv fn input(mut v: ui.View<Msg>, key: str, label: str, hint: str, f: ui.TextField, w: ui.Sizing, high: f32, c: Palette, send: |move ui.FieldChange| -> Msg) {
-    let look = v.style(ui.Style { font: mono(14.0), color: .Some(if f.value.is_empty() { c.faint } else { c.text }), bg: .Some(c.inset), border_w: 1.0, border: .Some(c.border), radius: 6.0, pad: ui.Insets.xy(12.0, (high - 18.0) * 0.5) })
+priv fn input(mut v: ui.View<Msg>, key: str, label: str, hint: str, f: ui.TextField, w: ui.Sizing, high: f32, font: ui.Font, c: Palette, send: |move ui.FieldChange| -> Msg) {
+    let look = v.style(ui.Style { font, color: .Some(if f.value.is_empty() { c.faint } else { c.text }), bg: .Some(c.inset), border_w: 1.0, border: .Some(c.border), radius: 6.0, pad: ui.Insets.xy(12.0, (high - 18.0) * 0.5) })
     v.stack(key, ui.Box { w, h: pt(high) }) { mut v =>
-        v.text_field("input", if hint.is_empty() { label } else { hint }, f, ui.FieldSpec { w: .Fill, h: pt(high), font: .Some(mono(14.0)), style: look }) { move change => send(change) }
+        v.text_field("input", if hint.is_empty() { label } else { hint }, f, ui.FieldSpec { w: .Fill, h: pt(high), font: .Some(font), style: look }) { move change => send(change) }
     }
 }
 
@@ -78,7 +78,7 @@ priv fn manual_address(a: App, mut v: ui.View<Msg>, r: Room, c: Palette) {
 }
 
 priv fn address_input(a: App, mut v: ui.View<Msg>, ask: Button, c: Palette) {
-    input(mut v, "field", a.text().browse.host_address_hint, "192.168.1.10:7842", a.address, .Fill, 40.0, c) { move change => .Address(change) }
+    input(mut v, "field", a.text().browse.host_address_hint, "192.168.1.10:7842", a.address, .Fill, 40.0, mono(14.0), c) { move change => .Address(change) }
     button(mut v, "ask", ask, c, .AskTyped)
 }
 

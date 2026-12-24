@@ -28,7 +28,7 @@ pub struct Stopped { pub asked: Asked }
 pub const VERSION: str = "0.11.0"
 
 pub const USAGE: str = """
-sync2gether: assista ao mesmo filme com outra pessoa, cada um no seu PC.
+sync2gether: assista ao mesmo filme com quem está longe, cada um no seu PC.
 
 Uso: sync2gether [OPÇÕES]
 

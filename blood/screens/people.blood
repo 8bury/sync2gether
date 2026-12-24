@@ -1,0 +1,141 @@
+namespace screens
+
+pub fn initial(name: str) -> str {
+    for c in std.text.chars(name.trim()) {
+        let code: u32 = c
+        let small = (code >= 97 && code <= 122) || (code >= 224 && code <= 254 && code != 247)
+        let out: str = ""
+        std.text.push_scalar(mut out, if small { code - 32 } else { code })
+        return out
+    }
+    "?"
+}
+
+pub fn joined(t: words.Strings, names: Vec<str>) -> str {
+    if names.is_empty() { return "" }
+    if names.len() == 1 { return names[0].clone() }
+    let first: Vec<str> = []
+    for i in 0..names.len() - 1 { first.push(names[i].clone()) }
+    words.fill_two(t.people.and, std.text.join(first, ", "), names[names.len() - 1])
+}
+
+pub fn others(v: desk.View) -> Vec<str> {
+    let out: Vec<str> = []
+    for person in v.people { if person.id != v.me { out.push(person.name.clone()) } }
+    if out.is_empty() && v.connected && v.peer_name is .Some(name) { out.push(name.clone()) }
+    out
+}
+
+pub fn company(t: words.Strings, v: desk.View) -> str {
+    let names = others(v)
+    if names.is_empty() { t.common.other_person_object.clone() } else { joined(t, names) }
+}
+
+pub fn host_name(t: words.Strings, v: desk.View) -> str {
+    for person in v.people { if person.id == 0 && person.id != v.me { return person.name.clone() } }
+    v.peer_name.clone() ?? t.common.other_person.clone()
+}
+
+pub fn waited_for(v: desk.View) -> Vec<str> { room.awaited(v.people, v.me) }
+
+pub fn mood_words(t: words.People, mood: room.Mood, watching: bool) -> str {
+    match mood {
+        .Here => if watching { t.here.clone() } else { t.ready.clone() },
+        .Awaited => t.awaited.clone(),
+        .Behind => t.behind.clone(),
+        .Arriving => t.arriving.clone(),
+        .Away => t.away.clone(),
+        .Idle => t.idle.clone(),
+    }
+}
+
+priv fn news_words(t: words.People, change: room.Change, many: bool) -> str {
+    let (one, more) = match change {
+        .Arrived => (t.one_arrived.clone(), t.many_arrived.clone()),
+        .Left => (t.one_left.clone(), t.many_left.clone()),
+        .FellBehind => (t.one_behind.clone(), t.many_behind.clone()),
+        .CaughtUp => (t.one_caught_up.clone(), t.many_caught_up.clone()),
+        .Dropped => (t.one_dropped.clone(), t.many_dropped.clone()),
+        .Returned => (t.one_returned.clone(), t.many_returned.clone()),
+    }
+    if many { more } else { one }
+}
+
+pub fn news_text(t: words.Strings, news: Vec<desk.Headline>) -> Option<str> {
+    if news.is_empty() { return .None }
+    let latest = news[news.len() - 1].change
+    let names: Vec<str> = []
+    for each in news { if each.change == latest && !names.any({ name => name == each.name }) { names.push(each.name.clone()) } }
+    .Some(words.fill(news_words(t.people, latest, names.len() > 1), joined(t, names)))
+}
+
+@derive(Copy)
+pub struct Ring {
+    pub size: f32
+    pub edge: f32
+    pub back: ui.Color
+}
+
+priv const SHADES: [f32; 4] = [0.0, 0.17, 0.34, 0.45]
+
+priv fn strays(mood: room.Mood) -> bool { mood == .Awaited || mood == .Behind || mood == .Away }
+
+priv struct Spotted {
+    person: room.Person
+    shade: f32
+    x: f32
+}
+
+priv fn lined_up(people: Vec<room.Person>, ring: Ring) -> (Vec<Spotted>, f32) {
+    let out: Vec<Spotted> = []
+    let x: f32 = 0.0
+    for apart in [false, true] {
+        for i in 0..people.len() {
+            if strays(people[i].mood) != apart { continue }
+            if !out.is_empty() { x += if apart { ring.size + ring.size * 0.12 } else { ring.size * 0.76 } }
+            out.push(Spotted { person: people[i].clone(), shade: SHADES[i % 4], x })
+        }
+    }
+    (out, if out.is_empty() { 0.0 } else { x + ring.size })
+}
+
+pub fn circles_width(people: Vec<room.Person>, ring: Ring) -> f32 {
+    let (_, wide) = lined_up(people, ring)
+    wide
+}
+
+pub fn circle(mut v: ui.View<Msg>, key: str, person: room.Person, shade: f32, ring: Ring, c: Palette) {
+    let away = person.mood == .Away
+    let faint = away || person.mood != .Here
+    let fill = ui.Color.mix_srgb(c.text, c.background, if faint { shade * 0.4 + 0.52 } else { shade })
+    let look = v.style(ui.Style {
+        bg: .Some(if away { ring.back } else { fill }),
+        border_w: if away { 1.5 } else { ring.edge },
+        border: .Some(if away { c.border_strong } else { ring.back }),
+        radius: ring.size * 0.5,
+        pad: ui.Insets.zero(),
+    })
+    v.row(key, ui.Box { style: look, w: pt(ring.size), h: pt(ring.size), align: .Center, justify: .Center }) { mut v =>
+        text(mut v, "letter", initial(person.name), medium(ring.size * 0.37), if away { c.muted } else { c.action_ink })
+    }
+}
+
+pub fn circles(mut v: ui.View<Msg>, key: str, people: Vec<room.Person>, more: bool, ring: Ring, c: Palette) {
+    let (line, filled) = lined_up(people, ring)
+    let spare: f32 = ring.size + ring.size * 0.12
+    v.stack(key, ui.Box { w: pt(filled + if more { spare } else { 0.0 }), h: pt(ring.size) }) { mut v =>
+        for i in 0..line.len() {
+            v.row("at-${i}", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                v.spacer("before", pt(line[i].x), pt(1.0))
+                circle(mut v, "circle", line[i].person, line[i].shade, ring, c)
+            }
+        }
+        if more {
+            v.row("more", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                v.spacer("before", pt(filled + ring.size * 0.12), pt(1.0))
+                let empty = v.style(ui.Style { border_w: 1.5, border: .Some(c.border_strong), radius: ring.size * 0.5, bg: .Some(ui.Color.clear()) })
+                v.rect("empty", ui.Box { style: empty, w: pt(ring.size), h: pt(ring.size) })
+            }
+        }
+    }
+}

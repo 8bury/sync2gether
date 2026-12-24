@@ -160,6 +160,7 @@ priv fn told(mut d: Desk, media: room.Media, name: str, revision: u64, switching
     state.host.media = .Some(media.clone())
     state.host.file_name = .Some(name.clone())
     state.host.ready = true
+    state.host.webrtc_stream = true
     state.host.duration = 60.0
     state.host.episodes = true
     if switching { state.episodes = .Some(room.EpisodeCursor { revision: 1, total: 1, current: .Some(1), previous: .None, next: .None, switching }) }
@@ -214,6 +215,21 @@ test "a guest that streams asks for the next film too" {
     assert d.stream.session.is_none()
     d.follow_host()
     assert d.streams.any { o => o is .Offer { reuse, .. } && !reuse }
+}
+
+test "a file that is not the film of the room leaves the stream alone" {
+    let d = guest_of(media_of("a", 10), "E1.mkv")
+    d.view.file = .Some("E1.mkv")
+    d.follow_stream()
+    d.stream.session = .Some(Holding { media: media_of("a", 10), digest: "d", stats: CacheStats {} })
+    d.view.stream.active = true
+    d.open(.Some("/s/other.mkv"))
+    verify(mut d, verified("c", "other.mkv", 30), "other.mkv")
+    assert d.view.notice == .Some(d.text().lobby.other_file)
+    assert d.stream.session.is_some() && d.view.file == .Some("E1.mkv") && !d.view.loading
+    d.open(.Some("/s/mine.mkv"))
+    verify(mut d, verified("a", "mine.mkv", 10), "mine.mkv")
+    assert d.stream.session.is_none() && last_load(d) == .Some("/s/mine.mkv")
 }
 
 test "a refused reconnect is retried and an explicit stop holds for the next film" {

@@ -21,14 +21,13 @@ priv fn room_panel(a: App, mut v: ui.View<Msg>, high: f32, c: Palette) {
                     icon_button(mut v, "close", .Close, t.room.close, 32.0, 16.0, c, .Panel)
                 }
                 panel_people(a, mut v, width, c)
-                panel_files(a, mut v, width, c)
+                panel_film(a, mut v, width, c)
                 panel_episodes(a, mut v, width, c)
                 if a.view.role == desk.Role.Host && a.view.file.is_some() { panel_subtitle(a, mut v, width, c) }
                 if a.view.role == desk.Role.Guest && a.view.file.is_some() {
                     section(mut v, "own-subtitle", t.player.local_subtitle, c)
                     button(mut v, "own-subtitle-open", Button { kind: .Secondary, label: t.player.open_local_subtitle.clone(), scale: .Medium, width: .Fill }, c, .Order(.OpenLocalSubtitle))
                 }
-                room_stream(a, mut v, width, c)
                 messages(mut v, a.view.error, a.view.notice, t, c)
                 space(mut v, "details-gap", 6.0)
                 button(mut v, "details", Button { kind: .Ghost, label: t.room.connection_details.clone(), scale: .Small, trail: .Some(if a.details { Glyph.Close } else { Glyph.ArrowRight }) }, c, .Details)
@@ -41,29 +40,34 @@ priv fn room_panel(a: App, mut v: ui.View<Msg>, high: f32, c: Palette) {
 
 priv fn panel_people(a: App, mut v: ui.View<Msg>, width: f32, c: Palette) {
     let t = a.text()
-    let local = a.view.role == desk.Role.Local
-    let who = if a.view.connected { Presence.Together } else if local || a.view.peer_left { Presence.Solo } else { Presence.Lost }
-    let name = a.view.peer_name ?? if local { t.room.watching_alone } else { t.common.other_person }
-    let (label, ink) = if a.view.connected { (t.room.connected, c.success) } else if local { (t.common.local_playback, c.muted) } else if a.view.peer_left { (t.room.left_room, c.muted) } else { (t.room.disconnected, c.warning) }
-    v.row("people", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
-        pair(mut v, "pair", who, 18.0, c)
-        v.col("who", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
-            single(mut v, "name", name, medium(15.0), c.text, width - 60.0)
-            status(mut v, "state", .None, label, ink, width - 60.0)
+    let ring = Ring { size: 32.0, edge: 0.0, back: c.surface }
+    let people = a.view.people
+    for i in 0..people.len() {
+        let person = people[i]
+        let calm = person.mood == .Here
+        let state = if person.id == a.view.me && calm { t.people.you.clone() } else { mood_words(t.people, person.mood, a.view.watching) }
+        v.row("person-${person.id}", ui.Box { w: .Fill, h: pt(40.0), gap: 10.0, align: .Center }) { mut v =>
+            circle(mut v, "circle", person, SHADES[i % 4], ring, c)
+            v.col("who", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+                single(mut v, "name", person.name, medium(15.0), c.text, width - 44.0)
+                single(mut v, "state", state, sans(13.0), if calm { c.muted } else { c.warning }, width - 44.0)
+            }
         }
+    }
+    if invite(a) is .Some(value) {
+        let done = a.was_copied(value)
+        button(mut v, "invite", Button { kind: .Secondary, label: if done { t.common.copied } else if a.view.internet { t.lobby.copy_invite } else { t.common.copy_address }, scale: .Medium, width: .Fill, lead: .Some(if done { Glyph.Check } else { Glyph.Copy }) }, c, .Copy(value))
     }
 }
 
-priv fn panel_files(a: App, mut v: ui.View<Msg>, width: f32, c: Palette) {
+priv fn panel_film(a: App, mut v: ui.View<Msg>, width: f32, c: Palette) {
     let t = a.text()
-    section(mut v, "mine", t.room.your_file, c)
-    single(mut v, "my-file", a.view.file ?? t.room.no_file, sans(15.0), c.text, width)
-    if a.view.role != desk.Role.Local {
-        section(mut v, "theirs", t.room.peer_file, c)
-        single(mut v, "their-file", a.view.peer_file ?? t.room.waiting_file, sans(15.0), c.text, width)
-    }
-    space(mut v, "change-gap", 6.0)
-    button(mut v, "change", Button { kind: .Secondary, label: t.room.change_movie, scale: .Medium, width: .Fill }, c, .Order(.Open))
+    section(mut v, "film", t.room.film, c)
+    single(mut v, "film-name", if a.view.file is .Some(file) { media_title(file) } else { t.room.no_file.clone() }, sans(15.0), c.text, width)
+    if receives(a.view) {
+        single(mut v, "film-from", t.room.streaming, sans(13.0), c.muted, width)
+        button(mut v, "film-own", Button { kind: .Secondary, label: t.lobby.have_file, scale: .Medium, width: .Fill }, c, .Order(.Open))
+    } else if a.view.role != desk.Role.Guest { button(mut v, "film-change", Button { kind: .Secondary, label: t.lobby.change_film, scale: .Medium, width: .Fill }, c, .Order(.Open)) } else { single(mut v, "film-own", t.lobby.own_file, sans(13.0), c.muted, width) }
 }
 
 priv fn panel_subtitle(a: App, mut v: ui.View<Msg>, width: f32, c: Palette) {
@@ -87,24 +91,16 @@ priv fn connection_details(a: App, mut v: ui.View<Msg>, width: f32, c: Palette) 
     let font = sans(13.0)
     if view.internet {
         wrapped(mut v, "internet", t.internet_room, font, c.muted)
-        if view.room_code is .Some(code) {
-            wrapped(mut v, "code", words.fill(t.code, code), font, c.text)
-            if view.role == desk.Role.Host { copy_button(a, mut v, "copy-code", strings.common.copy_code, code, .Small, c) }
-            if a.link is .Some(link) { copy_button(a, mut v, "copy-link", strings.preparation.copy_browser_link, link, .Small, c) }
-        }
         if view.relay_offline { wrapped(mut v, "relay", strings.common.relay_offline, font, c.warning) }
     } else {
         if view.room_address is .Some(address) && unspecified(address) { wrapped(mut v, "port", words.fill(t.port, "${address.port()}"), font, c.muted) }
-        for address in room_addresses(view) {
-            wrapped(mut v, "address-${address}", words.fill(t.address, address), font, c.text)
-            copy_button(a, mut v, "copy-${address}", strings.common.copy_address, address, .Small, c)
-        }
+        for address in room_addresses(view) { wrapped(mut v, "address-${address}", words.fill(t.address, address), font, c.text) }
     }
     if view.discovery_error is .Some(error) { wrapped(mut v, "discovery", error, font, c.warning) }
     wrapped(mut v, "status", view.status, font, c.muted)
+    if flow_line(strings, view) is .Some(line) { wrapped(mut v, "flow", line, font, c.muted) }
     if view.peer_drift is .Some(drift) { wrapped(mut v, "drift", words.fill(t.drift, rounded(drift.abs() * 1000.0)), font, c.muted) }
     if view.connected && view.role == desk.Role.Guest { wrapped(mut v, "rtt", words.fill(t.rtt, rounded(view.rtt_ms)), font, c.muted) }
-    if view.role == desk.Role.Local { button(mut v, "refresh", Button { kind: .Ghost, label: strings.common.refresh_rooms, scale: .Small }, c, .Order(.Discover)) }
 }
 
 priv fn floating_panel(a: App, mut v: ui.View<Msg>, wide: f32, high: f32, c: Palette) {
@@ -120,17 +116,16 @@ priv fn confirm_leave(a: App, mut v: ui.View<Msg>, wide: f32, c: Palette) {
     let strings = a.text()
     let t = strings.room
     let host = a.view.role == desk.Role.Host
-    let peer = a.view.peer_name ?? strings.common.other_person_object
     let look = v.style(ui.Style { bg: .Some(c.surface), color: .Some(c.text), border_w: 1.0, border: .Some(c.border), radius: 10.0, pad: ui.Insets.all(24.0), blocks_input: true, overlay: true })
     sheet(mut v, "confirm", .Stay, black(0.4)) { mut v =>
         v.col("middle", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
             v.col("card", ui.Box { style: look, w: pt(std.num.min<f32>(wide - 32.0, 388.0)), h: .Hug, gap: 8.0 }) { mut v =>
                 wrapped(mut v, "title", if host { t.end_question } else { t.leave_question }, sans(20.0), c.text)
-                wrapped(mut v, "detail", words.fill(if host { t.end_detail } else { t.leave_detail }, peer), sans(15.0), c.muted)
+                wrapped(mut v, "detail", words.fill(if host { t.end_detail } else { t.leave_detail }, company(strings, a.view)), sans(15.0), c.muted)
                 space(mut v, "gap", 10.0)
                 v.row("answers", ui.Box { w: .Fill, h: .Hug, gap: 8.0, justify: .End }) { mut v =>
-                    button(mut v, "leave", Button { kind: .Secondary, label: if host { t.end } else { t.leave }, scale: .Medium }, c, .LeaveNow)
-                    button(mut v, "stay", Button { kind: .Primary, label: t.stay, scale: .Medium }, c, .Stay)
+                    button(mut v, "leave", Button { kind: .Secondary, label: if host { t.end.clone() } else { t.leave.clone() }, scale: .Medium }, c, .LeaveNow)
+                    button(mut v, "stay", Button { kind: .Primary, label: t.stay.clone(), scale: .Medium }, c, .Stay)
                 }
             }
         }

@@ -91,10 +91,11 @@ pub fn Desk.reset_episodes(mut d: Desk) {
 pub fn Desk.found_episodes(mut d: Desk, scan: u64, wanted: Option<u64>, found: Vec<FoundFile>) {
     if scan != d.shelf.scan { return }
     d.shelf.picking = false
-    if found.is_empty() { return }
+    if d.view.role is .Local && found.is_empty() { return d.stop_choosing() }
+    if d.planned_files(found) || found.is_empty() { return }
     d.view.error = .None
     match d.view.role {
-        .Host => add_to_queue(mut d, found),
+        .Host => d.add_to_queue(found, 0),
         .Guest => add_copies(mut d, found, wanted),
         .Local => {},
     }
@@ -103,6 +104,8 @@ pub fn Desk.found_episodes(mut d: Desk, scan: u64, wanted: Option<u64>, found: V
 pub fn Desk.no_episodes(mut d: Desk, scan: u64, fault: ScanFault) {
     if scan != d.shelf.scan { return }
     d.shelf.picking = false
+    if d.table.plan is .Some(plan) && plan.sitting.is_some() && !plan.moved && d.planned_files([]) { return }
+    d.stop_choosing()
     let text = d.text().errors
     d.view.error = .Some(match fault {
         .NoVideosInFolder => text.no_videos_in_folder,
@@ -129,7 +132,7 @@ priv fn queued_files(d: Desk, found: Vec<FoundFile>, loaded: Option<Identified>)
     out
 }
 
-priv fn add_to_queue(mut d: Desk, found: Vec<FoundFile>) {
+pub fn Desk.add_to_queue(mut d: Desk, found: Vec<FoundFile>, first: u64) {
     let loaded = if d.host.episodes.is_empty() { loaded_film(d) } else { Option<Identified>.None }
     let files = queued_files(d, found, loaded)
     if files.is_empty() { return }
@@ -151,9 +154,10 @@ priv fn add_to_queue(mut d: Desk, found: Vec<FoundFile>) {
     }
     d.flush_host()
     if d.host.episodes.current.is_some() || d.view.loading || ids.is_empty() { return }
-    let _ = d.host.set_current_episode(ids[0], d.now)
+    let chosen = ids[std.num.min(first, ids.len() - 1)]
+    let _ = d.host.set_current_episode(chosen, d.now)
     d.flush_host()
-    d.load_episode(ids[0])
+    d.load_episode(chosen)
 }
 
 pub fn Desk.load_episode(mut d: Desk, id: u64) {
@@ -189,7 +193,6 @@ pub fn Desk.opened_file(mut d: Desk, opening: Option<u64>, file: Identified) -> 
                 return matches
             }
             remember_copy(mut d, file)
-            d.shelf.follows_stream = false
             d.keep_current_copy()
             true
         },

@@ -1,8 +1,8 @@
 [Desktop Entry]
 Type=Application
 Name=sync2gether
-Comment=Watch local movies in sync with another person
-Comment[pt_BR]=Assista a filmes locais em sincronia com outra pessoa
+Comment=Watch local movies in sync with people far away
+Comment[pt_BR]=Assista a filmes locais em sincronia com quem está longe
 Exec=sync2gether
 Icon=video-x-generic
 Terminal=false

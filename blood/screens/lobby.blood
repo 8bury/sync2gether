@@ -1,0 +1,269 @@
+namespace screens
+
+@derive(Copy, Eq)
+pub enum Tone { Muted, Busy, Success, Warning, Error }
+
+pub fn Tone.ink(t: Tone, c: Palette) -> ui.Color {
+    match t {
+        .Muted | .Busy => c.muted,
+        .Success => c.success,
+        .Warning => c.warning,
+        .Error => c.error,
+    }
+}
+
+pub fn Tone.glyph(t: Tone) -> Option<Glyph> {
+    match t {
+        .Muted => .None,
+        .Busy => .Some(.Spinner),
+        .Success => .Some(.Check),
+        .Warning | .Error => .Some(.Alert),
+    }
+}
+
+@derive(Copy, Eq)
+pub enum Main { Start, Wait, Cancel, ChooseFilm, ChooseCopy, PickEpisode(u64), Retry }
+
+pub struct Readiness {
+    pub note: str
+    pub tone: Tone
+    pub main: Main
+}
+
+priv fn state(note: str, tone: Tone, main: Main) -> Readiness { Readiness { note: note.clone(), tone, main } }
+
+priv fn guest_waits(strings: words.Strings, v: desk.View) -> Option<Readiness> {
+    let t = strings.lobby
+    if v.role != desk.Role.Guest || v.matched { return .None }
+    if v.stream.phase is .Error(why) { return .Some(state("${t.cannot_receive}. ${why}", .Warning, if v.can_stream { .Retry } else { .ChooseCopy })) }
+    if v.episodes is .Some(q) && q.missing is .Some(id) { return .Some(state(words.fill(strings.episodes.missing_title, episode_title(q, .Some(id))), .Muted, .PickEpisode(id))) }
+    if !v.peer_verified || v.peer_loading { return .Some(state("", .Muted, .Wait)) }
+    if v.stream.active || v.can_stream { return .Some(state(t.opening, .Busy, .Wait)) }
+    if v.verified { return .Some(state(words.fill(t.different, host_name(strings, v)), .Warning, .ChooseCopy)) }
+    .Some(state(t.needs_file, .Muted, .ChooseCopy))
+}
+
+pub fn readiness(strings: words.Strings, v: desk.View) -> Readiness {
+    let t = strings.lobby
+    let p = v.player.status
+    if v.preparing || v.scheduled || v.waiting_buffer { return state(t.settling, .Busy, .Cancel) }
+    if v.loading { return state(if v.pending_file.is_some() { "" } else { t.picker_open }, .Muted, .Wait) }
+    if v.role == desk.Role.Host && v.file.is_none() { return state("", .Muted, .ChooseFilm) }
+    if guest_waits(strings, v) is .Some(found) { return found }
+    if v.error.is_some() { return state("", .Error, .Wait) }
+    if p.blocked && !p.ended && !p.buffering { return state(t.reselect, .Warning, .Wait) }
+    let alone = v.role == desk.Role.Local && p.loaded
+    if !v.ready && !alone { return state(t.settling, .Busy, .Wait) }
+    if v.role == desk.Role.Guest && v.stream.advice is .Prebuffer(seconds) { return state(words.fill(t.slow_link, "${(seconds + 59) / 60}"), .Warning, .Start) }
+    state(if v.role == desk.Role.Guest && !v.stream.active { t.own_file } else { "" }, .Muted, .Start)
+}
+
+pub fn lobby_title(strings: words.Strings, v: desk.View) -> str {
+    let mine = if v.loading { v.pending_file.clone() } else { v.file.clone() }
+    let shown = if v.role == desk.Role.Guest { v.peer_file.clone() } else { mine }
+    if shown is .Some(name) { return media_title(name) }
+    if v.role == desk.Role.Guest { words.fill(strings.lobby.host_choosing, host_name(strings, v)) } else { strings.lobby.choose.clone() }
+}
+
+priv fn lobby_detail(strings: words.Strings, v: desk.View) -> str {
+    let status = v.player.status
+    if v.loading || (v.role == desk.Role.Host && v.file.is_none()) { return "" }
+    if status.position >= 1.0 && !status.ended { return words.fill(strings.lobby.continues_at, timestamp(status.position)) }
+    if status.duration > 0.0 { length_label(status.duration) } else { "" }
+}
+
+priv fn checking(v: desk.View) -> Option<room.Verification> {
+    if v.loading { return if v.pending_file.is_some() { .Some(v.verification ?? room.Verification { bytes: 0, total: 1 }) } else { .None } }
+    if v.role == desk.Role.Guest && v.peer_loading { v.peer_verification } else { .None }
+}
+
+pub fn invite(a: App) -> Option<str> {
+    let v = a.view
+    if v.role != desk.Role.Host { return .None }
+    if v.internet { return if a.link.is_some() { a.link.clone() } else { v.room_code.clone() } }
+    let addresses = room_addresses(v)
+    if addresses.is_empty() { .None } else { .Some(addresses[0].clone()) }
+}
+
+pub fn unspecified(address: std.sys.SocketAddr) -> bool { address.ip() == std.sys.SocketAddr.unspecified(0).ip() || address.ip() == std.sys.SocketAddr.unspecified_v6(0).ip() }
+
+pub fn room_addresses(v: desk.View) -> Vec<str> {
+    let out: Vec<str> = []
+    for address in v.room_addresses { out.push(address.text()) }
+    if out.is_empty() && v.room_address is .Some(address) && !unspecified(address) { out.push(address.text()) }
+    out
+}
+
+priv fn centred(mut v: ui.View<Msg>, key: str, words: str, size: f32, ink: ui.Color, width: f32) {
+    if words.is_empty() { return }
+    v.row(key, ui.Box { w: pt(width), h: .Hug }) { mut v => wrapped(mut v, "words", words, centered(sans(size)), ink) }
+}
+
+priv fn lobby(a: App, mut v: ui.View<Msg>, r: Room, c: Palette) {
+    let strings = a.text()
+    let t = strings.lobby
+    let view = a.view
+    let compact = r.window_h < 600.0 || queued(view)
+    let size: f32 = (r.window_w * 0.04).clamp(26.0, if compact { 32.0 } else { 40.0 })
+    let ring = Ring { size: if compact { 42.0 } else { 48.0 }, edge: 3.0, back: c.background }
+    let state = readiness(strings, view)
+    v.col("lobby", ui.Box { w: pt(r.width), h: .Hug, align: .Center }) { mut v =>
+        if view.join_request is .Some(request) {
+            approval(a, mut v, request, r, c)
+            space(mut v, "request-gap", 18.0)
+        }
+        let title = lobby_title(strings, view)
+        let fits: f32 = std.num.max<f32>(fitted(mut v, title, size, r.width, FACE_SANS), 24.0)
+        single(mut v, "title", title, sans(fits), c.text, r.width)
+        lobby_progress(a, mut v, c)
+        space(mut v, "circles-gap", if compact { 16.0 } else { 26.0 })
+        circles(mut v, "people", view.people, true, ring, c)
+        space(mut v, "here-gap", if compact { 10.0 } else { 16.0 })
+        centred(mut v, "here", who_is_here(a), 15.0, c.muted, r.width)
+        lobby_note(mut v, state, r, c)
+        space(mut v, "actions-gap", if compact { 14.0 } else { 22.0 })
+        lobby_actions(a, mut v, state, r, c)
+        lobby_choices(a, mut v, c)
+        episode_section(a, mut v, r, c)
+        lobby_warnings(a, mut v, r, c)
+    }
+}
+
+priv fn lobby_progress(a: App, mut v: ui.View<Msg>, c: Palette) {
+    let t = a.text().lobby
+    let detail = lobby_detail(a.text(), a.view)
+    space(mut v, "detail-gap", 6.0)
+    let .Some(done) = checking(a.view) else {
+        if !detail.is_empty() { text(mut v, "detail", detail, sans(15.0), c.muted) }
+        return
+    }
+    v.row("checking", ui.Box { w: .Hug, h: pt(24.0), gap: 12.0, align: .Center }) { mut v =>
+        text(mut v, "words", t.checking, sans(14.0), c.muted)
+        progress(mut v, "progress", done.fraction().to_f64(), 160.0, c)
+    }
+    if a.view.loading { button(mut v, "cancel-check", Button { kind: .Ghost, label: t.cancel_check, scale: .Small }, c, .Order(.CancelOpen)) }
+}
+
+priv fn who_is_here(a: App) -> str {
+    let t = a.text()
+    let names = others(a.view)
+    if names.is_empty() { return if a.invited { t.lobby.invite_copied.clone() } else if a.view.role == desk.Role.Host { t.lobby.call_people.clone() } else { "" } }
+    words.fill(if names.len() > 1 { t.people.many_here } else { t.people.one_here }, joined(t, names))
+}
+
+priv fn lobby_note(mut v: ui.View<Msg>, state: Readiness, r: Room, c: Palette) {
+    if state.note.is_empty() { return }
+    space(mut v, "note-gap", 6.0)
+    let mark = state.tone.glyph()
+    let room: f32 = if mark.is_some() { 24.0 } else { 0.0 }
+    if v.measure_text(state.note, sans(14.0)) + room > r.width { return centred(mut v, "note", state.note, 14.0, state.tone.ink(c), r.width) }
+    v.row("note", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+        if mark is .Some(g) { glyph(mut v, "mark", g, 16.0, 14.0, state.tone.ink(c)) }
+        text(mut v, "words", state.note, sans(14.0), state.tone.ink(c))
+    }
+}
+
+priv fn main_button(strings: words.Strings, main: Main, kind: Kind) -> (Button, Msg) {
+    let t = strings.lobby
+    match main {
+        .Start => (Button { kind, label: t.start.clone() }, Msg.Order(.Control(room.Control.Play))),
+        .Wait => (Button { kind, label: t.start.clone(), enabled: false }, Msg.Settle),
+        .Cancel => (Button { kind: .Secondary, label: t.cancel_start.clone() }, Msg.Order(.Control(room.Control.Pause))),
+        .ChooseFilm => (Button { kind: .Primary, label: strings.home.choose_film.clone() }, Msg.Order(.Open)),
+        .ChooseCopy => (Button { kind: .Primary, label: t.choose_copy.clone(), lead: .Some(.Folder) }, Msg.Order(.Open)),
+        .PickEpisode(id) => (Button { kind: .Primary, label: strings.episodes.pick_file.clone(), lead: .Some(.Folder) }, Msg.Order(.PickEpisodeFile(id))),
+        .Retry => (Button { kind: .Primary, label: strings.home.try_again.clone(), lead: .Some(.Refresh) }, Msg.Order(.StartStream)),
+    }
+}
+
+priv fn lobby_actions(a: App, mut v: ui.View<Msg>, state: Readiness, r: Room, c: Palette) {
+    let strings = a.text()
+    let t = strings.lobby
+    let offered = invite(a)
+    let settled = a.invited && !(offered is .Some(value) && a.was_copied(value))
+    let calling = a.view.role == desk.Role.Host && !settled && others(a.view).is_empty() && state.main != Main.ChooseFilm
+    let (main, order) = main_button(strings, state.main, if calling { .Secondary } else { .Primary })
+    let called: Option<(Button, Msg)> = if a.view.role != desk.Role.Host { .None } else if offered is .Some(value) {
+        let done = a.was_copied(value)
+        let label = if done { strings.common.copied } else if a.invited { t.copy_again } else if a.view.internet { t.copy_invite } else { strings.common.copy_address }
+        .Some((Button { kind: if calling { .Primary } else { .Secondary }, label: label.clone(), lead: .Some(if done { Glyph.Check } else { Glyph.Copy }) }, Msg.Copy(value.clone())))
+    } else {
+        .Some((Button { kind: .Secondary, label: t.creating_invite.clone(), busy: true }, Msg.Settle))
+    }
+    v.row("actions", ui.Box { w: .Hug, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+        if calling && called is .Some((b, msg)) { button(mut v, "invite", b, c, msg) }
+        button(mut v, "main", main, c, order)
+        if !calling && called is .Some((b, msg)) { button(mut v, "invite", b, c, msg) }
+    }
+}
+
+priv fn lobby_choices(a: App, mut v: ui.View<Msg>, c: Palette) {
+    let t = a.text()
+    let view = a.view
+    let status = view.player.status
+    let hosting = view.role == desk.Role.Host
+    let idle = !view.loading && !view.preparing && !view.scheduled
+    v.row("choices", ui.Box { w: .Hug, h: .Hug, gap: 4.0, align: .Center, min_h: 40.0 }) { mut v =>
+        if idle && view.matched && view.resumed_from is .Some(at) {
+            let resumed = status.position >= 1.0
+            button(mut v, "from", Button { kind: .Ghost, label: if resumed { t.lobby.from_start.clone() } else { words.fill(t.lobby.back_to, timestamp(at)) }, scale: .Small }, c, .Order(.Control(room.Control.Seek(if resumed { 0.0 } else { at }))))
+        }
+        if hosting && idle && view.file.is_some() && !queued(view) {
+            button(mut v, "change", Button { kind: .Ghost, label: t.lobby.change_film, scale: .Small }, c, .Order(.Open))
+            button(mut v, "episodes", Button { kind: .Ghost, label: t.episodes.add_files, scale: .Small }, c, .Order(.AddEpisodes))
+        }
+        if hosting && idle && view.file.is_none() { button(mut v, "several", Button { kind: .Ghost, label: t.episodes.choose_several, scale: .Small }, c, .Order(.AddEpisodes)) }
+        if view.role == desk.Role.Guest && idle && !queued(view) && view.peer_file.is_some() && (view.stream.active || view.can_stream) {
+            button(mut v, "own", Button { kind: .Ghost, label: t.lobby.have_file, scale: .Small }, c, .Order(.Open))
+        }
+    }
+}
+
+priv fn lobby_warnings(a: App, mut v: ui.View<Msg>, r: Room, c: Palette) {
+    let strings = a.text()
+    let view = a.view
+    let alone = others(view).is_empty()
+    if view.role == desk.Role.Host && !view.internet { for address in room_addresses(view) { quiet_text(mut v, "address-${address}", address, strings.common.copy_address, mono(14.0), 10.0, c, .Copy(address.clone())) } }
+    if view.role == desk.Role.Host && view.internet && a.link.is_none() && view.room_code is .Some(code) {
+        space(mut v, "code-gap", 10.0)
+        text(mut v, "code", code, mono(20.0), c.text)
+    }
+    if view.role == desk.Role.Host && view.peer_outdated {
+        space(mut v, "outdated-gap", 8.0)
+        centred(mut v, "outdated", words.fill(strings.lobby.outdated, view.peer_name ?? strings.common.other_person), 13.0, c.warning, r.width)
+    }
+    if view.relay_offline {
+        space(mut v, "offline-gap", 8.0)
+        centred(mut v, "offline", strings.common.relay_offline, 13.0, c.warning, r.width)
+    }
+    if view.error.is_some() || view.notice.is_some() {
+        space(mut v, "messages-gap", 10.0)
+        v.col("messages", ui.Box { w: pt(std.num.min<f32>(r.width, 460.0)), h: .Hug, gap: 8.0 }) { mut v => messages(mut v, view.error, view.notice, strings, c) }
+    }
+    if view.role == desk.Role.Host && view.internet && alone {
+        space(mut v, "seen-gap", 12.0)
+        centred(mut v, "seen", strings.lobby.addresses_seen, 13.0, c.faint, r.width)
+    }
+}
+
+priv fn approval(a: App, mut v: ui.View<Msg>, request: desk.JoinRequest, r: Room, c: Palette) {
+    let t = a.text().room
+    let look = v.style(ui.Style { bg: .Some(c.raised), border_w: 1.0, border: .Some(c.border_strong), radius: 8.0, pad: ui.Insets.xy(16.0, 12.0) })
+    let wide = r.width >= 460.0
+    v.col("approval", ui.Box { style: look, w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+        v.row("line", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+            v.col("who", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+                wrapped(mut v, "name", words.fill(t.wants_to_join, request.name), medium(15.0), c.text)
+                text(mut v, "address", request.address.ip().text(), sans(13.0), c.muted)
+            }
+            if wide { answers(a, mut v, request.id, c) }
+        }
+        if !wide { v.row("answers", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v => answers(a, mut v, request.id, c) } }
+    }
+}
+
+priv fn answers(a: App, mut v: ui.View<Msg>, id: u64, c: Palette) {
+    let t = a.text().room
+    button(mut v, "accept", Button { kind: .Primary, label: t.accept, scale: .Small }, c, .Answer { id, accept: true })
+    button(mut v, "reject", Button { kind: .Secondary, label: t.reject, scale: .Small }, c, .Answer { id, accept: false })
+}

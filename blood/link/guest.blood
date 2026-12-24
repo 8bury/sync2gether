@@ -19,14 +19,14 @@ pub enum GuestFatal {
 
 pub fn GuestFatal.pt_br_web(f: GuestFatal) -> str {
     match f {
-        .NoRoom => "Não há sala com esse código. Confira o número ou peça um código novo.",
-        .WrongCode => "Código incorreto. Confira as palavras ou peça um código novo.",
-        .Outdated => "O servidor exige outra versão do sync2gether. Atualize a página.",
+        .NoRoom => "Esta sala já acabou. Peça um convite novo a quem chamou você.",
+        .WrongCode => "Este convite não confere. Copie de novo ou peça outro a quem chamou você.",
+        .Outdated => "Esta página ficou antiga. Recarregue para atualizar.",
         .RelayBusy => "O servidor está ocupado. Tente de novo em alguns minutos.",
-        .HostUnreachable => "Não foi possível falar com o anfitrião. Confira a internet e se a sala continua aberta.",
-        .ConnectionNotAccepted => "A sala não aceita mais esta conexão. Entre de novo com o link.",
-        .RoomClosedByHost => "A sala foi encerrada pelo anfitrião.",
-        .RoomFull => "A sala já está cheia. Cabem até 8 pessoas.",
+        .HostUnreachable => "A sala não respondeu. Confira a internet e se ela continua aberta.",
+        .ConnectionNotAccepted => "Esta conexão não vale mais. Entre de novo pelo convite.",
+        .RoomClosedByHost => "A sala acabou. Quem abriu a sala saiu.",
+        .RoomFull => "A sala está cheia. Cabem até 8 pessoas.",
     }
 }
 

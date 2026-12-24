@@ -28,7 +28,6 @@ pub fn Desk.release_all(mut d: Desk) -> Vec<(u64, u64)> {
         gone.push((each.who, each.id))
     }
     d.serving.clear()
-    d.stream.invited = false
     d.view.stream = Telemetry {}
     d.presence.streaming = false
     gone
@@ -73,7 +72,6 @@ pub fn Desk.stream_offered(mut d: Desk, who: u64, offer: room.WebStreamOffer) {
             for_browser: d.host.guest_is_web(who),
         }
         let telemetry = Telemetry { active: true, is_sender: true, phase: .Offering, total_bytes: media.bytes, chunks_total: local.hashes.len() }
-        d.stream.invited = false
         let _ = d.release(who)
         d.serving.push(Serving { who, id: offer.id, browser: d.host.guest_is_web(who), since: .Some(d.now), offered_at: d.now, telemetry })
         show_serving(mut d)

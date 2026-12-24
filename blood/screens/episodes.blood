@@ -18,39 +18,11 @@ pub fn episode_title(q: desk.EpisodesView, id: Option<u64>) -> str {
 
 priv fn titled(action: str, name: str) -> str { if name.is_empty() { action.clone() } else { "${action}: ${name}" } }
 
-priv fn asks_several(v: desk.View) -> bool { v.role == desk.Role.Host && v.file.is_none() && !v.loading && !queued(v) }
-
-priv fn empty_actions(a: App, mut v: ui.View<Msg>, c: Palette) {
-    let t = a.text().episodes
-    v.row("several", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
-        button(mut v, "files", Button { kind: .Secondary, label: t.choose_several, scale: .Small, lead: .Some(.Plus) }, c, .Order(.AddEpisodes))
-        button(mut v, "folder", Button { kind: .Ghost, label: t.add_folder, scale: .Small, lead: .Some(.Folder) }, c, .Order(.AddEpisodeFolder))
-    }
-}
-
-priv fn missing_card(a: App, mut v: ui.View<Msg>, q: desk.EpisodesView, id: u64, width: f32, c: Palette) {
-    let t = a.text().episodes
-    let title = words.fill(t.missing_title, episode_title(q, .Some(id)))
-    let look = frame(mut v, c.warning.scale_alpha(0.5))
-    let wide = width >= 548.0
-    let pick = Button { kind: .Primary, label: t.pick_file, scale: .Medium, lead: .Some(.Folder), width: if wide { .Hug } else { .Fill } }
-    if wide {
-        v.row("missing", ui.Box { style: look, w: pt(width), h: .Hug, gap: 12.0, align: .Center }) { mut v =>
-            wrapped(mut v, "title", title, medium(13.5), c.text)
-            button(mut v, "pick", pick, c, .Order(.PickEpisodeFile(id)))
-        }
-    } else {
-        v.col("missing", ui.Box { style: look, w: pt(width), h: .Hug, gap: 8.0 }) { mut v =>
-            wrapped(mut v, "title", title, medium(13.5), c.text)
-            button(mut v, "pick", pick, c, .Order(.PickEpisodeFile(id)))
-        }
-    }
-}
-
 priv fn episode_section(a: App, mut v: ui.View<Msg>, r: Room, c: Palette) {
     let view = a.view
     let has = queued(view)
-    if view.role == desk.Role.Local || (!has && !(view.role == desk.Role.Host && view.file.is_some())) { return }
+    if view.role == desk.Role.Local || !has { return }
+    space(mut v, "episodes-gap", 14.0)
     let short = r.window_h < 700.0
     v.col("episodes", ui.Box { w: .Fill, h: .Hug, gap: if short { 6.0 } else { 8.0 } }) { mut v =>
         if r.width >= 560.0 {
@@ -129,13 +101,13 @@ priv fn App.list_id(a: App, wide: f32) -> ui.Id {
         let around = if wide >= 720.0 { root.child("frame").child("watching") } else { root.child("room-sheet").child("place") }
         return around.child("panel").child("scroll").child("contents").child("episode-list").child(EPISODE_ROWS)
     }
-    root.child("frame").child("page").child("body").child("preparation").child("episodes").child("episode-list").child(EPISODE_ROWS)
+    root.child("frame").child("page").child("body").child("lobby").child("episodes").child("episode-list").child(EPISODE_ROWS)
 }
 
 pub fn App.list_spot(a: App, wide: f32, high: f32) -> Option<ListSpot> {
     let q = a.view.episodes?
     let index = q.current()?
-    if a.watching() { if !a.room_panel { return .None } } else if a.body() != Body.Preparation { return .None }
+    if a.watching() { if !a.room_panel { return .None } } else if a.body() != Body.Lobby { return .None }
     let panel = a.watching()
     let left: f32 = if a.scenario.is_some() { high - 47.0 } else { high }
     let shown = list_height(q.rows.len(), panel, if panel { 200.0 } else if left < 700.0 { 168.0 } else { 236.0 })

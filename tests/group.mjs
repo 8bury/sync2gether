@@ -1,4 +1,4 @@
-import { open, sleep, video, visit } from "./browser.mjs";
+import { open, sleep, starts, video, visit } from "./browser.mjs";
 
 const place = (tab) => tab.evaluate("document.getElementById('video').currentTime");
 const playing = video("!v.paused && v.currentTime > 1 && v.readyState >= 3");
@@ -17,19 +17,17 @@ async function together(what, tabs) {
 
 async function enter(code, who) {
   const tab = await open(code);
-  await tab.until(`${who} is offered the film`, "document.getElementById('room')?.hidden === false && !document.getElementById('stream').hidden");
-  await tab.run("document.getElementById('video').muted = true; document.getElementById('stream').click()");
+  await tab.enter(who);
   return tab;
 }
 
 async function host(tab) {
   await tab.until("the page opens", "document.getElementById('entry')?.hidden === false");
-  await tab.run("document.getElementById('video').muted = true; document.getElementById('create-room').click()");
-  await tab.until("the first page opens a room", "document.getElementById('host-invite-code').textContent.split('-').length === 3");
-  await tab.run(`(async () => { const film = await (await fetch('/film')).blob(); const kept = new DataTransfer();
-    kept.items.add(new File([film], 'film.mkv')); const pick = document.getElementById('pick'); pick.files = kept.files;
-    pick.dispatchEvent(new Event('change', { bubbles: true })); })()`);
-  return tab.text("host-invite-code");
+  await tab.run("document.getElementById('video').muted = true");
+  await tab.pick("/film", "film.mkv");
+  await tab.until("choosing the film opens the room", "document.getElementById('copy-invite').dataset.link?.split('-').length === 3");
+  await tab.run("const box = document.getElementById('host-name'); box.value = 'Pedro'; box.dispatchEvent(new Event('input', { bubbles: true }))");
+  return tab.evaluate("document.getElementById('copy-invite').dataset.link.split('#')[1]");
 }
 
 await visit(async (first) => {
@@ -39,8 +37,8 @@ await visit(async (first) => {
   const ana = await enter(code, "Ana");
   const bia = await enter(code, "Bia");
   const start = "document.getElementById('start-watching')";
-  for (const [who, tab] of [["Ana", ana], ["Bia", bia]]) await tab.until(`${who} has enough of the film`, `!${start}.disabled`, 30);
-  for (const tab of crew) await tab.until("everyone is ready", `!${start}.disabled`);
+  for (const [who, tab] of [["Ana", ana], ["Bia", bia]]) await tab.until(`${who} has enough of the film`, starts, 30);
+  for (const tab of crew) await tab.until("everyone is ready", starts);
   await ana.run(`${start}.click()`);
   for (const [who, tab] of [...crew.map((tab) => ["the host", tab]), ["Ana", ana], ["Bia", bia]]) await tab.until(`${who} plays`, playing);
   await together("they play together", [...crew, ana, bia]);
@@ -51,7 +49,12 @@ await visit(async (first) => {
   for (const tab of [...crew, ana, bia]) await tab.until("they go on", playing);
   const rui = await enter(code, "Rui");
   await rui.until("a latecomer joins the film", playing, 30);
+  const names = JSON.parse(await bia.evaluate("JSON.stringify([...document.querySelectorAll('#popover-people .person-name')].map((name) => name.textContent))"));
+  if (names.slice(1).join() !== "Ana,Bia,Rui" || (!invited && names[0] !== "Pedro")) throw new Error(`names: ${names}`);
+  console.log("ok everyone sees who is in the room");
   await together("the latecomer plays with them", [...crew, ana, bia, rui]);
   await ana.seek(12);
   for (const tab of [...crew, ana, bia, rui]) await tab.until("a jump takes everyone", video("v.currentTime >= 11.5 && v.readyState >= 3"));
+  await bia.seek(39);
+  for (const tab of [...crew, ana, bia, rui]) await tab.until("the end shows who watched", "document.getElementById('ending').hidden === false && document.getElementById('ending-seen').textContent.startsWith('Você viu film com ')", 25);
 });

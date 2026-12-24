@@ -11,11 +11,6 @@ priv fn control(mut v: ui.View<Msg>, key: str, which: Glyph, live: bool, active:
     }
 }
 
-pub fn peer_position(v: desk.View, position: f64) -> Option<f64> {
-    if v.role == desk.Role.Local || !v.connected { return .None }
-    if v.peer_drift is .Some(drift) { .Some(position - drift) } else { .None }
-}
-
 priv fn place(at: f64, duration: f64, width: f32) -> f32 {
     if duration > 0.0 { 7.0 + (width - 14.0) * (at / duration).clamp(0.0, 1.0).to_f32() } else { 7.0 }
 }
@@ -28,7 +23,6 @@ priv fn seek_bar(a: App, mut v: ui.View<Msg>, width: f32) {
     let live = a.can_seek()
     let duration = a.view.player.status.duration
     let here: f32 = place(a.seek ?? a.position, duration, width)
-    let peer: Option<f32> = if peer_position(a.view, a.position) is .Some(at) { .Some(place(at, duration, width)) } else { .None }
     let spans = cached_spans(a.view)
     let active = live && (a.hover.is_some() || a.seek.is_some())
     let thick: f32 = if active { 4.0 } else { 2.0 }
@@ -40,7 +34,6 @@ priv fn seek_bar(a: App, mut v: ui.View<Msg>, width: f32) {
             bar(mut c, 0.0, width, thick, white(0.22))
             for (from, to) in spans { bar(mut c, width * from.to_f32(), width * to.to_f32(), thick, white(0.5)) }
             bar(mut c, 0.0, here, thick, if live { accent } else { accent.scale_alpha(0.36) })
-            if peer is .Some(x) { disc(mut c, std.num.min<f32>(x + 7.0, width - 6.0), 9.0, 6.0, white(0.58)) }
             disc(mut c, here, 9.0, if active { 7.0 } else { 6.0 }, white(if live { 0.86 } else { 0.5 }))
         }
     }
@@ -73,22 +66,6 @@ priv fn seek_bubble(a: App, mut v: ui.View<Msg>, width: f32) {
     }
 }
 
-pub fn stream_hud(strings: words.Strings, v: desk.View, wide: bool) -> Option<(str, ui.Color)> {
-    let .Some(f) = live_flow(v) else { return .None }
-    let t = strings.player
-    let c = Palette.player()
-    let shown = percent(f.fraction())
-    let card = centre_loading(v)
-    if f.error.is_some() { return .Some((words.fill(if card { strings.common.cached.clone() } else { t.p2p_offline.clone() }, shown), c.warning)) }
-    if f.reconnecting { return .Some((words.fill(if card { strings.common.cached.clone() } else { t.p2p_reconnecting.clone() }, shown), c.warning)) }
-    if f.connecting { return if card { .None } else { .Some((t.p2p_connecting.clone(), c.accent)) } }
-    if f.complete { return .Some((t.p2p_done.clone(), c.success)) }
-    let parts: Vec<str> = [words.fill(t.p2p_progress, shown), format_bps(f.bps)]
-    if wide && f.seconds() is .Some(ahead) { parts.push(words.fill(strings.common.ahead, rounded(ahead))) }
-    let stalled = f.bps == 0 || v.buffering || v.peer_buffering
-    .Some((std.text.join(parts, " · "), if stalled { c.warning } else { ui.Color.srgb(225, 225, 225, 1.0) }))
-}
-
 priv fn controls(a: App, mut v: ui.View<Msg>, width: f32, wide: bool) {
     let strings = a.text()
     let t = strings.player
@@ -114,9 +91,6 @@ priv fn controls(a: App, mut v: ui.View<Msg>, width: f32, wide: bool) {
             text(mut v, "here", here, mono(13.0), Palette.player().accent)
             text(mut v, "whole", whole, mono(13.0), ui.Color.srgb(164, 164, 161, 1.0))
         }
-        let times: f32 = v.measure_text(here, mono(13.0)) + v.measure_text(whole, mono(13.0))
-        let room: f32 = width - times - 138.0 - steps * (room.theme.PLAYER_ICON_PX.to_f32() + 4.0) - (if wide { 240.0 } else { 136.0 })
-        if room >= 88.0 && stream_hud(strings, a.view, room >= 210.0) is .Some((words, ink)) { hud(mut v, words, ink, room - 6.0) }
         v.spacer("gap", .Fill, pt(1.0))
         control(mut v, "volume", if a.volume == 0.0 { .Muted } else { .Volume }, true, false, t.volume, if wide { .Mute } else { .Open(.Volume) })
         if wide { volume_bar(a, mut v, 86.0) }
@@ -124,11 +98,6 @@ priv fn controls(a: App, mut v: ui.View<Msg>, width: f32, wide: bool) {
         control(mut v, "tracks", .Captions, true, subtitled, t.audio_subtitles, .Open(.Tracks))
         control(mut v, "fullscreen", .Fullscreen, true, false, if a.fullscreen { t.exit_fullscreen } else { t.fullscreen }, .Fullscreen)
     }
-}
-
-priv fn hud(mut v: ui.View<Msg>, words: str, ink: ui.Color, width: f32) {
-    let look = v.style(ui.Style { bg: .Some(ui.Color.srgb(22, 22, 22, 0.67)), radius: 6.0, pad: ui.Insets.xy(7.0, 2.0) })
-    v.row("hud", ui.Box { style: look, w: .Hug, h: .Hug }) { mut v => single(mut v, "words", words, sans(12.0), ink, width - 14.0) }
 }
 
 priv fn volume_bar(a: App, mut v: ui.View<Msg>, width: f32) {

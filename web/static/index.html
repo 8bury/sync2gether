@@ -15,8 +15,8 @@
   <header class="top" id="topbar">
     <div class="top-left">
       <div class="brand" id="brand">
-        <span class="pair-emblem" data-state="together" aria-hidden="true">
-          <svg viewBox="0 0 24 15" width="24" height="15"><circle class="dot-a" cx="7.5" cy="7.5" r="7.5"/><circle class="dot-b" cx="16.5" cy="7.5" r="7.5"/></svg>
+        <span class="pair-emblem" aria-hidden="true">
+          <svg viewBox="0 0 24 15" width="24" height="15"><circle cx="7.5" cy="7.5" r="7.5"/><circle cx="16.5" cy="7.5" r="7.5"/></svg>
         </span>
         <span class="brand-name">sync2gether</span>
       </div>
@@ -24,144 +24,83 @@
         <svg class="glyph" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M10 3.5L5.5 8L10 12.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
         <span class="back-label">Sair da sala</span>
       </button>
-    </div>
-
-    <div class="top-center">
       <span class="stage-title" id="stage-title" hidden></span>
     </div>
-
-    <div class="top-right">
-      <span class="room-code mono" id="room-code" hidden></span>
-      <button class="presence-pill" id="presence-btn" type="button" aria-expanded="false" aria-controls="room-popover" hidden>
-        <span class="pair-emblem" id="presence-emblem" data-state="together" aria-hidden="true">
-          <svg viewBox="0 0 32 14" width="23" height="14"><circle class="dot-a" cx="7" cy="7" r="7"/><circle class="dot-b" cx="15.4" cy="7" r="7"/></svg>
-        </span>
-        <span class="presence-name" id="peer"></span>
-        <span class="presence-detail" id="peer-detail"></span>
-      </button>
-    </div>
+    <button class="presence" id="presence-btn" type="button" aria-label="Quem está na sala" aria-expanded="false" aria-controls="room-popover" hidden>
+      <span class="circles is-small" id="presence-people" role="img"></span>
+    </button>
   </header>
 
   <main id="main">
-    <section class="entry-screen" id="entry" hidden>
-      <div class="entry-lead">
-        <h1 class="display-lead">O mesmo filme,<br>no mesmo segundo.</h1>
-        <p class="lead-sub muted">Assista pelo navegador, sem instalar o app.</p>
-      </div>
-      <div class="entry-panel">
-        <div class="entry-create">
-          <p class="section-label">Criar uma nova sala</p>
-          <button class="primary large spread" id="create-room" type="button">
-            <span>Criar sala</span>
-            <svg class="glyph" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M8 3v10M3 8h10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+    <section class="home" id="entry" hidden>
+      <h1 class="display-lead" id="first-lead">O mesmo filme,<br>no mesmo segundo.</h1>
+      <div class="latest" id="latest" hidden>
+        <div class="latest-head">
+          <h1 class="latest-lead"><span id="latest-name"></span><span id="latest-where"></span></h1>
+          <button class="ghost icon-btn" id="latest-forget" type="button">
+            <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
           </button>
-          <p class="help muted">Gere um código para outra pessoa assistir com a própria cópia ou por streaming.</p>
         </div>
-        <div class="entry-divider" aria-hidden="true"><span>ou entre com um código</span></div>
-        <form id="entry-form" autocomplete="off">
-          <input id="entry-code" class="code-input mono" type="text" inputmode="text" spellcheck="false" placeholder="4821-gato-lua" aria-label="Código da sala" required>
-          <button class="secondary large spread" type="submit">
-            <span>Entrar</span>
-            <svg class="glyph" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M3 8h10M9 4l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
-          </button>
-        </form>
-        <p class="help muted">Cole o link ou o código que a outra pessoa enviou.</p>
-        <p class="feedback error" id="entry-error" hidden></p>
+        <p class="muted latest-when" id="latest-when"></p>
       </div>
+      <div class="home-actions">
+        <button class="primary large" id="continue" type="button" hidden>Continuar</button>
+        <button class="primary large" id="choose-film" type="button">Escolher o filme</button>
+        <button class="ghost medium" id="got-invite" type="button">Recebi um convite</button>
+      </div>
+      <p class="help faint" id="continue-hint" hidden></p>
+      <p class="feedback error" id="entry-error" hidden></p>
+      <div class="sittings" id="sittings" hidden>
+        <p class="section-label">Últimas sessões</p>
+        <div id="sittings-list"></div>
+      </div>
+    </section>
+
+    <section class="center-screen" id="join" hidden>
+      <h1 class="center-heading" id="join-title">Você recebeu um convite</h1>
+      <form id="entry-form" autocomplete="off">
+        <input id="entry-code" class="text-input" type="text" inputmode="text" spellcheck="false" placeholder="link ou código" aria-label="Convite" required>
+        <input id="entry-name" class="text-input" type="text" autocomplete="nickname" maxlength="40" placeholder="Seu nome" aria-label="Seu nome" required>
+        <button class="primary large" type="submit">Entrar</button>
+      </form>
+      <p class="feedback error" id="join-error" hidden></p>
+      <p class="help faint">Quem está na sala consegue ver o IP dos outros.</p>
+      <button class="ghost small" id="join-back" type="button">Voltar</button>
     </section>
 
     <section class="center-screen" id="connecting" hidden>
       <div class="spinner" aria-hidden="true"></div>
-      <p class="center-title" id="connecting-text">Conectando à sala…</p>
+      <p class="center-title" id="connecting-text">Entrando…</p>
     </section>
 
     <section class="center-screen" id="ended" hidden>
-      <h1 class="center-heading" id="ended-title">Sala encerrada</h1>
+      <h1 class="center-heading" id="ended-title">A sala acabou</h1>
       <p class="muted center-sub" id="ended-text"></p>
-      <button class="secondary medium" id="again" type="button">Entrar em outra sala</button>
+      <button class="secondary medium" id="again" type="button">Voltar ao início</button>
     </section>
 
     <section id="room" hidden>
-      <div class="prepare-screen" id="prepare">
-        <h1 class="prepare-heading" id="prepare-heading">Escolha o filme</h1>
-        <div class="host-invite" id="host-invite" hidden>
-          <p class="section-label" id="host-invite-label">Envie este código para quem vai assistir com você</p>
-          <div class="invite-code-row">
-            <span class="invite-code mono" id="host-invite-code">Gerando código…</span>
-          </div>
-          <div class="invite-actions">
-            <button class="secondary medium" id="copy-code" type="button" disabled>Copiar código</button>
-            <button class="secondary medium" id="copy-link" type="button" disabled>Copiar link</button>
-          </div>
-          <p class="small-text muted host-tab-note" id="host-tab-note">Mantenha esta aba aberta enquanto a sala estiver ativa.</p>
+      <div class="lobby" id="lobby">
+        <h1 class="lobby-title" id="lobby-title"></h1>
+        <p class="muted lobby-detail" id="lobby-detail" hidden></p>
+        <div class="checking" id="hashing" hidden>
+          <span class="muted small-text" id="hashing-text">Conferindo o arquivo</span>
+          <div class="bar"><div id="hashing-bar"></div></div>
         </div>
-        <div class="copies-grid">
-          <div class="copy-col">
-            <div class="copy-head">
-              <span class="copy-who">Você</span>
-              <span class="copy-badge muted" id="guest-copy-badge">Falta escolher</span>
-            </div>
-            <div class="copy-box">
-              <div class="copy-file-row">
-                <svg class="file-glyph" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
-                  <path d="M6 3h8l4 4v14H6V3z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
-                  <path d="M14 3v4h4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
-                  <polygon points="10,11 15,14 10,17" fill="currentColor"/>
-                </svg>
-                <span class="copy-filename mono" id="guest-file">Nenhum arquivo ainda</span>
-              </div>
-              <div class="choices" id="choices">
-                <label class="primary medium file" id="pick-label">
-                  <input id="pick" type="file" accept="video/*,.mkv,.mp4,.webm,.mov,.m4v" multiple>
-                  <span id="pick-text">Usar minha cópia</span>
-                </label>
-                <label class="secondary medium file" id="pick-folder-label" hidden>
-                  <input id="pick-folder" type="file" webkitdirectory directory multiple>
-                  <span>Escolher pasta</span>
-                </label>
-                <button class="secondary medium" id="stream" type="button" hidden>Assistir por streaming</button>
-              </div>
-              <div class="progress" id="hashing" hidden>
-                <p class="muted small-text" id="hashing-text">Conferindo seu arquivo…</p>
-                <div class="bar"><div id="hashing-bar"></div></div>
-              </div>
-              <p class="warning small-text" id="self-format-warning" hidden></p>
-            </div>
-          </div>
-
-          <div class="copies-divider" aria-hidden="true">
-            <span class="pair-emblem" id="prepare-emblem" data-state="waiting">
-              <svg viewBox="0 0 42 18" width="38" height="18"><circle class="dot-a" cx="9" cy="9" r="9"/><circle class="dot-b" cx="31.5" cy="9" r="8.25"/></svg>
-            </span>
-          </div>
-
-          <div class="copy-col">
-            <div class="copy-head">
-              <span class="copy-who" id="host-card-name">Anfitrião</span>
-              <span class="copy-badge muted" id="host-copy-badge">Aguardando</span>
-            </div>
-            <div class="copy-box">
-              <div class="copy-file-row">
-                <svg class="file-glyph" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
-                  <path d="M6 3h8l4 4v14H6V3z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
-                  <path d="M14 3v4h4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
-                  <polygon points="10,11 15,14 10,17" fill="currentColor"/>
-                </svg>
-                <span class="copy-filename mono" id="host-file">Esperando o anfitrião escolher o filme…</span>
-              </div>
-              <p class="warning small-text" id="format-warning" hidden></p>
-            </div>
-          </div>
+        <div class="circles" id="lobby-people" role="img"></div>
+        <p class="muted lobby-here" id="lobby-here" hidden></p>
+        <p class="lobby-note" id="lobby-note" role="status" hidden></p>
+        <input id="host-name" class="text-input" type="text" autocomplete="nickname" maxlength="40" placeholder="Seu nome" aria-label="Seu nome" hidden>
+        <div class="lobby-actions" id="lobby-actions">
+          <button class="primary large" id="start-watching" type="button" disabled>Começar</button>
+          <button class="secondary large" id="copy-invite" type="button" disabled>Criando o convite…</button>
         </div>
-
-        <div class="episode-missing" id="episode-missing" hidden>
-          <p class="episode-missing-text" id="episode-missing-text"></p>
-          <div class="episode-missing-actions">
-            <button class="primary small" id="missing-pick" type="button">Escolher meu arquivo</button>
-            <button class="secondary small" id="missing-stream" type="button" hidden>Assistir por streaming</button>
-          </div>
+        <div class="lobby-choices">
+          <button class="ghost small" id="from-start" type="button" hidden></button>
+          <button class="ghost small" id="change-film" type="button" hidden>Trocar filme</button>
+          <button class="ghost small" id="own-file" type="button" hidden>Já tenho este arquivo</button>
+          <button class="ghost small" id="own-folder" type="button" hidden>Escolher pasta</button>
         </div>
-
         <section class="episodes-panel" id="prepare-episodes" hidden>
           <div class="episodes-head">
             <h2 class="episodes-title">Episódios</h2>
@@ -169,27 +108,9 @@
           </div>
           <div class="episodes-list" id="prepare-episodes-list" role="group" aria-label="Episódios"></div>
         </section>
-
-        <div class="host-stream-strip" id="host-stream-strip" hidden>
-          <div class="host-stream-head">
-            <span class="host-stream-title" id="host-stream-title">Enviando por streaming P2P</span>
-            <span class="host-stream-metrics mono muted" id="host-stream-metrics"></span>
-            <button class="secondary small" id="host-stream-stop" type="button">Parar streaming</button>
-          </div>
-          <div class="bar" id="host-stream-bar-wrap"><div id="host-stream-bar"></div></div>
-          <p class="small-text muted" id="host-stream-tab-note">Mantenha esta aba aberta e visível enquanto o streaming estiver ativo.</p>
-        </div>
-
-        <div class="stream-invite" id="stream-invite" hidden>
-          <p class="small-text muted" id="stream-invite-text"></p>
-          <button class="secondary medium" id="stream-invite-btn" type="button">Convidar para assistir por streaming</button>
-        </div>
-
-        <p class="prepare-note muted" id="copy-status" hidden></p>
-        <div class="host-start-wrap" id="host-start-wrap" hidden>
-          <button class="primary large" id="start-watching" type="button" disabled>Começar a assistir</button>
-        </div>
-        <p class="prepare-note warning" id="prepare-notice" hidden></p>
+        <p class="lobby-note warning" id="lobby-warning" hidden></p>
+        <p class="help faint" id="lobby-tab" hidden>O filme sai desta aba: deixe-a aberta e à vista.</p>
+        <p class="help faint" id="lobby-seen" hidden>Quem está na sala consegue ver o IP dos outros.</p>
       </div>
 
       <div class="stage" id="stage" hidden>
@@ -203,20 +124,21 @@
           <span class="video-notice-text" id="notice"></span>
         </div>
 
-        <div class="center-notice" id="center-notice" aria-live="polite" hidden>
-          <span class="pair-emblem" id="center-emblem" data-state="together" aria-hidden="true">
-            <svg viewBox="0 0 56 24" width="44" height="24"><circle class="dot-a" cx="12" cy="12" r="11"/><circle class="dot-b" cx="26" cy="12" r="11"/></svg>
-          </span>
+        <div class="center-notice" id="center-notice" role="status" aria-live="polite" hidden>
+          <span class="spinner" id="center-spinner" aria-hidden="true"></span>
           <p class="center-notice-title" id="center-notice-title"></p>
           <p class="center-notice-detail" id="center-notice-detail"></p>
+          <button class="primary medium" id="stream-retry" type="button" hidden>Tentar de novo</button>
         </div>
 
-        <div class="center-loading" id="center-loading" role="status" aria-live="polite" hidden>
-          <div class="center-loading-head">
-            <span class="spinner small-spin" id="center-loading-icon" aria-hidden="true"></span>
-            <span class="center-loading-title" id="center-loading-title"></span>
+        <div class="ending" id="ending" hidden>
+          <div class="circles" id="ending-people" role="img"></div>
+          <p class="ending-title">Fim</p>
+          <p class="ending-seen" id="ending-seen"></p>
+          <div class="ending-actions">
+            <button class="primary large" id="choose-other" type="button">Escolher outro</button>
+            <button class="secondary large" id="ending-close" type="button">Fechar</button>
           </div>
-          <p class="center-loading-detail" id="center-loading-detail" hidden></p>
         </div>
 
         <div class="episode-countdown" id="episode-countdown" role="region" aria-label="Próximo episódio" hidden>
@@ -236,32 +158,22 @@
             <span class="popover-title">Sala</span>
             <button class="ghost small" id="popover-close" type="button" aria-label="Fechar">Fechar</button>
           </div>
+          <div class="people" id="popover-people"></div>
+          <button class="secondary medium" id="popover-invite" type="button">Copiar convite</button>
           <div class="popover-section">
-            <p class="popover-status" id="status"></p>
-            <p class="popover-meta mono" id="popover-code"></p>
-            <div class="popover-copy-row" id="popover-copy-row" hidden>
-              <button class="secondary small" id="popover-copy-code" type="button">Copiar código</button>
-              <button class="secondary small" id="popover-copy-link" type="button">Copiar link</button>
-            </div>
-            <p class="popover-meta" id="popover-metrics"></p>
-            <div class="popover-stream" id="popover-stream" hidden>
-              <p class="popover-stream-label">Streaming P2P direto</p>
-              <div class="bar"><div id="popover-stream-bar"></div></div>
-              <p class="popover-meta" id="popover-stream-metrics"></p>
-            </div>
-            <p class="popover-meta" id="popover-tab-note" hidden>Mantenha esta aba aberta enquanto a sala estiver ativa.</p>
+            <p class="popover-label">Filme</p>
+            <p class="popover-film" id="popover-film"></p>
+            <p class="popover-meta" id="popover-flow"></p>
+            <button class="secondary medium" id="popover-change" type="button"></button>
           </div>
           <div class="popover-episodes" id="popover-episodes" hidden>
             <div class="episodes-head">
-              <span class="popover-stream-label">Episódios</span>
+              <span class="popover-label">Episódios</span>
               <span class="episodes-counter muted small-text" id="popover-episodes-counter"></span>
             </div>
             <div class="episodes-list is-compact" id="popover-episodes-list" role="group" aria-label="Episódios"></div>
           </div>
-          <div class="popover-actions">
-            <button class="secondary small" id="change-file" type="button">Trocar arquivo</button>
-            <button class="secondary small" id="stop-stream" type="button" hidden>Parar streaming</button>
-          </div>
+          <p class="popover-meta" id="popover-metrics"></p>
         </aside>
 
         <aside class="subtitle-popover" id="subtitle-popover" hidden>
@@ -280,7 +192,7 @@
             </button>
             <div class="subtitle-list" id="embedded-subtitle-list" hidden></div>
             <button class="subtitle-option" id="sub-opt-host" type="button" role="radio" aria-checked="false" hidden>
-              <span class="subtitle-option-tag">Anfitrião</span>
+              <span class="subtitle-option-tag">Da sala</span>
               <span class="subtitle-option-label mono" id="sub-host-name"></span>
             </button>
             <button class="subtitle-option" id="sub-opt-local" type="button" role="radio" aria-checked="false" hidden>
@@ -316,7 +228,6 @@
               <div class="seek-buffered" id="seek-buffered"></div>
               <div class="seek-fill" id="seek-fill"></div>
             </div>
-            <div class="seek-peer" id="seek-peer" hidden></div>
             <div class="seek-thumb" id="seek-thumb"></div>
             <div class="seek-tip mono" id="seek-tip" hidden>0:00</div>
             <input id="seekbar" type="range" min="0" max="10000" value="0" step="1" aria-label="Posição">
@@ -356,7 +267,6 @@
                 <span class="time-sep"> / </span>
                 <span class="time-dur" id="duration">0:00</span>
               </span>
-              <span class="stream-hud" id="stream-hud" hidden></span>
             </div>
 
             <div class="controls-right">
@@ -394,8 +304,9 @@
     </div>
   </dialog>
 
-  <footer class="foot muted" id="footer">
-    Cifrado de ponta a ponta. O código da sala fica só no seu navegador.
-  </footer>
+  <input id="pick" type="file" accept="video/*,.mkv,.mp4,.webm,.mov,.m4v" tabindex="-1" aria-hidden="true" hidden>
+  <input id="pick-folder" type="file" webkitdirectory directory multiple tabindex="-1" aria-hidden="true" hidden>
+
+  <footer class="foot faint" id="footer">Cifrado de ponta a ponta.</footer>
 </body>
 </html>

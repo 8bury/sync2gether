@@ -35,14 +35,16 @@ priv fn player(a: App, mut v: ui.View<Msg>, wide: f32, high: f32) {
     let look = v.style(ui.Style { bg: .Some(ui.Color.srgb(0, 0, 0, 1.0)), clip_children: true })
     v.stack("player", ui.Box { style: look, w: pt(wide), h: pt(high) }) { mut v =>
         picture(a, mut v, wide, high)
+        let at = centre(a.view)
         let shown = a.controls || a.must_show_controls()
-        let dim = if shown { video_dim(a.view) } else { 0.0 }
+        let dim = video_dim(at)
         if dim > 0.0 {
             let shade = v.style(ui.Style { bg: .Some(black(dim)) })
             v.rect("dim", ui.Box { style: shade, w: .Fill, h: .Fill })
         }
         touch(a, mut v)
-        if shown { chrome(a, mut v, wide, high) } else if centre_loading(a.view) { middle(a, mut v, wide, 0.0, high) }
+        if shown { chrome(a, mut v, at, wide, high) }
+        if at != .Ended { toast(a, mut v, wide, CONTROLS + 14.0) }
         countdown_card(a, mut v, wide, high, CONTROLS + 12.0)
     }
     if a.menu == Menu.Nothing && !a.confirm {
@@ -67,11 +69,7 @@ priv fn picture(a: App, mut v: ui.View<Msg>, wide: f32, high: f32) {
         return
     }
     v.col("picture", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
-        if !a.view.player.status.loaded && switching(a.view) { return }
-        if !a.view.player.status.loaded {
-            let t = a.text().player
-            text(mut v, "empty", if a.view.loading { t.preparing_movie } else { t.open_local_copy }, sans(18.0), ui.Color.srgb(190, 190, 190, 1.0))
-        } else if a.video is .Some(video) && video.width > 0.0 && video.height > 0.0 {
+        if a.view.player.status.loaded && a.video is .Some(video) && video.width > 0.0 && video.height > 0.0 {
             let scale: f32 = std.num.min<f32>(wide / video.width, high / video.height)
             v.image("frame", ui.Size { w: video.width * scale, h: video.height * scale }, video.image)
         }
@@ -99,10 +97,10 @@ priv fn scrim(mut v: ui.View<Msg>, key: str, high: f32, top: bool) {
 
 priv fn noticed(v: desk.View) -> bool {
     let quiet = v.stream.phase is .Reconnecting | .Error(_)
-    v.error.is_some() || v.preparing || v.scheduled || hard_blocked(v) || (v.notice.is_some() && !quiet)
+    v.error.is_some() || hard_blocked(v) || (v.notice.is_some() && !quiet)
 }
 
-priv fn chrome(a: App, mut v: ui.View<Msg>, wide: f32, high: f32) {
+priv fn chrome(a: App, mut v: ui.View<Msg>, at: Centre, wide: f32, high: f32) {
     let bar: f32 = if high < 420.0 { 52.0 } else { 64.0 }
     let side: f32 = if wide < WIDE { 16.0 } else { 28.0 }
     let pad = v.style(ui.Style { pad: ui.Insets.xy(side, 0.0) })
@@ -112,7 +110,7 @@ priv fn chrome(a: App, mut v: ui.View<Msg>, wide: f32, high: f32) {
         scrim(mut v, "bottom", CONTROLS + 26.0, false)
     }
     let top: f32 = bar + if noticed(a.view) { 76.0 } else { 0.0 }
-    middle(a, mut v, wide, top, std.num.max<f32>(high - CONTROLS - 4.0 - top, 48.0))
+    middle(a, mut v, at, wide, top, std.num.max<f32>(high - CONTROLS - 4.0 - top, 48.0))
     v.col("bars", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         v.row("title-bar", ui.Box { style: pad, w: .Fill, h: pt(bar), align: .Center }) { mut v => title_bar(a, mut v, wide - side * 2.0) }
         if noticed(a.view) {
@@ -133,59 +131,23 @@ priv fn chrome(a: App, mut v: ui.View<Msg>, wide: f32, high: f32) {
     }
 }
 
-pub struct PeerStatus {
-    pub name: str
-    pub detail: str
-    pub who: Presence
-    pub warning: bool
-}
-
-pub fn peer_status(strings: words.Strings, v: desk.View) -> PeerStatus {
-    let t = strings.player
-    if v.role == desk.Role.Local { return PeerStatus { name: t.alone.clone(), detail: "", who: .Solo, warning: false } }
-    let name = v.peer_name.clone() ?? strings.common.other_person.clone()
-    if v.peer_left && !v.connected { return PeerStatus { name, detail: t.peer_left.clone(), who: .Solo, warning: false } }
-    if !v.connected { return PeerStatus { name, detail: if v.role == desk.Role.Host { t.peer_disconnected.clone() } else { t.peer_reconnecting.clone() }, who: .Lost, warning: true } }
-    if v.peer_buffering { return PeerStatus { name, detail: if centre_loading(v) { t.peer_loading.clone() } else { t.peer_waiting_video.clone() }, who: .Waiting, warning: true } }
-    if v.buffering || v.waiting_buffer { return PeerStatus { name, detail: strings.common.loading_video.clone(), who: .Waiting, warning: true } }
-    let returning = v.peer_stream is .Some(p) && p.reconnecting
-    if returning || v.stream.phase == desk.StreamPhase.Reconnecting {
-        return PeerStatus { name, detail: if centre_loading(v) { t.peer_p2p.clone() } else { t.peer_reconnecting_p2p.clone() }, who: .Lost, warning: true }
-    }
-    PeerStatus { name, detail: t.peer_in_sync.clone(), who: .Together, warning: false }
-}
-
 priv fn title_bar(a: App, mut v: ui.View<Msg>, width: f32) {
     let c = Palette.player()
     let strings = a.text()
-    let label = leave_label(strings, a.view.role)
-    let compact = width < 520.0
-    let back = Button { kind: .Ghost, label: label.clone(), scale: .Small, lead: .Some(.ChevronLeft) }
-    let back_width: f32 = if compact { 36.0 } else { back.natural(mut v) }
-    let peer = peer_status(strings, a.view)
-    let detail: f32 = if peer.detail.is_empty() { 0.0 } else { 8.0 + v.measure_text(peer.detail, sans(13.0)) }
-    let chrome: f32 = 14.0 * peer.who.span() + 8.0 + 17.0
-    let limit: f32 = std.num.min<f32>(320.0, width * 0.5)
-    let peer_width: f32 = std.num.min<f32>(chrome + v.measure_text(peer.name, medium(15.0)) + detail, limit)
-    let side: f32 = std.num.max<f32>(back_width, peer_width)
-    let even: f32 = width - 2.0 * side - 24.0
-    let title = if a.view.file is .Some(file) { media_title(file) } else { strings.player.movie_together }
-    let room: f32 = if even >= 96.0 { even } else { std.num.max<f32>(width - back_width - peer_width - 16.0, 1.0) }
-    v.row("back-side", ui.Box { w: pt(if even >= 96.0 { side } else { back_width }), h: .Hug }) { mut v =>
-        if compact { icon_button(mut v, "back", .ChevronLeft, label, 36.0, 17.0, c, .RequestLeave) } else { button(mut v, "back", back, c, .RequestLeave) }
-    }
-    v.row("title", ui.Box { w: .Fill, h: .Hug, justify: .Center }) { mut v => single(mut v, "words", title, medium(15.0), white(1.0), room) }
-    let look = v.style(ui.Style { bg: .Some(if a.room_panel { white(0.1) } else { ui.Color.clear() }), hover_bg: .Some(white(0.1)), radius: 6.0, pad: ui.Insets.xy(8.0, 0.0) })
-    v.row("peer-side", ui.Box { w: pt(if even >= 96.0 { side } else { peer_width }), h: .Hug, justify: .End }) { mut v =>
-        v.row("peer", ui.Box { style: look, w: pt(peer_width), h: pt(36.0), gap: 8.0, align: .Center }) { mut v =>
-            v.on_click(.Panel)
-            v.describe(0, "${peer.name} ${peer.detail}")
-            pair(mut v, "pair", peer.who, 14.0, c)
-            let shown = shorten(mut v, peer.detail, sans(13.0), peer_width * 0.5)
-            let taken: f32 = if shown.is_empty() { 0.0 } else { v.measure_text(shown, sans(13.0)) + 8.0 }
-            single(mut v, "name", peer.name, medium(15.0), white(1.0), std.num.max<f32>(peer_width - chrome - taken + 1.0, 12.0))
-            if !shown.is_empty() { text(mut v, "detail", shown, sans(13.0), if peer.warning { c.warning } else { ui.Color.srgb(164, 164, 161, 1.0) }) }
-        }
+    let ring = Ring { size: 28.0, edge: 2.0, back: ui.Color.srgb(17, 17, 17, 1.0) }
+    let people = a.view.people
+    let crowd: f32 = if people.is_empty() { 36.0 } else { circles_width(people, ring) + 12.0 }
+    let title = if a.view.file is .Some(file) { media_title(file) } else { "" }
+    icon_button(mut v, "back", .ChevronLeft, leave_label(strings, a.view.role), 36.0, 17.0, c, .RequestLeave)
+    v.spacer("back-gap", pt(6.0), pt(1.0))
+    single(mut v, "title", title, medium(15.0), white(1.0), std.num.max<f32>(width - 42.0 - crowd - 14.0, 12.0))
+    v.spacer("gap", .Fill, pt(1.0))
+    if people.is_empty() { return icon_button(mut v, "panel-open", .Info, strings.player.room_details, 36.0, 16.0, c, .Panel) }
+    let look = v.style(ui.Style { bg: .Some(if a.room_panel { white(0.1) } else { ui.Color.clear() }), hover_bg: .Some(white(0.1)), radius: 20.0, pad: ui.Insets.xy(6.0, 0.0) })
+    v.row("panel-open", ui.Box { style: look, w: pt(crowd), h: pt(40.0), align: .Center }) { mut v =>
+        v.on_click(.Panel)
+        v.describe(0, strings.player.room_details)
+        circles(mut v, "people", people, false, ring, c)
     }
 }
 
@@ -193,14 +155,13 @@ priv fn player_notice(a: App, mut v: ui.View<Msg>, width: f32) {
     let t = a.text()
     let c = Palette.player()
     let view = a.view
-    let busy = view.preparing || view.scheduled
     let alert = view.error.is_some() || hard_blocked(view)
-    let words = view.error ?? view.notice ?? if busy { t.common.preparing_playback } else if hard_blocked(view) { t.player.interrupted } else { view.status }
+    let words = view.error ?? view.notice ?? t.player.interrupted
     let look = v.style(ui.Style { bg: .Some(ui.Color.srgb(22, 22, 22, 0.88)), radius: 8.0, pad: ui.Insets.xy(14.0, 8.0) })
     let room: f32 = std.num.min<f32>(width, 548.0)
     let natural: f32 = v.measure_text(words, sans(15.0)) + 56.0
     v.row("notice", ui.Box { style: look, w: pt(std.num.min<f32>(room, natural)), h: .Hug, gap: 10.0 }) { mut v =>
-        glyph(mut v, "mark", if alert { .Alert } else if busy { .Spinner } else { .Info }, 18.0, 15.0, if alert { c.warning } else { c.accent })
+        glyph(mut v, "mark", if alert { .Alert } else { .Info }, 18.0, 15.0, if alert { c.warning } else { c.accent })
         wrapped(mut v, "words", words, sans(15.0), white(1.0))
     }
 }

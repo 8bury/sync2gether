@@ -1,55 +1,39 @@
 # sync2gether
 
-Assista ao mesmo filme com outra pessoa, à distância. Uma cópia local em cada
-PC, com play, pause e posição de reprodução sincronizados pela internet, sem
-VPN, ou pela rede local.
+Assista ao mesmo filme com quem está longe, no mesmo segundo. Uma pessoa escolhe o arquivo
+e manda um link; as outras assistem pelo app ou pelo navegador, sem precisar ter o filme.
 
 [Baixar](https://github.com/8bury/sync2gether/releases) ·
 [Instalar](#instalação) · [Como funciona](#como-funciona) ·
 [Screenshots](#screenshots) · [Desenvolver](#desenvolvimento)
 
-![Tela inicial do sync2gether no tema escuro, com Criar sala, Entrar com código e Abrir um filme sozinho](docs/images/inicio.png)
+![Sala com o filme Aurora e quatro pessoas, com os botões Começar e Copiar convite](docs/images/sala.png)
 
 *Captura do modo demo offline, com dados fictícios. As imagens desta página
 mostram a interface; não demonstram reprodução ou sincronização real.*
 
 ## Como funciona
 
-O sync2gether é um aplicativo de desktop para duas pessoas. Cada PC reproduz o
-filme com libmpv. Quando ambos têm a cópia local, a conexão envia apenas
-comandos e informações de sincronização; quando apenas o anfitrião tem o
-arquivo, o convidado pode assistir por **streaming P2P direto (WebRTC cifrado)**
-sem passar vídeo pelo servidor relay.
+1. Clique em **Escolher o filme**. A sala já está criada.
+2. Clique em **Copiar convite** e mande o link para o grupo. Cabem 8 pessoas.
+3. Quem recebe abre o link no navegador ou cola no app, em **Recebi um convite**. O filme
+   chega sozinho; quem já tem o arquivo pode usar o seu.
+4. Qualquer pessoa clica em **Começar**. Pausar, continuar e saltar valem para todos;
+   volume, áudio e legendas são de cada um.
 
-1. Uma pessoa clica em **Criar sala** e recebe um código como `4821-gato-lua`.
-2. Ela envia o código para a outra pessoa, que abre **Entrar com código**, digita e clica em **Entrar**.
-3. Cada pessoa escolhe sua cópia do filme, ou o convidado clica em **Assistir por streaming P2P**
-   para receber o arquivo direto do anfitrião com cache progressivo em disco. Quando ambos estão prontos, qualquer participante pode clicar em
-   **Começar a assistir** e os dois entram no player juntos.
-4. Play, pause e mudanças de posição acompanham os dois players. Volume,
-   áudio e legendas são ajustados separadamente em cada PC.
+Se a internet de alguém falhar, a sala espera. Se for um grupo, espera pouco: quem ficou
+para trás alcança os outros sozinho.
 
-Pela internet, os dois apps se conectam com TLS a um [relay](docs/relay.md) que
-só repassa mensagens cifradas de ponta a ponta com uma chave derivada do código.
-Salas na rede local ou VPN, com descoberta e aprovação de entrada, continuam
-disponíveis em **Configurações → Opções avançadas de rede**.
+A sala acaba quando quem abriu a encerra. Para terminar outro dia, **Continuar** abre uma
+sala nova no minuto em que vocês pararam. As últimas sessões ficam só no computador de quem
+abriu.
 
-O app também verifica os arquivos, agenda o início, corrige desvios, reconecta
-o convidado sozinho e permite montar uma **fila de episódios** (escolhendo
-vários arquivos ou uma pasta) com troca automática ao
-fim de cada episódio, navegação pelo painel da sala e atalhos `Shift+P` e
-`Shift+N`. É possível abrir um filme sozinho.
-
-Quem não tem o app pode entrar como convidado **pelo navegador**, com um link
-que o anfitrião copia na sala: com a própria cópia do filme ou por streaming
-P2P direto (WebRTC). Também é possível **criar uma sala pelo navegador** para
-assistir com a própria cópia em ambos os lados (com convidado no app ou no
-navegador) ou **enviar o filme por streaming P2P (WebRTC)** direto da aba do
-navegador anfitrião para um convidado no navegador ou no app de desktop
-(incluindo MP4/WebM e MKV com vídeo H.264/HEVC e áudio AAC/Opus/MP3
-reempacotado em WebAssembly para convidados no navegador). Para MKV com áudio
-AC-3/E-AC-3/DTS assistido no navegador, use o app de desktop como anfitrião;
-veja [Navegador](docs/navegador.md).
+O filme vai direto de um computador para o outro (WebRTC cifrado), por isso quem está na
+sala consegue ver o IP dos outros. Um [relay](docs/relay.md) apresenta os computadores e
+repassa mensagens cifradas de ponta a ponta; ele não recebe o vídeo. Também há
+**fila de episódios**, salas na rede local ou VPN (em **Configurações → Opções avançadas de
+rede**) e legendas compartilhadas. O [guia de uso](docs/uso.md) explica cada parte, e
+[Navegador](docs/navegador.md) mostra o que muda sem o app.
 
 A interface está disponível em português (Brasil) e inglês. Na primeira
 abertura, o app segue o idioma do sistema (inglês quando ele não é português);
@@ -57,6 +41,9 @@ a escolha em **Configurações → Idioma** fica salva. O código da sala é o m
 nos dois idiomas, então pessoas com idiomas diferentes entram na mesma sala.
 
 ## Instalação
+
+As salas para mais de duas pessoas e as telas mostradas aqui chegam na 0.12.0, ainda não
+publicada. Na 0.11.0, a sala é para duas pessoas e o convite é um código.
 
 Há pacotes para **Arch Linux atualizado** e **Ubuntu 24.04**, em x86-64. No Windows e
 no macOS, [entre pelo navegador](docs/navegador.md) ou use a
@@ -93,51 +80,45 @@ de um sistema atualizado.
 
 Todas as capturas abaixo usam os cenários fictícios do modo demo offline.
 
-### Escolham o filme
+### Comece por aqui
 
-Os dois arquivos aparecem lado a lado, com o resultado da comparação de
-conteúdo entre eles, antes de começar.
+Da segunda vez em diante, a tela inicial mostra onde vocês pararam.
 
-![Etapa Filme no modo demo, com os dois arquivos conferidos lado a lado e a ação Começar a assistir](docs/images/preparacao.png)
+![Tela inicial com o filme Aurora parado em 1:12:40, o botão Continuar e a lista de últimas sessões](docs/images/sessoes.png)
 
 ### Assistam juntos
 
-O player reúne a linha do tempo, play/pause, saltos de 10 segundos, volume,
-faixas de áudio, legendas e tela cheia. A presença, no canto, mostra se a
-outra pessoa está em sincronia e abre os detalhes da sessão.
+Os círculos no canto mostram quem está assistindo e abrem o painel da sala.
 
-![Interface do player no modo demo, com vídeo fictício e controles de reprodução](docs/images/player.png)
+![Player no modo demo, com vídeo fictício, quatro pessoas e o aviso de quem chegou](docs/images/player.png)
 
 <details>
-<summary>Ver a preparação no tema claro</summary>
+<summary>Ver a primeira vez e o tema claro</summary>
 
-O tema claro fica disponível em **Configurações**, no ícone de engrenagem do cabeçalho.
+![Tela inicial da primeira vez, com Escolher o filme e Recebi um convite](docs/images/inicio.png)
 
-![Preparação no tema claro, com dados fictícios do modo demo](docs/images/tema-claro.png)
+O tema claro fica em **Configurações**, no ícone de engrenagem.
+
+![Sala no tema claro, com dados fictícios do modo demo](docs/images/tema-claro.png)
 
 </details>
 
 ## Antes da sessão
 
-- Os arquivos precisam ter o mesmo conteúdo completo. O app compara tamanho e
-  hash BLAKE3; nomes diferentes são aceitos, mas remuxes e alterações de
-  metadados podem tornar os arquivos incompatíveis. A verificação ocorre em
-  segundo plano e pode levar algum tempo em arquivos grandes.
-- Pela internet, os dois PCs precisam de conexão TLS/TCP de saída para
+- O computador de quem abre a sala envia o filme para cada pessoa que não tem o arquivo.
+  Quanto mais gente, mais conexão de envio é preciso; quem já tem o arquivo e usa o seu
+  alivia os outros.
+- Quem usa o próprio arquivo precisa do mesmo conteúdo completo. O app compara tamanho e
+  hash BLAKE3; nomes diferentes são aceitos, mas remuxes e metadados alterados não.
+- Pela internet, os PCs precisam de conexão TLS/TCP de saída para
   `relay.pedrosales.dev:7843`. Não é preciso abrir portas no roteador.
 - Na rede local, a porta padrão da sala é TCP `7842` e a descoberta usa UDP
   `7841`, com multicast e broadcast IPv4. Se a sala não aparecer, use
   **Conectar por endereço**. O app não instala nem configura uma VPN.
-- Uma desconexão, falha do player ou fim do filme pausa a sessão. Se um player
-  precisar carregar cache durante o streaming P2P, a reprodução exibe o status
-  de carregamento, a velocidade e a barra de cache nos dois PCs e retoma
-  sozinha assim que o buffer estabiliza; quedas rápidas do túnel P2P reconectam
-  em segundo plano preservando o que já está em cache. Após reconexão de rede,
-  os players recuperam a posição do anfitrião e aguardam um novo play. Fechar o
-  anfitrião encerra a sala e avisa o convidado; quando o convidado sai, o
-  anfitrião vê que a outra pessoa saiu, não uma queda de conexão.
+- Em algumas redes, a conexão direta entre dois computadores não é possível. Nesse caso, o
+  filme não chega e a pessoa precisa ter o próprio arquivo.
 
-Veja o [guia de uso](docs/uso.md) para conexão manual, fila de episódios, troca de arquivos,
+Veja o [guia de uso](docs/uso.md) para fila de episódios, rede local,
 controles e atalhos (`Espaço`, `← / →`, `Shift+P` / `Shift+N`, `F`, `Esc`, `M`). Chamadas de voz podem acontecer em um aplicativo separado.
 
 ## Desenvolvimento
@@ -162,11 +143,11 @@ Para explorar a interface com dados fictícios, sem carregar filmes ou abrir soc
 
 | Guia | Conteúdo |
 | --- | --- |
-| [Uso](docs/uso.md) | Salas, rede, arquivos, controles e atalhos |
+| [Uso](docs/uso.md) | Salas, últimas sessões, rede, controles e atalhos |
 | [Desenvolvimento e testes](docs/desenvolvimento.md) | Dependências, demo, capturas e testes com vídeo sintético |
 | [Arquitetura e sincronização](docs/arquitetura.md) | Módulos, libmpv, protocolo e correção de desvio |
 | [Salas pela internet e relay](docs/relay.md) | Código da sala, criptografia, reconexão e publicação do servidor |
-| [Convidado no navegador](docs/navegador.md) | Link para navegador, cópia própria, streaming WebRTC, limites e publicação da página |
+| [Navegador](docs/navegador.md) | Entrar e abrir salas pela página, formatos, limites e publicação |
 | [Código em Blood](blood/README.md) | Pacotes do workspace, ferramentas, testes e limites |
 | [Diagnóstico](docs/diagnostico.md) | Logs e pilhas das threads com GDB |
 | [Empacotamento e Release](docs/empacotamento.md) | Pacotes para Arch Linux e Ubuntu e imagens do servidor |
@@ -193,8 +174,8 @@ As instruções para agentes estão em [AGENTS.md](AGENTS.md).
 ## Validação e limites
 
 O código em Blood foi testado em CachyOS (Wayland, sessão oculta) e em containers
-Arch e Ubuntu 24.04, com mídia sintética e o relay em localhost: dois apps com cópia
-própria e por streaming, e o app como anfitrião de Firefox e Chrome. Veja os
+Arch e Ubuntu 24.04, com mídia sintética e o relay em localhost: dois apps, o app
+com três navegadores e quatro navegadores na mesma sala, em Firefox e Chrome. Veja os
 [detalhes](docs/validacao.md#versão-em-blood) e os [limites conhecidos](blood/README.md#limites).
 
 Não foram testados: dois PCs em redes diferentes, saída física de áudio, placas

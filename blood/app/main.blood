@@ -29,8 +29,10 @@ pub fn main() -> u8 {
         if o.demo { return demo(o, o.language ?? words.Language.from_system()) }
         let known = saved()
         let language = o.language ?? known.language ?? words.Language.from_system()
-        let name = known.name ?? jobs.system_name()
+        let config = jobs.config_dir()
+        let sittings = if config is .Some(dir) { jobs.load_sittings(dir) } else { Vec<desk.Sitting>.new() }
+        let mine = Known { name: known.name ?? jobs.system_name(), config, sittings }
         let commands = o.commands()
-        provide { std.tasks.PoolTasks } { live(o, language, name, move commands) }
+        provide { std.tasks.PoolTasks } { live(o, language, mine, move commands) }
     }
 }

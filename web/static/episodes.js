@@ -55,7 +55,7 @@ export function matchTrackPreference(tracks, pref) {
 
 function copyChip(row, { streamLive, hasLocalFiles, hashingCurrent }) {
   if (streamLive && row.current) {
-    return { text: "Via streaming", tone: "ok" };
+    return { text: "Chegando", tone: "ok" };
   }
   if (row.copy === "ready") {
     return { text: "Pronto", tone: "ok" };
@@ -101,7 +101,7 @@ function buildRowsFragment(rows, { streamLive, watching, hasLocalFiles, hashingA
     if (row.current) {
       const badge = document.createElement("span");
       badge.className = "episode-badge is-current";
-      badge.textContent = watching ? "Assistindo" : "Atual";
+      badge.textContent = watching ? "Assistindo" : "Escolhido";
       meta.appendChild(badge);
     }
 
@@ -158,7 +158,6 @@ export class EpisodesController {
     for (const id of [
       "prepare-episodes",
       "popover-episodes",
-      "episode-missing",
       "episode-countdown",
       "prev-episode",
       "next-episode",
@@ -486,21 +485,6 @@ export class EpisodesController {
     const currentId = curIndex >= 0 ? rows[curIndex].id : null;
     this.revealCurrent($("prepare-episodes-list"), currentId);
     this.revealCurrent($("popover-episodes-list"), currentId);
-
-    const missingEl = $("episode-missing");
-    const showMissing = Boolean(ep.missing && !streamLive && !view.matched && !this.isHashingForeground());
-    if (missingEl) {
-      missingEl.hidden = !showMissing;
-      if (showMissing) {
-        const missingRow = rows.find((row) => row.id === ep.missing);
-        const title = missingRow ? mediaTitle(missingRow.name) : "este episódio";
-        const text = missingRow?.copy === "different"
-          ? `Seu arquivo tem conteúdo diferente de ${title}.`
-          : `Falta seu arquivo para ${title}.`;
-        $("episode-missing-text").textContent = text;
-        $("missing-stream").hidden = !(view.host_web_stream && view.host_media);
-      }
-    }
 
     const countdownEl = $("episode-countdown");
     const showCountdown = ep.countdown_ms !== null

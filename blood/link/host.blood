@@ -18,8 +18,8 @@ pub enum HostFatal {
 
 pub fn HostFatal.pt_br_web(f: HostFatal) -> str {
     match f {
-        .Outdated => "O servidor exige outra versão do sync2gether. Atualize a página.",
-        .TooManyAttempts => "Muitas tentativas com código incorreto. A sala foi encerrada.",
+        .Outdated => "Esta página ficou antiga. Recarregue para atualizar.",
+        .TooManyAttempts => "A sala fechou. Alguém errou o código vezes demais.",
     }
 }
 
@@ -127,6 +127,8 @@ pub fn Identity.random() -> Identity needs { secure.Sodium } fails { secure.Erro
     secure.Sodium.random(mut words)
     Identity { secret: random_secret(), words }
 }
+
+pub fn HostLink.set_name(mut l: HostLink, name: str) { l.name = room.device_name(name) }
 
 pub fn HostLink.new(name: str, move identity: Identity) -> HostLink needs { secure.Sodium } fails { secure.Error } {
     secure.ready()?

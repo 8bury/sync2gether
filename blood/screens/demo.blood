@@ -3,46 +3,54 @@ namespace screens
 @derive(Copy, Eq, Show)
 pub enum Scenario {
     Idle
-    JoinCode
+    Sittings
+    Join
     Browsing
     Connecting
     PendingApproval
-    Waiting
     Approval
+    Waiting
     Choosing
     Verifying
-    Mismatch
-    Stabilizing
+    Settling
     PlayerError
     Ready
-    Synchronized
+    Resuming
+    Guest
+    Watching
     Paused
+    Awaited
+    Behind
     Reconnecting
-    PeerLeft
+    Ended
     RoomClosed
     Episodes
     EpisodeCountdown
     EpisodeMissing
 }
 
-pub const SCENARIOS: [(str, Scenario); 21] = [
+pub const SCENARIOS: [(str, Scenario); 25] = [
     ("idle", Scenario.Idle),
-    ("join-code", Scenario.JoinCode),
+    ("sittings", Scenario.Sittings),
+    ("join", Scenario.Join),
     ("browsing", Scenario.Browsing),
     ("connecting", Scenario.Connecting),
     ("pending-approval", Scenario.PendingApproval),
-    ("waiting", Scenario.Waiting),
     ("approval", Scenario.Approval),
+    ("waiting", Scenario.Waiting),
     ("choosing", Scenario.Choosing),
     ("verifying", Scenario.Verifying),
-    ("mismatch", Scenario.Mismatch),
-    ("stabilizing", Scenario.Stabilizing),
+    ("settling", Scenario.Settling),
     ("player-error", Scenario.PlayerError),
     ("ready", Scenario.Ready),
-    ("synchronized", Scenario.Synchronized),
+    ("resuming", Scenario.Resuming),
+    ("guest", Scenario.Guest),
+    ("watching", Scenario.Watching),
     ("paused", Scenario.Paused),
+    ("awaited", Scenario.Awaited),
+    ("behind", Scenario.Behind),
     ("reconnecting", Scenario.Reconnecting),
-    ("peer-left", Scenario.PeerLeft),
+    ("ended", Scenario.Ended),
     ("room-closed", Scenario.RoomClosed),
     ("episodes", Scenario.Episodes),
     ("episode-countdown", Scenario.EpisodeCountdown),
@@ -57,22 +65,26 @@ pub fn Scenario.parse(name: str) -> Option<Scenario> {
 pub fn Scenario.label(s: Scenario, t: words.States) -> str {
     match s {
         .Idle => t.idle.clone(),
-        .JoinCode => t.join_code.clone(),
+        .Sittings => t.sittings.clone(),
+        .Join => t.join.clone(),
         .Browsing => t.browsing.clone(),
         .Connecting => t.connecting.clone(),
         .PendingApproval => t.pending_approval.clone(),
-        .Waiting => t.waiting.clone(),
         .Approval => t.approval.clone(),
+        .Waiting => t.waiting.clone(),
         .Choosing => t.choosing.clone(),
         .Verifying => t.verifying.clone(),
-        .Mismatch => t.mismatch.clone(),
-        .Stabilizing => t.stabilizing.clone(),
+        .Settling => t.settling.clone(),
         .PlayerError => t.player_error.clone(),
         .Ready => t.ready.clone(),
-        .Synchronized => t.synchronized.clone(),
+        .Resuming => t.resuming.clone(),
+        .Guest => t.guest.clone(),
+        .Watching => t.watching.clone(),
         .Paused => t.paused.clone(),
+        .Awaited => t.awaited.clone(),
+        .Behind => t.behind.clone(),
         .Reconnecting => t.reconnecting.clone(),
-        .PeerLeft => t.peer_left.clone(),
+        .Ended => t.ended.clone(),
         .RoomClosed => t.room_closed.clone(),
         .Episodes => t.episodes.clone(),
         .EpisodeCountdown => t.episode_countdown.clone(),
@@ -80,18 +92,27 @@ pub fn Scenario.label(s: Scenario, t: words.States) -> str {
     }
 }
 
+priv const TODAY: i64 = 20_440
+priv const LENGTH: f64 = 6720.0
+priv const STOPPED: f64 = 4360.0
+
 priv fn lan(d: u8, port: u16) -> std.sys.SocketAddr {
     std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_octets([192, 168, 1, d]), port)
 }
 
+priv fn sample_sittings(t: words.Strings) -> Vec<desk.Sitting> {
+    [
+        desk.Sitting { id: 3, name: t.demo.film.clone(), files: [""], position: STOPPED, duration: LENGTH, day: TODAY - 1, people: ["Ana", "Léo"] },
+        desk.Sitting { id: 2, name: t.demo.other_film.clone(), files: [""], position: 1865.0, duration: 7440.0, day: TODAY - 4, people: ["Rui", "Carol", "Téo"] },
+        desk.Sitting { id: 1, name: t.demo.episode.clone(), files: [""], day: TODAY - 12, people: ["Bia"] },
+    ]
+}
+
 priv fn solo_view(s: Scenario, move v: desk.View, t: words.Strings) -> Option<desk.View> {
     match s {
-        .Idle | .JoinCode => {},
-        .RoomClosed => {
-            v.file = .Some(t.demo.file.clone())
-            v.player.status.loaded = true
-            v.notice = .Some(words.fill(t.room.closed_by, "notebook-ana"))
-        },
+        .Idle | .Join => {},
+        .Sittings => v.sittings = sample_sittings(t),
+        .RoomClosed => v.notice = .Some(words.fill(t.room.closed_by, "Ana")),
         .Connecting => {
             v.role = .Guest
             v.internet = true
@@ -109,39 +130,38 @@ priv fn solo_view(s: Scenario, move v: desk.View, t: words.Strings) -> Option<de
     .Some(v)
 }
 
+priv fn crowd(moods: Vec<room.Mood>) -> Vec<room.Person> {
+    let names: [str; 4] = ["Rafa", "Ana", "Léo", "Bia"]
+    let out: Vec<room.Person> = []
+    for i in 0..moods.len() { out.push(room.Person { id: i, name: names[i].clone(), mood: moods[i] }) }
+    out
+}
+
+priv fn alone(s: Scenario) -> bool { s == .Waiting || s == .Approval || s == .Choosing || s == .Verifying || s == .Settling || s == .PlayerError }
+
+priv fn on_screen(s: Scenario) -> bool { s == .Watching || s == .Paused || s == .Awaited || s == .Behind || s == .Reconnecting || s == .Ended || s == .EpisodeCountdown }
+
 pub fn Scenario.view(s: Scenario, language: words.Language) -> desk.View {
     let t = language.text()
-    if solo_view(s, desk.View { language }, t) is .Some(found) { return found }
-    let v = desk.View { language, role: .Host }
-    let joined = !(s == Scenario.Waiting || s == Scenario.Approval || s == Scenario.Reconnecting || s == Scenario.PeerLeft)
-    v.file = .Some(t.demo.file.clone())
+    if solo_view(s, desk.View { language, today: TODAY, my_name: "Rafa" }, t) is .Some(found) { return found }
+    let v = desk.View { language, today: TODAY, my_name: "Rafa", role: .Host, internet: true, room_code: .Some(t.common.example_code.clone()) }
+    v.people = crowd(if alone(s) { [.Here] } else { [.Here, .Here, .Here, .Here] })
+    v.connected = !alone(s)
+    v.peer_ready = v.connected
+    v.peer_subtitles = true
+    v.file = .Some(t.demo.film.clone())
     v.verified = true
     v.player.status.loaded = true
-    v.player.status.paused = s != Scenario.Synchronized
-    if s == Scenario.Paused { v.paused_by = .Some(room.Side.Guest) }
-    v.player.status.duration = 5400.0
-    v.player.status.position = 754.0
-    v.connected = joined
-    v.peer_left = s == Scenario.PeerLeft
-    v.peer_name = .Some("notebook-ana")
-    v.peer_ready = joined
-    v.peer_verified = joined
-    if joined { v.peer_file = .Some(t.demo.peer_file.clone()) }
-    v.matched = joined
-    v.ready = joined
-    v.watching = s == Scenario.Synchronized || s == Scenario.Paused || s == Scenario.Reconnecting || s == Scenario.PeerLeft || s == Scenario.EpisodeCountdown
-    v.status = s.label(t.states)
-    if v.watching && joined {
+    v.player.status.duration = LENGTH
+    v.player.status.paused = !(s == .Watching || s == .Behind)
+    v.watching = on_screen(s)
+    if v.watching {
+        v.player.status.position = 1865.0
         v.shared_subtitle = .Some(t.demo.subtitle.clone())
-        v.peer_drift = .Some(0.0)
     }
-    if s == Scenario.Approval {
-        v.room_address = .Some(lan(10, 7842))
-        v.join_request = .Some(desk.JoinRequest { id: 1, name: "notebook-ana", address: lan(20, 45678) })
-    } else {
-        v.internet = true
-        v.room_code = .Some(t.common.example_code.clone())
-    }
+    v.matched = true
+    v.ready = true
+    v.status = s.label(t.states)
     s.adjust(mut v, t)
     v
 }
@@ -151,62 +171,95 @@ priv fn show_queue(mut v: desk.View, names: [str; 4], copies: [desk.EpisodeCopy;
     for i in 0..4u64 { rows.push(desk.EpisodeRow { id: i + 1, name: names[i].clone(), current: i == 1, copy: .Some(copies[i]) }) }
     v.file = .Some(names[1].clone())
     v.peer_file = .Some(names[1].clone())
+    v.player.status.duration = 2700.0
     desk.EpisodesView { rows, previous: .Some(1), next: .Some(3), editable: true }
+}
+
+priv fn as_guest(mut v: desk.View, t: words.Strings) {
+    v.role = .Guest
+    v.me = 1
+    v.my_name = "Ana"
+    v.peer_name = .Some("Rafa")
+    v.peer_file = .Some(t.demo.film.clone())
+    v.peer_verified = true
+}
+
+priv fn not_ready(mut v: desk.View) {
+    v.ready = false
+    v.matched = false
+    v.verified = false
+    v.player.status = room.PlayerStatus {}
 }
 
 priv fn Scenario.adjust(s: Scenario, mut v: desk.View, t: words.Strings) {
     match s {
+        .Approval => {
+            v.internet = false
+            v.room_code = .None
+            v.room_address = .Some(lan(10, 7842))
+            v.join_request = .Some(desk.JoinRequest { id: 1, name: "Ana", address: lan(20, 45_678) })
+        },
         .Choosing => {
+            not_ready(mut v)
             v.file = .None
-            v.verified = false
-            v.player.status.loaded = false
-            v.peer_file = .None
-            v.peer_verified = false
-            v.peer_ready = false
-            v.matched = false
-            v.ready = false
         },
         .Verifying => {
-            v.loading = true
+            not_ready(mut v)
             v.file = .None
-            v.pending_file = .Some(t.demo.file.clone())
+            v.loading = true
+            v.pending_file = .Some(t.demo.film.clone())
             v.verification = .Some(room.Verification { bytes: 42, total: 100 })
-            v.peer_loading = true
-            v.peer_verification = .Some(room.Verification { bytes: 73, total: 100 })
-            v.verified = false
-            v.peer_verified = false
-            v.ready = false
-            v.matched = false
         },
-        .Mismatch => {
-            v.peer_file = .Some(t.demo.peer_other_file.clone())
-            v.ready = false
-            v.matched = false
-        },
-        .Stabilizing => v.ready = false,
+        .Settling => v.ready = false,
         .PlayerError => {
             v.error = .Some(t.demo.error.clone())
             v.player.status.blocked = true
             v.ready = false
+        },
+        .Resuming => {
+            v.player.status.position = STOPPED
+            v.resumed_from = .Some(STOPPED)
+            v.people = crowd([.Here, .Here, .Arriving])
+        },
+        .Guest => {
+            as_guest(mut v, t)
+            v.stream = desk.Telemetry { active: true, phase: .Streaming, transfer_bps: 5_200_000, cached_bytes: 12, total_bytes: 100 }
+        },
+        .Watching => v.news = [desk.Headline { serial: 1, name: "Léo", change: .Arrived, at: 0.0 }, desk.Headline { serial: 2, name: "Bia", change: .Arrived, at: 0.0 }],
+        .Paused => {
+            v.paused_by = .Some(room.Side.Guest)
+            v.paused_name = .Some("Ana")
+        },
+        .Awaited => {
+            v.waiting_buffer = true
+            v.people = crowd([.Here, .Here, .Awaited])
+        },
+        .Behind => {
+            v.people = crowd([.Here, .Here, .Behind, .Here])
+            v.news = [desk.Headline { serial: 1, name: "Léo", change: .FellBehind, at: 0.0 }]
+        },
+        .Reconnecting => {
+            as_guest(mut v, t)
+            v.connected = false
+        },
+        .Ended => {
+            v.player.status.ended = true
+            v.player.status.position = LENGTH
         },
         .Episodes => v.episodes = .Some(show_queue(mut v, t.demo.episodes, [.Ready, .Ready, .Checking(.Some(room.Verification { bytes: 64, total: 100 })), .Found])),
         .EpisodeCountdown => {
             let queue = show_queue(mut v, t.demo.episodes, [.Ready, .Ready, .Ready, .Ready])
             v.episodes = .Some(desk.EpisodesView { countdown: .Some(7.4), ..queue })
             v.player.status.ended = true
-            v.player.status.duration = 2700.0
             v.player.status.position = 2700.0
         },
         .EpisodeMissing => {
             let queue = show_queue(mut v, t.demo.episodes, [.Ready, .Missing, .Found, .Different])
             v.episodes = .Some(desk.EpisodesView { editable: false, missing: .Some(2), ..queue })
-            v.role = .Guest
+            as_guest(mut v, t)
+            v.peer_file = .Some(t.demo.episodes[1].clone())
+            not_ready(mut v)
             v.file = .None
-            v.verified = false
-            v.player.status.loaded = false
-            v.matched = false
-            v.ready = false
-            v.can_stream = true
         },
         _ => {},
     }
@@ -233,9 +286,9 @@ pub fn App.reveal(mut a: App, name: str) -> bool {
 pub fn App.show(mut a: App, s: Scenario) {
     a.scenario = .Some(s)
     a.joining = s == Scenario.Connecting
-    a.place = if s == Scenario.Browsing { .Browse } else if s == Scenario.JoinCode || s == Scenario.Connecting { .Join } else { .Home }
-    if a.place == Place.Join { a.code.set(a.text().common.example_code) }
-    if s == Scenario.Browsing { a.lan = true }
+    a.place = if s == Scenario.Browsing { .Browse } else if s == Scenario.Join || s == Scenario.Connecting { .Join } else { .Home }
+    a.code.set(if a.place == Place.Join && s == Scenario.Connecting { a.text().common.example_code.clone() } else { "" })
+    a.lan = s == Scenario.Browsing
     a.last_role = .Local
     a.fullscreen = false
     a.view = s.view(a.view.language)

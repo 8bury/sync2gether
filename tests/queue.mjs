@@ -1,11 +1,11 @@
-import { cue, run, until, video, visit } from "./browser.mjs";
+import { cue, run, starts, until, video, visit } from "./browser.mjs";
 
 const playing = (title, more = "true") => video(`document.getElementById('stage-title').textContent === '${title}' && !v.paused && v.currentTime > 0.5 && (${more})`);
 
-await visit(async () => {
-  await until("the page lists both episodes", "!document.getElementById('prepare-episodes').hidden && document.querySelectorAll('#prepare-episodes-list .episode-row').length === 2 && !document.getElementById('stream').hidden");
-  await run("document.getElementById('video').muted = true; document.getElementById('stream').click()");
-  await until("the first episode is ready", "!document.getElementById('start-watching').disabled && document.getElementById('status').textContent.startsWith('Pronto')");
+await visit(async (page) => {
+  await page.enter("Ana");
+  await until("the page lists both episodes", "!document.getElementById('prepare-episodes').hidden && document.querySelectorAll('#prepare-episodes-list .episode-row').length === 2");
+  await until("the first episode is ready", starts);
   await run("document.getElementById('start-watching').click()");
   await until("the first episode plays", playing("Show E1"));
   await until("the countdown shows", "!document.getElementById('episode-countdown').hidden && document.getElementById('episode-countdown-label').textContent.startsWith('Próximo episódio em ')", 25);

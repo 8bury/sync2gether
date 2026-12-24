@@ -2,7 +2,7 @@
  [
   "errado",
   [
-   "Código incorreto. Confira as palavras ou peça um código novo.",
+   "Este convite não confere. Copie de novo ou peça outro a quem chamou você.",
    true
   ]
  ],
@@ -47,7 +47,6 @@
    "loaded": true,
    "matched": true,
    "me": 0,
-   "mismatch": false,
    "notice": null,
    "paused": true,
    "paused_by": null,
@@ -76,7 +75,6 @@
    "scheduled": false,
    "scheduled_start_ms": "object",
    "starting": false,
-   "stream_invite": false,
    "streaming": false,
    "waiting_buffer": false,
    "watching": false
@@ -144,7 +142,7 @@
    "scheduled": false,
    "scheduled_start_ms": "object",
    "starting": false,
-   "stream_invite": false,
+   "stream_invite": true,
    "waiting_buffer": false,
    "watching": false
   }
@@ -190,7 +188,6 @@
    "loaded": true,
    "matched": true,
    "me": 0,
-   "mismatch": false,
    "notice": null,
    "paused": false,
    "paused_by": null,
@@ -219,7 +216,6 @@
    "scheduled": false,
    "scheduled_start_ms": "object",
    "starting": false,
-   "stream_invite": false,
    "streaming": false,
    "waiting_buffer": false,
    "watching": true
@@ -287,7 +283,7 @@
    "scheduled": false,
    "scheduled_start_ms": "object",
    "starting": false,
-   "stream_invite": false,
+   "stream_invite": true,
    "waiting_buffer": false,
    "watching": true
   }
@@ -333,7 +329,6 @@
    "loaded": true,
    "matched": true,
    "me": 0,
-   "mismatch": false,
    "notice": null,
    "paused": true,
    "paused_by": "Guest",
@@ -362,7 +357,6 @@
    "scheduled": false,
    "scheduled_start_ms": "object",
    "starting": false,
-   "stream_invite": false,
    "streaming": false,
    "waiting_buffer": false,
    "watching": true
@@ -430,7 +424,7 @@
    "scheduled": false,
    "scheduled_start_ms": "object",
    "starting": false,
-   "stream_invite": false,
+   "stream_invite": true,
    "waiting_buffer": false,
    "watching": true
   }
@@ -476,7 +470,6 @@
    "loaded": true,
    "matched": true,
    "me": 0,
-   "mismatch": false,
    "notice": null,
    "paused": true,
    "paused_by": "Guest",
@@ -505,7 +498,6 @@
    "scheduled": false,
    "scheduled_start_ms": "object",
    "starting": false,
-   "stream_invite": false,
    "streaming": false,
    "waiting_buffer": false,
    "watching": true
@@ -573,7 +565,7 @@
    "scheduled": false,
    "scheduled_start_ms": "object",
    "starting": false,
-   "stream_invite": false,
+   "stream_invite": true,
    "waiting_buffer": false,
    "watching": true
   }
@@ -668,7 +660,6 @@
    "loaded": true,
    "matched": true,
    "me": 0,
-   "mismatch": false,
    "notice": null,
    "paused": true,
    "paused_by": "Guest",
@@ -697,7 +688,6 @@
    "scheduled": false,
    "scheduled_start_ms": "object",
    "starting": false,
-   "stream_invite": false,
    "streaming": true,
    "waiting_buffer": false,
    "watching": true
@@ -765,7 +755,7 @@
    "scheduled": false,
    "scheduled_start_ms": "object",
    "starting": false,
-   "stream_invite": false,
+   "stream_invite": true,
    "waiting_buffer": false,
    "watching": true
   }
@@ -811,7 +801,6 @@
    "loaded": true,
    "matched": true,
    "me": 0,
-   "mismatch": false,
    "notice": null,
    "paused": true,
    "paused_by": "Guest",
@@ -840,7 +829,6 @@
    "scheduled": false,
    "scheduled_start_ms": "object",
    "starting": false,
-   "stream_invite": false,
    "streaming": false,
    "waiting_buffer": false,
    "watching": true
@@ -908,7 +896,7 @@
    "scheduled": false,
    "scheduled_start_ms": "object",
    "starting": false,
-   "stream_invite": false,
+   "stream_invite": true,
    "waiting_buffer": false,
    "watching": true
   }
@@ -954,7 +942,6 @@
    "loaded": true,
    "matched": true,
    "me": 0,
-   "mismatch": false,
    "notice": null,
    "paused": false,
    "paused_by": null,
@@ -983,7 +970,6 @@
    "scheduled": false,
    "scheduled_start_ms": "object",
    "starting": false,
-   "stream_invite": false,
    "streaming": false,
    "waiting_buffer": false,
    "watching": true
@@ -1051,7 +1037,7 @@
    "scheduled": false,
    "scheduled_start_ms": "object",
    "starting": false,
-   "stream_invite": false,
+   "stream_invite": true,
    "waiting_buffer": false,
    "watching": true
   }
@@ -1062,7 +1048,7 @@
    "blocked": false,
    "buffered_until": 5400,
    "buffering": false,
-   "clock_ready": false,
+   "clock_ready": true,
    "code": "string",
    "connected": false,
    "ended": true,
@@ -1092,9 +1078,8 @@
    "host_web_remux": false,
    "host_web_stream": true,
    "loaded": true,
-   "matched": false,
+   "matched": true,
    "me": 0,
-   "mismatch": false,
    "notice": null,
    "paused": false,
    "paused_by": null,
@@ -1102,17 +1087,16 @@
    "peer": null,
    "peer_left": false,
    "people": [],
-   "playing": false,
+   "playing": true,
    "position": "number",
    "preparing": false,
-   "ready": false,
+   "ready": true,
    "relay_offline": false,
    "role": "host",
    "rtt_ms": "number",
    "scheduled": false,
    "scheduled_start_ms": "object",
    "starting": false,
-   "stream_invite": false,
    "streaming": false,
    "waiting_buffer": false,
    "watching": true

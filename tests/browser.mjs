@@ -4,7 +4,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { extname, join } from "node:path";
 import { spawn } from "node:child_process";
 
-const [name, site, relay, code, out, film] = process.argv.slice(2);
+const [name, site, relay, code, out, film, other] = process.argv.slice(2);
 export const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 const types = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".wasm": "application/wasm", ".ttf": "font/ttf" };
 const policy = readFileSync(new URL("../web/Caddyfile", import.meta.url), "utf8")
@@ -13,7 +13,7 @@ const policy = readFileSync(new URL("../web/Caddyfile", import.meta.url), "utf8"
 const server = createServer((request, response) => {
   const path = new URL(request.url, "http://x").pathname.replace(/^\/$/, "/index.html");
   try {
-    const body = path === "/config.js" ? `export const RELAY_URL = "${relay}";\n` : readFileSync(path === "/film" ? film : join(site, path));
+    const body = path === "/config.js" ? `export const RELAY_URL = "${relay}";\n` : readFileSync({ "/film": film, "/other": other }[path] ?? join(site, path));
     response.writeHead(200, { "Content-Type": types[extname(path)] ?? "application/octet-stream", "Content-Security-Policy": policy });
     response.end(body);
   } catch {
@@ -30,7 +30,7 @@ const freePort = () => new Promise((done) => {
   });
 });
 
-const profile = join(out, `profile-${name}`);
+const profile = join(out, `profile-${name}-${process.pid}`);
 rmSync(profile, { recursive: true, force: true });
 mkdirSync(profile, { recursive: true });
 const port = await freePort();
@@ -121,11 +121,22 @@ class Tab {
     const limit = Date.now() + seconds * 1000;
     while ((await this.evaluate(expression)) !== true) {
       if (Date.now() > limit) {
-        throw new Error(`${what}; status=${await this.text("status")} copy=${await this.text("copy-status")} notice=${await this.text("notice")}`);
+        throw new Error(`${what}; lobby=${await this.text("lobby-title")}: ${await this.text("lobby-note")} centre=${await this.text("center-notice-title")} notice=${await this.text("notice")} ${await this.text("lobby-warning")}`);
       }
       await sleep(100);
     }
     console.log(`ok ${what}`);
+  }
+
+  async enter(name) {
+    await this.until(`${name} opens the invite`, "document.getElementById('join')?.hidden === false && document.getElementById('entry-code').hidden");
+    await this.run(`document.getElementById('video').muted = true; document.getElementById('entry-name').value = '${name}'; document.getElementById('entry-form').requestSubmit()`);
+  }
+
+  pick(path, file) {
+    return this.run(`(async () => { const film = await (await fetch('${path}')).blob(); const kept = new DataTransfer();
+      kept.items.add(new File([film], '${file}')); const pick = document.getElementById('pick'); pick.files = kept.files;
+      pick.dispatchEvent(new Event('change', { bubbles: true })); })()`);
   }
 
   seek(seconds) {
@@ -142,6 +153,7 @@ export const run = (script) => first.run(script);
 export const seek = (seconds) => first.seek(seconds);
 export const until = (what, expression, seconds) => first.until(what, expression, seconds);
 export const video = (test) => `(() => { const v = document.getElementById('video'); return Boolean(${test}); })()`;
+export const starts = "document.getElementById('start-watching').textContent === 'Começar' && !document.getElementById('start-watching').disabled";
 export const cue = (words) => video(`v.textTracks[0]?.activeCues?.[0]?.text.includes('${words}')`);
 
 export async function visit(steps) {
@@ -156,6 +168,8 @@ export async function visit(steps) {
   }
   socket.close();
   child.kill();
+  await new Promise((done) => (child.exitCode === null ? child.on("exit", done) : done()));
+  rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   server.close();
   process.exit(status);
 }

@@ -49,7 +49,7 @@ mudança na tela, então pode ficar oculta sem travar o player.
 Com placa, a decodificação usa `hwdec=auto-safe`; se nenhum decodificador servir, o
 libmpv usa o processador. HDR e fidelidade de cor ainda precisam de validação.
 
-O modo demo permanece offline, com vinte e um cenários fictícios. Ele não inicia
+O modo demo permanece offline, com vinte e cinco cenários fictícios. Ele não inicia
 player, lê filmes ou abre sockets. Os testes de layout não validam áudio,
 vídeo, GPU ou sincronização entre PCs.
 
@@ -166,6 +166,9 @@ pausar e saltar. Quem chega com a sala cheia recebe um aviso.
   chave própria. Sair de propósito libera o lugar na hora.
 - **Fim da sala:** a sala é efêmera e termina quando quem abriu a encerra. O código deixa
   de valer.
+- **Últimas sessões** (`desk/sitting.blood` no app, `sittings.js` na página): só quem abriu
+  a sala guarda o filme, a posição, o dia e os nomes, a cada 15 s e ao encerrar.
+  **Continuar** cria uma sala nova e salta para a posição antes de alguém começar.
 
 O estado da sala leva `crowd`: a lista de pessoas (nome e situação), o número de quem
 recebe e quem pausou. Dela saem os avisos de quem entrou, saiu, caiu, voltou ou ficou para
@@ -210,7 +213,9 @@ A sincronização usa preparação confirmada e início agendado:
 
 Seek durante reprodução passa pela mesma preparação e retoma no horário
 comum; seek em uma sessão pausada permanece pausado. Um seek que cai no fim do
-filme nos dois lados termina ali, sem esperar uma retomada. Pause é imediato e
+filme vai para o último segundo, porque vários players não confirmam uma posição sem
+imagem; se ele já terminar ali nos dois lados, a sala não espera uma retomada. A tela final
+aparece quando o player termina ou quando a sala para sozinha nesse último segundo. Pause é imediato e
 cancela preparações e agendamentos. A interface mostra essas fases e permite
 cancelar a operação. Um novo seek substitui a operação anterior; confirmações
 antigas não iniciam reprodução. A preparação expira após 10 s. Um agendamento
@@ -312,9 +317,10 @@ de buffer (`buffering`, `waiting_buffer`), telemetria compacta de cache P2P
 (`stream_progress`, com intervalos em cache em permille de bytes) e negociação
 de streaming P2P direto por WebRTC (`WebStreamOffer`, `WebStreamAnswer`,
 `StreamStop`) dentro da sala, usada tanto para convidados no app de desktop
-quanto no navegador. O streaming só começa com um pedido do convidado: o
-anfitrião anuncia um convite em `stream_invite` na presença, e uma oferta sem
-pedido é recusada. `StreamStop` leva `ended` quando a pessoa parou de propósito;
+quanto no navegador. O streaming só começa com um pedido do convidado, e uma
+oferta sem pedido é recusada. O app e a página fazem esse pedido sozinhos ao entrar, a
+não ser que a pessoa use o próprio arquivo; `stream_invite` na presença existe só para
+versões antigas, que ainda mostram um convite. `StreamStop` leva `ended` quando a pessoa parou de propósito;
 esse fim vale para qualquer identificador de sessão e não é seguido de
 reconexão, ao contrário das recusas e falhas de transporte. `web_host` e
 `web_stream` na presença indicam quando o anfitrião está no navegador e pronto

@@ -1,474 +1,141 @@
-import {
-  bindEvents,
-  setAudioTracks,
-  setHostRemuxNotice,
-  setPopoverOpen,
-  setSubtitleMenuOpen,
-  show,
-  showEnded,
-  showEntry,
-  showRoom,
-  start,
-  subtitles,
-} from "./app.js";
+import { askInvite, bindEvents, renderRoom, setAudioTracks, setPopoverOpen, setRefused, setSubtitleMenuOpen, show, showEnded, showEntry, showRoom, start, subtitles } from "./app.js";
+import { today } from "./sittings.js";
 
-function previewFixture(scenario) {
-  const base = {
-    code: "4821-gato-lua",
-    connected: true,
-    reconnecting: false,
-    ended: false,
-    peer: "Ana",
-    error: null,
-    notice: null,
-    clock_ready: true,
-    rtt_ms: 28,
-    host_media: { hash: "a".repeat(64), bytes: 1_450_000_000 },
-    host_file_name: "Filme.de.demonstracao.1080p.mp4",
-    host_duration: 5400,
-    host_ready: true,
-    host_loading: false,
-    host_buffering: false,
-    host_blocked: false,
-    host_web_stream: true,
-    host_web_remux: true,
-    host_position: 754,
-    guest_media: { hash: "a".repeat(64), bytes: 1_450_000_000 },
-    guest_file_name: "Filme de demonstracao.mp4",
-    matched: true,
-    mismatch: false,
-    paused: false,
-    paused_by: null,
-    playing: true,
-    position: 754,
-    buffered_until: 1480,
-    loaded: true,
-    watching: true,
-    ready: true,
-    blocked: false,
-    buffering: false,
-    waiting_buffer: false,
-    preparing: false,
-    scheduled: false,
-    peer_left: false,
-    starting: false,
-    guest_web: true,
-    stream_invite: false,
-    scheduled_start_ms: null,
-    drift_ms: 14,
-    generation: 1,
-  };
-  switch (scenario) {
-    case "prepare":
-      return {
-        ...base,
-        guest_media: null,
-        guest_file_name: null,
-        matched: false,
-        playing: false,
-        paused: true,
-        loaded: false,
-        watching: false,
-        ready: false,
-        drift_ms: null,
-      };
-    case "paused":
-      return {
-        ...base,
-        paused: true,
-        playing: false,
-        paused_by: "Host",
-        notice: "Conexão restabelecida. Aperte reproduzir para continuar.",
-      };
-    case "reconnecting":
-      return {
-        ...base,
-        connected: false,
-        reconnecting: true,
-        paused: true,
-        playing: false,
-        drift_ms: null,
-      };
-    case "buffering":
-      return {
-        ...base,
-        host_buffering: true,
-        waiting_buffer: true,
-        paused: true,
-        playing: false,
-      };
-    case "mkv-prepare":
-      return {
-        ...base,
-        host_file_name: "Filme.de.demonstracao.1080p.AC3.mkv",
-        host_web_remux: true,
-        guest_media: null,
-        guest_file_name: null,
-        matched: false,
-        playing: false,
-        paused: true,
-        loaded: false,
-        watching: false,
-        ready: false,
-        drift_ms: null,
-      };
-    case "mkv-prepare-fallback":
-      return {
-        ...base,
-        host_file_name: "Filme.de.demonstracao.1080p.AC3.mkv",
-        host_web_remux: false,
-        guest_media: null,
-        guest_file_name: null,
-        matched: false,
-        playing: false,
-        paused: true,
-        loaded: false,
-        watching: false,
-        ready: false,
-        drift_ms: null,
-      };
-    case "mkv-streaming":
-    case "audio-menu":
-      return {
-        ...base,
-        host_file_name: "Filme.de.demonstracao.1080p.AC3.mkv",
-        guest_file_name: "Filme.de.demonstracao.1080p.AC3.mkv",
-      };
-    case "host-waiting":
-      return {
-        ...base,
-        role: "host",
-        connected: false,
-        peer: null,
-        clock_ready: false,
-        host_media: null,
-        host_file_name: null,
-        host_ready: false,
-        host_web_stream: false,
-        host_web_remux: false,
-        guest_media: null,
-        guest_file_name: null,
-        guest_ready: false,
-        guest_loading: false,
-        guest_buffering: false,
-        guest_blocked: false,
-        guest_clock_ready: false,
-        guest_position: null,
-        matched: false,
-        mismatch: false,
-        paused: true,
-        playing: false,
-        loaded: false,
-        watching: false,
-        ready: false,
-        drift_ms: null,
-      };
-    case "host-matched":
-      return {
-        ...base,
-        role: "host",
-        peer: "Lucas",
-        host_web_stream: false,
-        host_web_remux: false,
-        guest_ready: true,
-        guest_loading: false,
-        guest_buffering: false,
-        guest_blocked: false,
-        guest_clock_ready: true,
-        guest_position: 0,
-        matched: true,
-        mismatch: false,
-        paused: true,
-        playing: false,
-        position: 0,
-        watching: false,
-        ready: true,
-        drift_ms: 0,
-      };
-    case "host-mismatch":
-      return {
-        ...base,
-        role: "host",
-        peer: "Lucas",
-        host_web_stream: false,
-        host_web_remux: false,
-        guest_media: { hash: "b".repeat(64), bytes: 1_200_000_000 },
-        guest_file_name: "Filme.versao.diferente.720p.mp4",
-        guest_ready: true,
-        guest_loading: false,
-        guest_buffering: false,
-        guest_blocked: false,
-        guest_clock_ready: true,
-        guest_position: 0,
-        matched: false,
-        mismatch: true,
-        paused: true,
-        playing: false,
-        position: 0,
-        watching: false,
-        ready: false,
-        drift_ms: null,
-      };
-    case "host-playing":
-      return {
-        ...base,
-        role: "host",
-        peer: "Lucas",
-        host_web_stream: true,
-        host_web_remux: false,
-        guest_ready: true,
-        guest_loading: false,
-        guest_buffering: false,
-        guest_blocked: false,
-        guest_clock_ready: true,
-        guest_position: 754,
-        matched: true,
-        mismatch: false,
-        paused: false,
-        playing: true,
-        watching: true,
-        ready: true,
-        drift_ms: 12,
-      };
-    case "host-streaming":
-      return {
-        ...base,
-        role: "host",
-        peer: "Lucas",
-        host_web_stream: true,
-        host_web_remux: false,
-        guest_ready: true,
-        guest_loading: false,
-        guest_buffering: false,
-        guest_blocked: false,
-        guest_clock_ready: true,
-        guest_position: 0,
-        streaming: true,
-        guest_streaming: true,
-        guest_stream_progress: {
-          cached_bytes: 261_000_000,
-          total_bytes: 1_450_000_000,
-          transfer_bps: 14_200_000,
-          link_bps: null,
-          buffered_ahead_bytes: 48_000_000,
-          reconnecting: false,
-          complete: false,
-          cached_ranges: [[0, 180]],
-        },
-        matched: true,
-        mismatch: false,
-        paused: true,
-        playing: false,
-        position: 0,
-        watching: false,
-        ready: true,
-        drift_ms: 0,
-      };
-    case "host-streaming-playing":
-      return {
-        ...base,
-        role: "host",
-        peer: "Lucas",
-        host_web_stream: true,
-        host_web_remux: false,
-        guest_ready: true,
-        guest_loading: false,
-        guest_buffering: false,
-        guest_blocked: false,
-        guest_clock_ready: true,
-        guest_position: 754,
-        streaming: true,
-        guest_streaming: true,
-        guest_stream_progress: {
-          cached_bytes: 522_000_000,
-          total_bytes: 1_450_000_000,
-          transfer_bps: 11_800_000,
-          link_bps: null,
-          buffered_ahead_bytes: 64_000_000,
-          reconnecting: false,
-          complete: false,
-          cached_ranges: [[0, 360]],
-        },
-        matched: true,
-        mismatch: false,
-        paused: false,
-        playing: true,
-        watching: true,
-        ready: true,
-        drift_ms: 11,
-      };
-    case "host-mkv-remux":
-      return {
-        ...base,
-        role: "host",
-        peer: "Lucas",
-        host_file_name: "Filme.de.demonstracao.1080p.AAC.mkv",
-        host_web_stream: true,
-        host_web_remux: true,
-        guest_media: null,
-        guest_file_name: null,
-        guest_ready: false,
-        guest_loading: false,
-        guest_buffering: false,
-        guest_blocked: false,
-        guest_clock_ready: true,
-        guest_position: null,
-        matched: false,
-        mismatch: false,
-        paused: true,
-        playing: false,
-        position: 0,
-        watching: false,
-        ready: false,
-        drift_ms: null,
-      };
-    case "host-mkv-unsupported":
-      return {
-        ...base,
-        role: "host",
-        peer: "Lucas",
-        host_file_name: "Filme.de.demonstracao.1080p.AC3.mkv",
-        host_ready: false,
-        host_web_stream: false,
-        host_web_remux: false,
-        guest_media: null,
-        guest_file_name: null,
-        guest_ready: false,
-        guest_loading: false,
-        guest_buffering: false,
-        guest_blocked: false,
-        guest_clock_ready: true,
-        guest_position: null,
-        matched: false,
-        mismatch: false,
-        paused: true,
-        playing: false,
-        position: 0,
-        watching: false,
-        ready: false,
-        drift_ms: null,
-      };
-    case "host-invite":
-      return {
-        ...base,
-        role: "host",
-        peer: "Lucas",
-        guest_media: null,
-        guest_file_name: null,
-        guest_ready: false,
-        guest_loading: false,
-        guest_clock_ready: true,
-        guest_position: null,
-        stream_invite: true,
-        matched: false,
-        playing: false,
-        paused: true,
-        position: 0,
-        watching: false,
-        drift_ms: null,
-      };
-    case "guest-matched":
-      return {
-        ...base,
-        playing: false,
-        paused: true,
-        position: 0,
-        watching: false,
-      };
-    case "guest-invited":
-      return {
-        ...previewFixture("prepare"),
-        stream_invite: true,
-      };
-    case "guest-browser-host-stream":
-      return {
-        ...base,
-        peer: "Navegador (Firefox)",
-        host_web_stream: true,
-        host_web_remux: false,
-        guest_media: null,
-        guest_file_name: null,
-        matched: false,
-        playing: false,
-        paused: true,
-        loaded: false,
-        watching: false,
-        ready: false,
-        drift_ms: null,
-      };
-    case "player":
-    default:
-      return base;
-  }
+const FILM = { hash: "a".repeat(64), bytes: 1_450_000_000 };
+const person = (id, name, mood = "here") => ({ id, name, mood });
+const TWO = [person(0, "Pedro"), person(1, "Ana")];
+const FOUR = [...TWO, person(2, "Léo"), person(3, "Bia")];
+
+const base = {
+  role: "guest",
+  code: "4821-gato-lua",
+  connected: true,
+  ended: false,
+  peer: "Pedro",
+  people: TWO,
+  me: 1,
+  error: null,
+  notice: null,
+  clock_ready: true,
+  rtt_ms: 28,
+  host_media: FILM,
+  host_file_name: "Aurora.mkv",
+  host_duration: 6720,
+  host_ready: true,
+  host_web_stream: true,
+  guest_media: FILM,
+  guest_file_name: "Aurora.mkv",
+  matched: true,
+  paused: false,
+  paused_by: null,
+  paused_name: null,
+  playing: true,
+  position: 1454,
+  buffered_until: 2480,
+  loaded: true,
+  watching: true,
+  ready: true,
+  drift_ms: 14,
+  generation: 1,
+};
+const waiting = { paused: true, playing: false, watching: false, position: 0, drift_ms: null };
+const host = { ...base, role: "host", me: 0, peer: "Ana", people: TWO };
+const alone = { ...host, peer: null, people: [person(0, "Pedro")], connected: false };
+const stuck = { paused: true, playing: false, waiting_buffer: true };
+const EPISODES = ["Piloto", "Sinais", "A travessia", "Horizonte"].map((name, i) => ({ id: i + 1, name: `Aurora E${i + 1} ${name}.mkv`, bytes: 1, current: i === 1, copy: "missing" }));
+const queue = { current: 2, next: 3, previous: 1, missing: null, countdown_ms: null, switching: false, rows: EPISODES };
+
+const ROOMS = {
+  "host-empty": { ...alone, ...waiting, host_media: null, host_file_name: null, host_duration: 0, matched: false, ready: false },
+  "host-waiting": { ...alone, ...waiting },
+  "host-ready": { ...host, ...waiting, people: FOUR },
+  "host-resuming": { ...host, ...waiting, position: 4360 },
+  "host-refused": { ...alone, ...waiting, host_ready: false, matched: false, ready: false },
+  "guest-choosing": { ...base, ...waiting, host_media: null, host_file_name: null, matched: false, ready: false },
+  "guest-ready": { ...base, ...waiting },
+  "guest-own": { ...base, ...waiting, host_web_stream: false, guest_media: null, matched: false, ready: false },
+  "guest-different": { ...base, ...waiting, host_web_stream: false, guest_media: { ...FILM, bytes: 1 }, matched: false, ready: false },
+  player: { ...base, people: FOUR },
+  panel: { ...base, people: [...FOUR.slice(0, 3), person(3, "Bia", "behind")] },
+  "host-panel": { ...host, people: FOUR },
+  paused: { ...base, people: FOUR, paused: true, playing: false, paused_by: "Guest", paused_name: "Léo" },
+  awaited: { ...base, ...stuck, people: [person(0, "Pedro"), person(1, "Ana"), person(2, "Léo", "awaited")] },
+  loading: { ...base, ...stuck, buffering: true },
+  reconnecting: { ...base, connected: false, paused: true, playing: false },
+  ended: { ...host, people: FOUR, paused: true, playing: false, position: 6720 },
+  "guest-ended": { ...base, paused: true, playing: false, position: 6720 },
+  episodes: { ...base, ...waiting, host_file_name: EPISODES[1].name, episodes: queue },
+  countdown: { ...base, host_file_name: EPISODES[1].name, paused: true, playing: false, episodes: { ...queue, countdown_ms: 7000 } },
+  "audio-menu": base,
+  subtitles: base,
+  "subtitles-menu": base,
+};
+
+const day = today();
+const SITTINGS = [
+  { id: 3, name: "Aurora.mkv", position: 4360, duration: 6720, day: day - 1, people: ["Ana", "Léo"] },
+  { id: 2, name: "Maré Alta.mkv", position: 2110, duration: 7000, day: day - 4, people: ["Bia"] },
+  { id: 1, name: "Vento Sul.mp4", position: 910, duration: 5200, day: day - 20, people: [] },
+];
+const VTT = "WEBVTT\n\n00:00:00.000 --> 02:00:00.000\nO mesmo filme, no mesmo segundo.\n";
+
+const SCREENS = {
+  entry: () => showEntry("", [], day),
+  sittings: () => showEntry("", SITTINGS, day),
+  invite: () => askInvite("4821-gato-lua", ""),
+  join: () => askInvite("", ""),
+  connecting: () => show("connecting"),
+  "room-over": () => showEnded("Esta sala já acabou", "Peça um convite novo a quem chamou você."),
+};
+
+const MORE = {
+  panel: () => setPopoverOpen(true),
+  "host-panel": () => setPopoverOpen(true),
+  ended: () => renderRoom(ROOMS.ended, true),
+  "guest-ended": () => renderRoom(ROOMS["guest-ended"], true),
+  "host-refused": () => setRefused("O navegador não toca o áudio AC-3. Abra a sala pelo app ou escolha um MP4."),
+  "audio-menu": () => {
+    subtitles.setEmbeddedTracks([
+      { index: 0, language: "por", title: "Português", codec: "subrip", default: true },
+      { index: 1, language: "eng", title: "English", codec: "ass", default: false },
+    ]);
+    subtitles.setEmbeddedVtt(0, "Português", VTT);
+    subtitles.selectEmbedded(0);
+    setAudioTracks([
+      { index: 0, language: "por", title: "Dublado", codec: "ac3", channels: 6, default: true },
+      { index: 1, language: "eng", title: "Original", codec: "dts", channels: 6, default: false },
+    ], 0);
+    setSubtitleMenuOpen(true);
+  },
+  subtitles: () => showSubtitle(false),
+  "subtitles-menu": () => showSubtitle(true),
+};
+
+function showSubtitle(open) {
+  subtitles.setHost("Aurora.pt-BR.srt", VTT);
+  subtitles.delayMs = 500;
+  const cue = document.createElement("div");
+  cue.className = "preview-cue";
+  cue.textContent = "O mesmo filme, no mesmo segundo.";
+  document.getElementById("stage").appendChild(cue);
+  setSubtitleMenuOpen(open);
 }
 
-function runPreview(scenario) {
-  const theme = new URLSearchParams(location.search).get("theme") || "dark";
-  if (theme === "light" || theme === "dark") {
-    document.documentElement.dataset.theme = theme;
-  }
-  if (scenario === "entry") {
-    showEntry("");
-    return;
-  }
-  if (scenario === "connecting") {
-    show("connecting");
-    return;
-  }
-  if (scenario === "ended") {
-    showEnded("Sala encerrada", "Ana encerrou a sala.");
+function runPreview(scenario, theme) {
+  document.documentElement.dataset.theme = theme === "light" ? "light" : "dark";
+  if (SCREENS[scenario]) {
+    SCREENS[scenario]();
     return;
   }
   document.getElementById("stage").classList.add("preview-backdrop");
-  showRoom(previewFixture(scenario));
-  if (scenario === "host-streaming-playing") {
-    setPopoverOpen(true);
-  } else if (scenario === "host-mkv-remux") {
-    setHostRemuxNotice({
-      kind: "ready",
-      text: "MKV compatível: o navegador adapta este arquivo para reprodução e streaming sem recodificar o vídeo.",
-    });
-  } else if (scenario === "host-mkv-unsupported") {
-    setHostRemuxNotice({
-      kind: "unsupported",
-      text: "Este MKV usa áudio AC-3 que o navegador não decodifica. Use o app de desktop como anfitrião ou escolha um arquivo compatível (MP4 com H.264/AAC ou MKV com AAC/Opus/MP3).",
-    });
-  } else if (scenario === "mkv-streaming" || scenario === "audio-menu") {
-    const sampleVtt = "WEBVTT\n\n00:00:00.000 --> 02:00:00.000\nO mesmo filme, no mesmo segundo.\n";
-    subtitles.setEmbeddedTracks([
-      { index: 0, language: "por", title: "Português (SRT)", codec: "subrip", default: true },
-      { index: 1, language: "eng", title: "English (ASS)", codec: "ass", default: false },
-    ]);
-    subtitles.setEmbeddedVtt(0, "Português (SRT)", sampleVtt);
-    subtitles.setHost("Filme.de.demonstracao.pt-BR.srt", sampleVtt);
-    subtitles.selectEmbedded(0);
-    setAudioTracks(
-      [
-        { index: 0, language: "por", title: "Português (Dublado)", codec: "ac3", channels: 6, default: true },
-        { index: 1, language: "eng", title: "Original", codec: "dts", channels: 6, default: false },
-      ],
-      0,
-    );
-    const hud = document.getElementById("stream-hud");
-    hud.hidden = false;
-    hud.textContent = "Streaming adaptado (6.4 Mbit/s)";
-    setSubtitleMenuOpen(scenario === "audio-menu");
-  } else if (scenario === "subtitles" || scenario === "subtitles-menu") {
-    const sampleVtt = "WEBVTT\n\n00:00:00.000 --> 02:00:00.000\nO mesmo filme, no mesmo segundo.\n";
-    subtitles.setHost("Filme.de.demonstracao.pt-BR.srt", sampleVtt);
-    subtitles.delayMs = 500;
-    const cue = document.createElement("div");
-    cue.className = "preview-cue";
-    cue.textContent = "O mesmo filme, no mesmo segundo.";
-    document.getElementById("stage").appendChild(cue);
-    setSubtitleMenuOpen(scenario === "subtitles-menu");
-  }
+  showRoom(ROOMS[scenario] || ROOMS.player);
+  MORE[scenario]?.();
 }
 
-const previewScenario = new URLSearchParams(location.search).get("preview");
-if (previewScenario) {
+const asked = new URLSearchParams(location.search);
+if (asked.has("preview")) {
   bindEvents();
-  runPreview(previewScenario);
+  runPreview(asked.get("preview"), asked.get("theme"));
 } else {
   start();
 }

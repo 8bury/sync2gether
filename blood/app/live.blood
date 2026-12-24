@@ -36,15 +36,17 @@ priv fn pixels_of(sh: ui.Window, stage: Stage) -> ui.PixelSize needs { ui.Window
     ui.PixelSize { w: seen.w.to_u32(), h: seen.h.to_u32() }
 }
 
-priv fn canvas_size(a: screens.App, stage: Stage, pixels: ui.PixelSize, film: (u64, u64)) -> (u64, u64) {
+pub fn film_pixels(film: (u64, u64), wide: f32, high: f32) -> (u64, u64) {
     let (film_w, film_h) = film
-    if film_w == 0 || film_h == 0 { return fit_pixels(pixels.w.to_u64(), pixels.h.to_u64()) }
-    let seen = stage.scene.vp()
-    let scale = if seen.w > 0.0 { pixels.w.to_f32() / seen.w } else { 1.0 }
-    let wide = (screens.watching_width(a, seen.w) * scale).max(0.0)
-    let high = pixels.h.to_f32()
+    if film_w == 0 || film_h == 0 { return fit_pixels(wide.to_u64(), high.to_u64()) }
     let fit = std.num.min<f32>(wide / film_w.to_f32(), high / film_h.to_f32())
     fit_pixels((film_w.to_f32() * fit).to_u64(), (film_h.to_f32() * fit).to_u64())
+}
+
+priv fn canvas_size(a: screens.App, stage: Stage, pixels: ui.PixelSize, film: (u64, u64)) -> (u64, u64) {
+    let seen = stage.scene.vp()
+    let scale = if seen.w > 0.0 { pixels.w.to_f32() / seen.w } else { 1.0 }
+    film_pixels(film, (screens.watching_width(a, seen.w) * scale).max(0.0), pixels.h.to_f32())
 }
 
 priv fn unpack_size(packed: u64) -> (u64, u64) { (packed >> 32, packed & 0xffff_ffff) }

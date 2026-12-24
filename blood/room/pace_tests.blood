@@ -1,0 +1,100 @@
+namespace room.pace
+
+priv const PIECE: u64 = 16 * 1024
+
+priv struct Road {
+    speed: f64
+    trip: f64
+    free_at: f64
+    coming: Vec<Mark>
+    got: u64
+    told: f64
+}
+
+priv fn drive(mut p: Pace, mut r: Road, from: f64, until: f64, hungry: bool) -> u64 {
+    let most: u64 = 0
+    let now = from
+    while now < until {
+        while hungry && p.has_room() {
+            p.sent(PIECE, now)
+            r.free_at = std.num.max(r.free_at, now) + PIECE.to_f64() / r.speed
+            r.coming.push(Mark { sent: PIECE, at: r.free_at + r.trip / 2.0 })
+        }
+        most = std.num.max(most, p.on_the_way())
+        while !r.coming.is_empty() && r.coming[0].at <= now {
+            r.got += r.coming[0].sent
+            r.coming.drop_front(1)
+        }
+        if now - r.told >= REPORT_MS {
+            r.told = now
+            p.heard(r.got, now + r.trip / 2.0)
+        }
+        now += 1.0
+    }
+    most
+}
+
+priv fn road(megabits: f64, trip: f64) -> Road { Road { speed: megabits * 125.0, trip, free_at: 0.0, coming: [], got: 0, told: 0.0 } }
+
+test "the window follows the speed and the distance of the link" {
+    let links: Vec<(f64, f64)> = [(50.0, 20.0), (14.0, 60.0), (100.0, 100.0), (30.0, 200.0)]
+    for (megabits, trip) in links {
+        let p = Pace.new()
+        let r = road(megabits, trip)
+        let _ = drive(mut p, mut r, 0.0, 4000.0, true)
+        let before = r.got
+        let most = drive(mut p, mut r, 4000.0, 8000.0, true)
+        let used = (r.got - before).to_f64() * 8.0 / 4000.0 / 1000.0
+        assert used > megabits * 0.93
+        assert most.to_f64() / r.speed < trip * 4.0 + 220.0
+    }
+}
+
+test "a slow link never holds much more than a second" {
+    let p = Pace.new()
+    let r = road(1.5, 80.0)
+    let _ = drive(mut p, mut r, 0.0, 6000.0, true)
+    let most = drive(mut p, mut r, 6000.0, 9000.0, true)
+    assert most <= LEAST + PIECE
+}
+
+test "a pause does not make the link look slower" {
+    let p = Pace.new()
+    let r = road(50.0, 40.0)
+    let _ = drive(mut p, mut r, 0.0, 3000.0, true)
+    let best = p.best()
+    p.rest()
+    let _ = drive(mut p, mut r, 3000.0, 9000.0, false)
+    assert p.on_the_way() == 0
+    let now: f64 = 9000.0
+    while now < 20_000.0 {
+        p.sent(PIECE, now)
+        p.rest()
+        r.got += PIECE
+        p.heard(r.got, now + 40.0)
+        now += 500.0
+    }
+    assert p.best() == best
+}
+
+test "only bytes that were sent can be confirmed" {
+    let p = Pace.new()
+    p.sent(1000, 0.0)
+    p.heard(5000, 10.0)
+    assert p.total() == 1000 && p.on_the_way() == 0
+    p.heard(10, 20.0)
+    assert p.total() == 1000
+}
+
+test "a link that stops moving is noticed, an idle one is not" {
+    let p = Pace.new()
+    assert !p.is_stalled(1.0e9)
+    p.sent(1000, 5000.0)
+    assert !p.is_stalled(5000.0 + STALL_MS - 1.0)
+    assert p.is_stalled(5000.0 + STALL_MS)
+    p.sent(1000, 20_000.0)
+    p.heard(1000, 24_000.0)
+    assert !p.is_stalled(24_000.0 + STALL_MS - 1.0)
+    p.heard(2000, 25_000.0)
+    assert !p.is_stalled(1.0e9)
+}

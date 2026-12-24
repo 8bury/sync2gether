@@ -1,0 +1,99 @@
+namespace room.pace
+
+pub const START: u64 = 384 * 1024
+pub const LEAST: u64 = 128 * 1024
+pub const MOST: u64 = 8 * 1024 * 1024
+pub const REPORT_MS: f64 = 50.0
+pub const STALL_MS: f64 = 20_000.0
+
+priv const SLOTS: u64 = 8
+priv const SLOT_MS: f64 = 400.0
+priv const FIRST_SLOT_MS: f64 = 60.0
+priv const SLOT_TRIPS: f64 = 4.0
+priv const TRIPS_AHEAD: f64 = 2.5
+priv const EXTRA_MS: f64 = 120.0
+
+@derive(Copy)
+priv struct Mark {
+    sent: u64
+    at: f64
+}
+
+pub struct Pace {
+    priv sent: u64 = 0
+    priv heard: u64 = 0
+    priv marks: Vec<Mark> = []
+    priv shortest: Option<f64> = .None
+    priv rates: Vec<f64> = []
+    priv slot_at: f64 = 0.0
+    priv slot_heard: u64 = 0
+    priv resting: bool = false
+    priv moved_at: f64 = 0.0
+}
+
+pub fn Pace.new() -> Pace { Pace {} }
+
+pub fn Pace.sent(mut p: Pace, bytes: u64, now: f64) {
+    if p.sent == p.heard {
+        p.moved_at = now
+        p.slot_at = now
+        p.slot_heard = p.heard
+        p.resting = false
+    }
+    p.sent += bytes
+    p.marks.push(Mark { sent: p.sent, at: now })
+}
+
+pub fn Pace.rest(mut p: Pace) { p.resting = true }
+
+priv fn arrived(mut p: Pace, now: f64) {
+    let done = p.marks.find_index({ mark => mark.sent > p.heard }) ?? p.marks.len()
+    if done == 0 { return }
+    let trip = now - p.marks[done - 1].at
+    p.marks.drop_front(done)
+    if trip > 0.0 && trip < (p.shortest ?? trip + 1.0) { p.shortest = .Some(trip) }
+}
+
+priv fn measure(mut p: Pace, now: f64) {
+    let span = now - p.slot_at
+    let least = if p.rates.is_empty() { FIRST_SLOT_MS } else { std.num.max(SLOT_TRIPS * (p.shortest ?? 0.0), SLOT_MS) }
+    if span < least { return }
+    let rate = (p.heard - p.slot_heard).to_f64() / span
+    if !p.resting || rate > p.best() {
+        p.rates.push(rate)
+        if p.rates.len() > SLOTS { p.rates.drop_front(1) }
+    }
+    p.slot_at = now
+    p.slot_heard = p.heard
+    p.resting = false
+}
+
+pub fn Pace.heard(mut p: Pace, total: u64, now: f64) {
+    let total = std.num.min(total, p.sent)
+    if total <= p.heard { return }
+    p.heard = total
+    p.moved_at = now
+    arrived(mut p, now)
+    measure(mut p, now)
+}
+
+pub fn Pace.best(p: Pace) -> f64 {
+    let most = 0.0
+    for rate in p.rates { most = std.num.max(most, rate) }
+    most
+}
+
+pub fn Pace.window(p: Pace) -> u64 {
+    let best = p.best()
+    if best <= 0.0 { return START }
+    let wide = best * (TRIPS_AHEAD * (p.shortest ?? 100.0) + EXTRA_MS)
+    std.num.max(std.num.min(wide, MOST.to_f64()).to_u64(), LEAST)
+}
+
+pub fn Pace.total(p: Pace) -> u64 { p.heard }
+
+pub fn Pace.on_the_way(p: Pace) -> u64 { p.sent - p.heard }
+
+pub fn Pace.has_room(p: Pace) -> bool { p.on_the_way() < p.window() }
+
+pub fn Pace.is_stalled(p: Pace, now: f64) -> bool { p.sent > p.heard && now - p.moved_at >= STALL_MS }

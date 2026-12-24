@@ -12,6 +12,9 @@ priv const OP_CANCEL: u8 = 3
 priv const OP_MSE_INDEX: u8 = 4
 priv const OP_MSE_INIT: u8 = 5
 priv const OP_MSE_SEGMENT: u8 = 6
+priv const OP_ACK: u8 = 7
+
+pub const ALL_HERE: u16 = 65_535
 
 priv const STATUS_OK: u8 = 0
 priv const STATUS_ERR: u8 = 1
@@ -21,7 +24,6 @@ pub enum Error {
     BadRequest
     BadIndex
     BadReply
-    OutOfOrder
 }
 
 @derive(Copy, Eq, Show)
@@ -32,6 +34,7 @@ pub enum Request {
     MseIndex
     MseInit(u8)
     MseSegment { track: u8, segment: u32 }
+    Ack { received: u64, ahead: u16 }
 }
 
 @derive(Copy, Eq, Hash, Show)
@@ -64,7 +67,7 @@ priv fn word(bytes: [u8], at: u64) -> u32 {
 }
 
 pub fn Request.encode(r: Request) -> Vec<u8> {
-    let out = std.bytes.Bytes.with_capacity(6)
+    let out = std.bytes.Bytes.with_capacity(11)
     match r {
         .HashTable => out.push_byte(OP_HASH_TABLE),
         .Chunk(index) => {
@@ -82,6 +85,12 @@ pub fn Request.encode(r: Request) -> Vec<u8> {
             out.push_byte(track)
             out.push_u32_be(segment)
         }
+        .Ack { received, ahead } => {
+            out.push_byte(OP_ACK)
+            out.push_u64_be(received)
+            out.push_byte((ahead >> 8).to_u8())
+            out.push_byte((ahead & 255).to_u8())
+        }
     }
     std.bytes.Bytes.into_vec(move out)
 }
@@ -98,6 +107,10 @@ pub fn Request.decode(bytes: [u8]) -> Request fails { Error } {
             let segment = word(bytes, 2)
             if segment > MAX_MSE_SEGMENT_INDEX { fail .BadRequest }
             .MseSegment { track: bytes[1], segment }
+        }
+        (OP_ACK, 11) => {
+            let received = (word(bytes, 1).to_u64() << 32) | word(bytes, 5).to_u64()
+            .Ack { received, ahead: (bytes[9].to_u16() << 8) | bytes[10].to_u16() }
         }
         _ => fail .BadRequest,
     }
@@ -190,23 +203,26 @@ pub fn decode(bytes: [u8]) -> Fragment fails { Error } {
 
 pub struct Assembly {
     priv item: Item
-    priv total: Option<u32>
+    priv total: u32
+    priv open: bool
     priv buffer: Vec<u8>
 }
 
-pub fn Assembly.new(item: Item) -> Assembly { Assembly { item, total: .None, buffer: [] } }
+pub fn Assembly.new(item: Item) -> Assembly { Assembly { item, total: 0, open: false, buffer: [] } }
 
 pub fn Assembly.item(a: Assembly) -> Item { a.item }
 
 pub fn Assembly.push(mut a: Assembly, fragment: Fragment, max: u64) -> Option<Vec<u8>> fails { Error } {
-    if fragment.item != a.item || fragment.total > max || fragment.offset != a.buffer.len() { fail .OutOfOrder }
-    if fragment.total != (a.total ?? fragment.total) { fail .OutOfOrder }
-    if a.buffer.len() + fragment.data.len() > fragment.total { fail .OutOfOrder }
-    if a.total.is_none() {
-        a.total = .Some(fragment.total)
+    if fragment.item != a.item || fragment.total > max { fail .BadReply }
+    if fragment.offset == 0 {
+        a.open = true
+        a.total = fragment.total
+        a.buffer.clear()
         a.buffer.reserve(fragment.total.to_u64())
     }
+    if !a.open || fragment.total != a.total || fragment.offset != a.buffer.len() { return .None }
     a.buffer.push_bytes(fragment.data)
     if a.buffer.len() < fragment.total { return .None }
+    a.open = false
     .Some(std.mem.take(mut a.buffer))
 }

@@ -67,8 +67,11 @@
 #define TICK_NS     8333333uLL
 #define IDLE_HOLD_NS 300000000000uLL
 #define IDLE_REASON_CAP 160u
+#define UI_CURSOR_SHAPES 5u
 
 typedef enum { UI_IDLE_NONE = 0, UI_IDLE_WAYLAND = 1, UI_IDLE_BUS = 2 } UiIdleWhere;
+
+struct wl_cursor_theme;
 #define WL_FRAME_WAIT_NS 100000000uLL
 
 #define EV_TICK   1u
@@ -111,6 +114,7 @@ typedef struct LinuxShell {
     bool          activating;
     uint64_t      next_tick_ns;
     char          title[256];
+    uint32_t      cursor_kind;
     bool          idle_on;
     uint64_t      idle_release_ns;
     UiIdleWhere   idle_where;
@@ -151,6 +155,11 @@ typedef struct LinuxShell {
     uint32_t              active_out;
     bool                  has_active_out;
     struct wl_surface    *wl_surf;
+    struct wl_shm        *wl_shm;
+    struct wl_surface    *cur_surf;
+    uint32_t              ptr_serial;
+    struct wl_cursor_theme *cur_theme;
+    void                 *cur_images[UI_CURSOR_SHAPES];
     struct xdg_surface   *xdg_surf;
     struct xdg_toplevel  *xdg_top;
 #if UI_LINUX_HAS_IDLE_INHIBIT
@@ -193,6 +202,7 @@ typedef struct LinuxShell {
     xcb_window_t      xroot;
     uint16_t          xscr_w, xscr_h;
     xcb_atom_t        wm_protocols, wm_delete, net_state, net_full, net_above, net_workarea;
+    xcb_cursor_t      x11_blank;
     uint32_t          x11_last_rel_time;
     uint8_t           x11_last_rel_detail;
     bool              x11_has_rel;
@@ -286,6 +296,7 @@ UI_LINUX_INTERNAL void     linux_idle_tick(LinuxShell *s);
 UI_LINUX_INTERNAL void     linux_idle_release(LinuxShell *s);
 UI_LINUX_INTERNAL bool     linux_idle_bus_start(const char *reason);
 UI_LINUX_INTERNAL void     linux_idle_bus_stop(void);
+UI_LINUX_INTERNAL uint64_t linux_apply_cursor(LinuxShell *s);
 UI_LINUX_INTERNAL uint32_t xkb_mods(struct xkb_state *st);
 UI_LINUX_INTERNAL void     key_down(LinuxShell *s, uint32_t key);
 UI_LINUX_INTERNAL void     key_down_sym_repeat(LinuxShell *s, xkb_keysym_t sym, uint32_t text_ch, bool is_repeat);
@@ -305,6 +316,8 @@ UI_LINUX_INTERNAL void     wayland_drop_frame(LinuxShell *s);
 UI_LINUX_INTERNAL bool     wayland_frame_ready(LinuxShell *s);
 UI_LINUX_INTERNAL uint64_t wayland_set_visible(LinuxShell *s);
 UI_LINUX_INTERNAL uint64_t wayland_toggle_fullscreen(LinuxShell *s);
+UI_LINUX_INTERNAL uint64_t wayland_apply_cursor(LinuxShell *s, uint32_t kind);
+UI_LINUX_INTERNAL void     wayland_cursor_theme_drop(struct wl_cursor_theme *theme);
 UI_LINUX_INTERNAL bool     wayland_idle_available(LinuxShell *s);
 UI_LINUX_INTERNAL uint64_t wayland_set_idle_inhibit(LinuxShell *s, bool on);
 UI_LINUX_INTERNAL void     wayland_set_title(LinuxShell *s);
@@ -324,6 +337,7 @@ UI_LINUX_INTERNAL void     x11_set_visible(LinuxShell *s);
 UI_LINUX_INTERNAL uint64_t x11_set_window_level(LinuxShell *s, uint64_t level);
 UI_LINUX_INTERNAL uint64_t x11_toggle_fullscreen(LinuxShell *s);
 UI_LINUX_INTERNAL void     x11_set_title(LinuxShell *s);
+UI_LINUX_INTERNAL uint64_t x11_apply_cursor(LinuxShell *s, uint32_t kind);
 UI_LINUX_INTERNAL uint64_t fill_x11_display(LinuxShell *s, bool at_pointer, UiDisplayMetrics *out);
 
 #endif // UI_LINUX_HAS_SHELL

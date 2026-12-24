@@ -274,9 +274,20 @@ UI_LINUX_INTERNAL void drain_wake(LinuxShell *s) {
 }
 
 // Keyboard focus reaching or leaving the window, sent once per change as the Mac's key-window events.
+UI_LINUX_INTERNAL uint64_t linux_apply_cursor(LinuxShell *s) {
+    if (!s || s->dead) return 0u;
+    if (s->kind == UI_SURFACE_HEADLESS) return 1u;
+    uint32_t kind = s->cursor_kind;
+    if (kind == UI_CURSOR_HIDDEN && !s->focused) kind = UI_CURSOR_DEFAULT;
+    if (s->kind == UI_SURFACE_WAYLAND) return wayland_apply_cursor(s, kind);
+    if (s->kind == UI_SURFACE_XCB) return x11_apply_cursor(s, kind);
+    return 0u;
+}
+
 UI_LINUX_INTERNAL void set_focus(LinuxShell *s, bool on) {
     if (s->focused == on) return;
     s->focused = on;
+    (void)linux_apply_cursor(s);
     push(s, (HostEvent){ .kind = on ? EV_FOCUS : EV_BLUR, .t_ns = mono_ns() });
 }
 
@@ -2036,10 +2047,11 @@ uint64_t blood_ui_set_min_size(uint64_t host, float min_w_pt, float min_h_pt) {
 }
 
 uint64_t blood_ui_set_cursor(uint64_t host, uint32_t kind) {
-    if (kind > UI_CURSOR_RESIZE_NS) return 0u;
+    if (kind > UI_CURSOR_HIDDEN) return 0u;
     BORROW_SHELL(s, host);
     if (!s || s->dead) return 0u;
-    return s->kind == UI_SURFACE_HEADLESS ? 1u : 0u;
+    s->cursor_kind = kind;
+    return linux_apply_cursor(s);
 }
 
 uint64_t blood_ui_set_idle_inhibit(uint64_t host, uint64_t on, const uint8_t *reason, uint64_t reason_len) {

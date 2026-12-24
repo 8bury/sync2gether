@@ -105,6 +105,8 @@ pub enum PointerCursor {
     ResizeEW
     /// Vertical north-south resize cursor for horizontal splitters (`UI_CURSOR_RESIZE_NS`).
     ResizeNS
+    /// No pointer image at all, for a player whose controls have faded (`UI_CURSOR_HIDDEN`).
+    Hidden
 }
 
 /// Base surface kind discriminants in `WindowHost.open` (`UI_WINDOW_*`, bits 0..6).
@@ -356,6 +358,7 @@ pub fn PointerCursor.raw(c: ui.PointerCursor) -> u32 {
         ui.PointerCursor.Text => 2u32
         ui.PointerCursor.ResizeEW => 3u32
         ui.PointerCursor.ResizeNS => 4u32
+        ui.PointerCursor.Hidden => 5u32
     }
 }
 
@@ -368,6 +371,7 @@ pub fn PointerCursor.from_raw(raw: u32) -> Option<ui.PointerCursor> {
         2u32 => Option.Some(ui.PointerCursor.Text)
         3u32 => Option.Some(ui.PointerCursor.ResizeEW)
         4u32 => Option.Some(ui.PointerCursor.ResizeNS)
+        5u32 => Option.Some(ui.PointerCursor.Hidden)
         _ => Option.None
     }
 }

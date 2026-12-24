@@ -8,6 +8,7 @@
 UI_LINUX_DEP_LIB("wayland-client");
 #endif
 
+#include <dlfcn.h>
 #include <signal.h>
 
 #define WL_CLIP_MAX              (4u * 1024u * 1024u)
@@ -445,13 +446,18 @@ static const struct wl_keyboard_listener kbd_l = {
 };
 
 static void ptr_enter(void *d, struct wl_pointer *p, uint32_t ser, struct wl_surface *sf, wl_fixed_t x, wl_fixed_t y) {
-    (void)p; (void)ser; (void)sf;
+    (void)p; (void)sf;
     LinuxShell *s = d;
     double us = (double)ui_scale_of(s);
     s->ptr_x = wl_fixed_to_double(x) / us;
     s->ptr_y = wl_fixed_to_double(y) / us;
+    s->ptr_serial = ser;
+    (void)linux_apply_cursor(s);
 }
-static void ptr_leave(void *d, struct wl_pointer *p, uint32_t ser, struct wl_surface *sf) { (void)d; (void)p; (void)ser; (void)sf; }
+static void ptr_leave(void *d, struct wl_pointer *p, uint32_t ser, struct wl_surface *sf) {
+    (void)p; (void)ser; (void)sf;
+    ((LinuxShell *)d)->ptr_serial = 0u;
+}
 static void ptr_motion(void *d, struct wl_pointer *p, uint32_t t, wl_fixed_t x, wl_fixed_t y) {
     (void)p; (void)t;
     LinuxShell *s = d;
@@ -721,6 +727,8 @@ static void reg_global(void *d, struct wl_registry *reg, uint32_t name, const ch
     } else if (strcmp(iface, zwp_text_input_manager_v3_interface.name) == 0 && !s->ti_mgr) {
         s->ti_mgr = wl_registry_bind(reg, name, &zwp_text_input_manager_v3_interface, 1);
 #endif
+    } else if (strcmp(iface, wl_shm_interface.name) == 0 && !s->wl_shm) {
+        s->wl_shm = wl_registry_bind(reg, name, &wl_shm_interface, 1);
     } else if (strcmp(iface, wl_data_device_manager_interface.name) == 0) {
         WlClipState *cs = wl_clip_find(s);
         if (cs && !cs->mgr) {
@@ -795,6 +803,11 @@ UI_LINUX_INTERNAL void teardown_wayland(LinuxShell *s) {
     s->active_out = 0;
     s->has_active_out = false;
     if (s->deco_mgr) { zxdg_decoration_manager_v1_destroy(s->deco_mgr); s->deco_mgr = NULL; }
+    if (s->cur_surf) { wl_surface_destroy(s->cur_surf); s->cur_surf = NULL; }
+    if (s->cur_theme) { wayland_cursor_theme_drop(s->cur_theme); s->cur_theme = NULL; }
+    for (uint32_t i = 0u; i < UI_CURSOR_SHAPES; i++) s->cur_images[i] = NULL;
+    if (s->wl_shm) { wl_shm_destroy(s->wl_shm); s->wl_shm = NULL; }
+    s->ptr_serial = 0u;
 #if UI_LINUX_HAS_IDLE_INHIBIT
     if (s->idle_inh) { zwp_idle_inhibitor_v1_destroy(s->idle_inh); s->idle_inh = NULL; }
     if (s->idle_mgr) { zwp_idle_inhibit_manager_v1_destroy(s->idle_mgr); s->idle_mgr = NULL; }
@@ -1015,6 +1028,96 @@ UI_LINUX_INTERNAL uint64_t wayland_toggle_fullscreen(LinuxShell *s) {
     else xdg_toplevel_set_fullscreen(s->xdg_top, NULL);
     wl_display_flush(s->wl_dpy);
     return 1;
+}
+
+struct wl_cursor_image {
+    uint32_t width, height, hotspot_x, hotspot_y, delay;
+};
+
+struct wl_cursor {
+    unsigned int image_count;
+    struct wl_cursor_image **images;
+    char *name;
+};
+
+typedef struct {
+    bool loaded;
+    bool tried;
+    struct wl_cursor_theme *(*theme_load)(const char *, int, struct wl_shm *);
+    void (*theme_destroy)(struct wl_cursor_theme *);
+    struct wl_cursor *(*theme_get_cursor)(struct wl_cursor_theme *, const char *);
+    struct wl_buffer *(*image_buffer)(struct wl_cursor_image *);
+} UiWaylandCursorApi;
+
+static UiWaylandCursorApi g_wl_cursor;
+
+typedef struct {
+    const char *name;
+    const char *alias;
+} UiCursorName;
+
+static const UiCursorName k_cursor_names[UI_CURSOR_SHAPES] = {
+    { "left_ptr", "default" },
+    { "hand2", "pointer" },
+    { "xterm", "text" },
+    { "sb_h_double_arrow", "ew-resize" },
+    { "sb_v_double_arrow", "ns-resize" },
+};
+
+static void wayland_cursor_load(void) {
+    if (g_wl_cursor.tried) return;
+    g_wl_cursor.tried = true;
+    void *library = dlopen("libwayland-cursor.so.0", RTLD_NOW | RTLD_LOCAL);
+    if (!library) return;
+    struct { const char *name; void *slot; } table[] = {
+        { "wl_cursor_theme_load", &g_wl_cursor.theme_load },
+        { "wl_cursor_theme_destroy", &g_wl_cursor.theme_destroy },
+        { "wl_cursor_theme_get_cursor", &g_wl_cursor.theme_get_cursor },
+        { "wl_cursor_image_get_buffer", &g_wl_cursor.image_buffer },
+    };
+    for (size_t i = 0; i < sizeof table / sizeof *table; i++) {
+        void *found = dlsym(library, table[i].name);
+        if (!found) return;
+        memcpy(table[i].slot, &found, sizeof found);
+    }
+    g_wl_cursor.loaded = true;
+}
+
+UI_LINUX_INTERNAL void wayland_cursor_theme_drop(struct wl_cursor_theme *theme) {
+    if (g_wl_cursor.loaded && theme) g_wl_cursor.theme_destroy(theme);
+}
+
+static struct wl_cursor *cursor_of(LinuxShell *s, uint32_t kind) {
+    if (kind >= UI_CURSOR_SHAPES) kind = UI_CURSOR_DEFAULT;
+    if (!g_wl_cursor.loaded || !s->wl_shm) return NULL;
+    if (!s->cur_theme) s->cur_theme = g_wl_cursor.theme_load(NULL, 24, s->wl_shm);
+    if (!s->cur_theme) return NULL;
+    if (!s->cur_images[kind]) {
+        s->cur_images[kind] = g_wl_cursor.theme_get_cursor(s->cur_theme, k_cursor_names[kind].name);
+        if (!s->cur_images[kind]) g_wl_cursor.theme_get_cursor(s->cur_theme, k_cursor_names[kind].alias);
+    }
+    return (struct wl_cursor *)s->cur_images[kind];
+}
+
+UI_LINUX_INTERNAL uint64_t wayland_apply_cursor(LinuxShell *s, uint32_t kind) {
+    if (!s || !s->wl_dpy || !s->wl_ptr || s->ptr_serial == 0u) return 0u;
+    if (kind == UI_CURSOR_HIDDEN) {
+        wl_pointer_set_cursor(s->wl_ptr, s->ptr_serial, NULL, 0, 0);
+        wl_display_flush(s->wl_dpy);
+        return 1u;
+    }
+    wayland_cursor_load();
+    struct wl_cursor *cursor = cursor_of(s, kind);
+    if (!cursor || cursor->image_count == 0u || !cursor->images[0]) return 0u;
+    struct wl_cursor_image *image = cursor->images[0];
+    if (!s->cur_surf && s->wl_comp) s->cur_surf = wl_compositor_create_surface(s->wl_comp);
+    if (!s->cur_surf) return 0u;
+    wl_surface_attach(s->cur_surf, g_wl_cursor.image_buffer(image), 0, 0);
+    wl_surface_damage(s->cur_surf, 0, 0, (int32_t)image->width, (int32_t)image->height);
+    wl_surface_commit(s->cur_surf);
+    wl_pointer_set_cursor(s->wl_ptr, s->ptr_serial, s->cur_surf, (int32_t)image->hotspot_x, (int32_t)image->hotspot_y);
+    wl_display_flush(s->wl_dpy);
+    return 1u;
 }
 
 UI_LINUX_INTERNAL bool wayland_idle_available(LinuxShell *s) {

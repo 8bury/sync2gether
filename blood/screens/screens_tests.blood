@@ -473,6 +473,29 @@ test "a click in a room pauses once the click window has passed" {
     assert b.asked() == "pause"
 }
 
+test "the pointer fades with the controls and never outside the film" {
+    let b = Bench.new()
+    b.adopt(playing())
+    assert !b.a.hides_pointer()
+    b.a.controls = false
+    assert b.a.hides_pointer()
+    b.a.menu = Menu.Tracks
+    assert !b.a.hides_pointer()
+    b.a.menu = Menu.Nothing
+    assert b.a.hides_pointer()
+    b.a.room_panel = true
+    assert !b.a.hides_pointer()
+    b.a.room_panel = false
+    let paused = playing()
+    paused.player.status.paused = true
+    b.adopt(paused)
+    assert !b.a.hides_pointer()
+    b.a.place = Place.Home
+    b.a.fullscreen = false
+    b.a.view = desk.View {}
+    assert !b.a.hides_pointer()
+}
+
 test "the screen stays awake only for a film that is being shown" {
     let b = Bench.new()
     b.adopt(playing())

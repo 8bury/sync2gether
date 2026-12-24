@@ -267,6 +267,10 @@ pub fn App.connecting_by_code(a: App) -> bool { a.joining && a.view.role == desk
 
 pub fn App.watching(a: App) -> bool { a.fullscreen || a.place == Place.Watching }
 
+pub fn App.hides_pointer(a: App) -> bool {
+    a.watching() && a.view.player.status.loaded && !a.controls && !a.must_show_controls() && !a.confirm
+}
+
 pub fn App.awake(a: App) -> bool {
     let p = a.view.player.status
     if !a.view.watching || !p.loaded || p.ended { return false }

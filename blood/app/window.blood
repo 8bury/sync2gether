@@ -77,6 +77,7 @@ pub fn Stage.turn(mut s: Stage, mut sh: ui.Window, mut a: screens.App, wait_ms: 
     let kind = s.scene.step_host(a, mut sh)
     a.follow_list(mut s.scene)
     let _ = sh.set_idle_inhibit(a.awake(), a.awake_words())
+    let _ = sh.set_cursor(if a.hides_pointer() { ui.PointerCursor.Hidden } else { ui.PointerCursor.Default })
     if !(kind is .Idle) { let _ = sh.present(mut s.scene, kind, s.scene.wants_frame()) }
     let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut s.events, 0, EVENTS)
     let open = sh.poll_inputs(wait_ms, mut into, mut s.scene, mut a, s.text)

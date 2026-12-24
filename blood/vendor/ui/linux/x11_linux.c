@@ -1451,6 +1451,25 @@ UI_LINUX_INTERNAL uint64_t x11_set_window_level(LinuxShell *s, uint64_t level) {
     return 1u;
 }
 
+UI_LINUX_INTERNAL uint64_t x11_apply_cursor(LinuxShell *s, uint32_t kind) {
+    if (!s || !s->xcb || s->xwin == XCB_NONE) return 0u;
+    if (kind == UI_CURSOR_HIDDEN) {
+        if (s->x11_blank == XCB_NONE) {
+            xcb_pixmap_t blank = xcb_generate_id(s->xcb);
+            xcb_create_pixmap(s->xcb, 1, blank, s->xwin, 1, 1);
+            s->x11_blank = xcb_generate_id(s->xcb);
+            xcb_create_cursor(s->xcb, s->x11_blank, blank, blank, 0, 0, 0, 0, 0, 0, 0, 0);
+            xcb_free_pixmap(s->xcb, blank);
+        }
+        xcb_change_window_attributes(s->xcb, s->xwin, XCB_CW_CURSOR, &s->x11_blank);
+    } else {
+        uint32_t inherited = XCB_NONE;
+        xcb_change_window_attributes(s->xcb, s->xwin, XCB_CW_CURSOR, &inherited);
+    }
+    xcb_flush(s->xcb);
+    return 1u;
+}
+
 UI_LINUX_INTERNAL void x11_set_title(LinuxShell *s) {
     if (!s || !s->xcb || !s->xwin) return;
     uint32_t tlen = (uint32_t)strlen(s->title);

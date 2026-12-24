@@ -12,6 +12,12 @@ pub struct RosterKey {
     outdated: bool
     media: Option<room.Media>
     found: Option<room.Media>
+    opening: Option<u64>
+    loading: bool
+    verified: u64
+    total: u64
+    hash_job: u64
+    hashed: u64
 }
 
 priv fn roster_key(d: Desk) -> RosterKey {
@@ -20,6 +26,18 @@ priv fn roster_key(d: Desk) -> RosterKey {
     let clock: Option<f64> = if hosting { .Some(d.now) } else { d.guest.clock.host_now(d.now) }
     let seconds: Option<u64> = .None
     if cursor is .Some(shown) && seconds_left(shown, clock) is .Some(left) { seconds = .Some(left.to_u64()) }
+    let job: u64 = 0
+    let hashed: u64 = 0
+    if d.shelf.hashing is .Some(running) {
+        job = running.id
+        if running.progress is .Some(done) { hashed = done.bytes }
+    }
+    let verified: u64 = 0
+    let total: u64 = 0
+    if d.view.verification is .Some(progress) {
+        verified = progress.bytes
+        total = progress.total
+    }
     RosterKey {
         role: d.view.role,
         cursor,
@@ -31,15 +49,16 @@ priv fn roster_key(d: Desk) -> RosterKey {
         outdated: if hosting { d.host.guest_lacks_episodes() } else { d.guest.host_outdated() },
         media: d.presence.media.clone(),
         found: d.found_media(),
+        opening: d.shelf.opening,
+        loading: d.view.loading,
+        verified,
+        total,
+        hash_job: job,
+        hashed,
     }
 }
 
 pub fn Desk.keep_roster(mut d: Desk) {
-    if d.view.loading || d.shelf.hashing.is_some() {
-        d.roster = .None
-        d.view.episodes = d.episodes_view()
-        return
-    }
     let key = roster_key(d)
     if d.roster is .Some(known) && known == key { return }
     let shown = d.episodes_view()

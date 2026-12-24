@@ -3,6 +3,10 @@ import { now } from "./player.js";
 import { hex, unhex } from "./ui.js";
 
 const HOST_STORE = "sync2gether.host";
+const SAVE_MS = 1000;
+
+let savedText = null;
+let savedAt = 0;
 
 export function loadSavedHost() {
   try {
@@ -13,23 +17,31 @@ export function loadSavedHost() {
 }
 
 export function clearSavedHost() {
+  savedText = null;
+  savedAt = 0;
   try {
     sessionStorage.removeItem(HOST_STORE);
   } catch {}
 }
 
-function saveHost(host) {
+function hostText(host) {
+  return JSON.stringify({
+    room: host.room() || null,
+    secret: host.secret(),
+    words: Array.from(host.words()),
+    keys: hex(host.resume_keys()),
+  });
+}
+
+function saveHost(host, force = false) {
+  const time = now();
+  if (!force && time - savedAt < SAVE_MS) return;
   try {
-    const keys = host.resume_keys();
-    sessionStorage.setItem(
-      HOST_STORE,
-      JSON.stringify({
-        room: host.room() || null,
-        secret: host.secret(),
-        words: Array.from(host.words()),
-        keys: hex(keys),
-      }),
-    );
+    const text = hostText(host);
+    savedAt = time;
+    if (text === savedText) return;
+    savedText = text;
+    sessionStorage.setItem(HOST_STORE, text);
   } catch {}
 }
 
@@ -83,7 +95,7 @@ export class HostController {
     } else {
       this.host = new WebHost(name);
     }
-    saveHost(this.host);
+    saveHost(this.host, true);
     this.host.start(now());
     this.pump();
   }
@@ -241,6 +253,7 @@ export class HostController {
 
   pagehide() {
     if (!this.host) return;
+    saveHost(this.host, true);
     this.host.leave(now());
     for (const [id, socket] of this.acceptSockets.entries()) {
       const out = this.host.take_accept_output(id);

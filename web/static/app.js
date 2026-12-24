@@ -77,6 +77,7 @@ const app = {
   refused: null,
   hostEnded: false,
   hostHidden: false,
+  rememberedText: null,
   lastActivity: 0,
   controlsVisible: true,
   popoverOpen: false,
@@ -427,13 +428,14 @@ function remember() {
   const key = app.guest?.resume_key();
   if (!key) return;
   try {
-    sessionStorage.setItem(
-      STORE,
-      JSON.stringify({ code: app.code, key: hex(key) }),
-    );
+    const text = JSON.stringify({ code: app.code, key: hex(key) });
+    if (text === app.rememberedText) return;
+    app.rememberedText = text;
+    sessionStorage.setItem(STORE, text);
   } catch {}
 }
 function forget() {
+  app.rememberedText = null;
   try { sessionStorage.removeItem(STORE); } catch {}
   try { sessionStorage.removeItem(HASH_STORE); } catch {}
 }

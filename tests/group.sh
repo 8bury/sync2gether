@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Um navegador abre um filme MKV e o transmite para outros três na mesma sala; em outra, passa pelos
-# caminhos em volta: arquivo próprio, outro filme, sala acabada e continuar de onde parou.
+# caminhos em volta: arquivo próprio, outro filme, sala acabada e continuar de onde parou. Na última,
+# o filme não tem o primeiro trecho.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/.." && pwd)
@@ -20,7 +21,7 @@ relay=$!
 trap 'kill $relay' EXIT
 sleep 0.5
 status=0
-for steps in group again; do
+for steps in group again hole; do
   films=("$film")
   [ "$steps" != again ] || films=("$work/testsrc2.mp4" "$work/smptebars.mp4")
   pids=()

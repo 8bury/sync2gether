@@ -9,6 +9,19 @@ const blocked = `(() => {
   window.unblock = () => { window.RTCPeerConnection = Plain; };
 })()`;
 
+const unreadable = `(() => {
+  const Plain = window.Worker;
+  window.Worker = function () {
+    window.Worker = Plain;
+    return { terminate() {}, postMessage() { setTimeout(() => this.onerror(), 100); } };
+  };
+  const kept = new DataTransfer();
+  kept.items.add(new File(["x"], "filme.mkv"));
+  const pick = document.getElementById("pick");
+  pick.files = kept.files;
+  pick.dispatchEvent(new Event("change", { bubbles: true }));
+})()`;
+
 await visit(async (page) => {
   await until("the page opens", "document.getElementById('join')?.hidden === false");
   await run(blocked);
@@ -24,6 +37,9 @@ await visit(async (page) => {
   const synced = await text("popover-metrics");
   console.log(synced);
   if (!(Number(synced.match(/Diferença: (\d+) ms/)?.[1]) <= 150)) throw new Error(`fora de sincronia: ${synced}`);
+  await run("window.dispatchEvent(new Event('online'))");
+  await run(unreadable);
+  await until("an unreadable file is explained and the film goes on", `document.getElementById('notice').textContent === 'Não foi possível ler este arquivo.' && ${video("!v.paused")}`);
   await run("document.getElementById('subtitles-btn').click(); document.querySelector('#embedded-subtitle-list button[data-embedded-index=\"0\"]').click()");
   await until("the SRT subtitle shows", cue("Legenda embutida SRT"));
   await run("document.querySelector('#embedded-subtitle-list button[data-embedded-index=\"1\"]').click()");

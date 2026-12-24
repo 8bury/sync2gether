@@ -72,9 +72,13 @@ async function connect() {
 
 let next = 0;
 const waiting = new Map();
+const thrown = [];
 const socket = await connect();
 socket.onmessage = (event) => {
   const value = JSON.parse(event.data);
+  const { exceptionDetails: details } = value.params ?? {};
+  if (value.method === "Runtime.exceptionThrown") thrown.push(details.exception?.description ?? details.text);
+  if (value.method === "log.entryAdded" && value.params.type === "javascript" && value.params.level === "error") thrown.push(value.params.text);
   waiting.get(value.id)?.(value);
   waiting.delete(value.id);
 };
@@ -99,6 +103,7 @@ class Tab {
     }
     const { targetId } = await call("Target.createTarget", { url, newWindow: true });
     const { sessionId } = await call("Target.attachToTarget", { targetId, flatten: true });
+    await call("Runtime.enable", {}, sessionId);
     return new Tab(sessionId);
   }
 
@@ -139,6 +144,14 @@ class Tab {
       pick.dispatchEvent(new Event('change', { bubbles: true })); })()`);
   }
 
+  async share(path, file) {
+    await this.until("the page opens", "document.getElementById('entry')?.hidden === false");
+    await this.run("document.getElementById('video').muted = true");
+    await this.pick(path, file);
+    await this.until("choosing the film opens the room", "document.getElementById('copy-invite').dataset.link?.split('-').length === 3");
+    return this.evaluate("document.getElementById('copy-invite').dataset.link.split('#')[1]");
+  }
+
   seek(seconds) {
     return this.run(`(() => { const bar = document.getElementById('seekbar'); const v = document.getElementById('video');
       bar.value = String(Math.round(${seconds} / v.duration * Number(bar.max))); bar.dispatchEvent(new Event('input', { bubbles: true }));
@@ -159,9 +172,13 @@ export const cue = (words) => video(`v.textTracks[0]?.activeCues?.[0]?.text.incl
 export async function visit(steps) {
   let status = 0;
   try {
-    if (firefox) await call("session.new", { capabilities: {} });
+    if (firefox) {
+      await call("session.new", { capabilities: {} });
+      await call("session.subscribe", { events: ["log.entryAdded"] });
+    }
     first = await open(code);
     await steps(first);
+    if (thrown.length) throw new Error(`the page threw: ${[...new Set(thrown)].slice(0, 4).join(" | ").slice(0, 900)}`);
   } catch (error) {
     console.log(`FAILED ${error.message}`);
     status = 1;

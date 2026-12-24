@@ -784,7 +784,7 @@ export class MseController {
   }
 
   dataReady(segment) {
-    return this.liveQueued.has(segment) || this.plan.is_stored(segment);
+    return this.liveQueued.has(segment) || this.plan.is_stored(segment) || this.plan.is_skipped(segment);
   }
 
   ensureInit() {

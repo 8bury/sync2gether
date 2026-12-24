@@ -22,12 +22,9 @@ async function enter(code, who) {
 }
 
 async function host(tab) {
-  await tab.until("the page opens", "document.getElementById('entry')?.hidden === false");
-  await tab.run("document.getElementById('video').muted = true");
-  await tab.pick("/film", "film.mkv");
-  await tab.until("choosing the film opens the room", "document.getElementById('copy-invite').dataset.link?.split('-').length === 3");
+  const code = await tab.share("/film", "film.mkv");
   await tab.run("const box = document.getElementById('host-name'); box.value = 'Pedro'; box.dispatchEvent(new Event('input', { bubbles: true }))");
-  return tab.evaluate("document.getElementById('copy-invite').dataset.link.split('#')[1]");
+  return code;
 }
 
 await visit(async (first) => {

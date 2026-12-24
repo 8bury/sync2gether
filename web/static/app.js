@@ -915,7 +915,7 @@ function resumeConnection() {
   if (!document.hidden && app.view?.playing && $("video").paused && player.loaded && !player.incompatible) {
     player.resume();
   }
-  app.stream?.onNetworkResume();
+  app.stream?.controlBack();
   app.lastRender = 0;
   tick();
 }
@@ -1090,8 +1090,8 @@ function hashFile(file, { includeTable, progress, done, failed }) {
   };
   const fail = () => {
     $("hashing").hidden = true;
-    setNotice("Não foi possível ler este arquivo.", NOTICE_MS);
     failed();
+    setNotice("Não foi possível ler este arquivo.", NOTICE_MS);
   };
   worker.onmessage = (event) => {
     const data = event.data;

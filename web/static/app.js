@@ -44,6 +44,7 @@ const LAST_SECOND = 1;
 const DBLCLICK_MS = 250;
 const DBLCLICK_UNDO_MS = 700;
 const CONNECT_TRYING_MS = 8000;
+const CONNECT_RETRY_MS = 2000;
 const CONNECT_TEXT = "Entrando…";
 const CONNECT_TRYING_TEXT = "Ainda tentando falar com a sala…";
 
@@ -848,7 +849,13 @@ function pump() {
 
 function connect() {
   closeSocket();
-  const socket = new WebSocket(relayUrl());
+  let socket;
+  try {
+    socket = new WebSocket(relayUrl());
+  } catch {
+    app.connectAt = now() + CONNECT_RETRY_MS;
+    return;
+  }
   socket.binaryType = "arraybuffer";
   app.socket = socket;
   socket.onopen = () => {

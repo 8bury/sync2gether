@@ -4,6 +4,7 @@ import { hex, unhex } from "./ui.js";
 
 const HOST_STORE = "sync2gether.host";
 const SAVE_MS = 1000;
+const RETRY_MS = 2000;
 
 let savedText = null;
 let savedAt = 0;
@@ -180,7 +181,13 @@ export class HostController {
   }
 
   connectControl() {
-    const socket = new WebSocket(this.relayUrl());
+    let socket;
+    try {
+      socket = new WebSocket(this.relayUrl());
+    } catch {
+      this.controlConnectAt = now() + RETRY_MS;
+      return;
+    }
     socket.binaryType = "arraybuffer";
     this.controlSocket = socket;
     socket.onopen = () => {

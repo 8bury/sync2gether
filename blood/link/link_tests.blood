@@ -111,40 +111,128 @@ test "first entry failures become fatal and handshakes time out" {
     }
 }
 
-test "a known room that disappears closes after a while" {
+test "a known room that disappears closes only after the relay's grace" {
+    assert GONE_MS == 130_000.0
     let l = guest()
     l.key = .Some([1; 32])
     l.step = .Join
     assert guest_fail(mut l, .Unknown, 0.0) is .Retry(_)
-    assert guest_fail(mut l, .Unknown, GONE_MS) is .Retry(_)
-    assert guest_fail(mut l, .Unknown, GONE_MS + 1.0) is .Fatal(.RoomClosedByHost)
+    assert l.gone_since == .Some(0.0)
+    assert guest_fail(mut l, .Unknown, GONE_MS - 1.0) is .Retry(_)
+    assert l.gone_since == .Some(0.0)
+    assert guest_fail(mut l, .Away, GONE_MS) is .Retry(_)
+    assert l.gone_since.is_none()
+    assert guest_fail(mut l, .Unknown, 2.0 * GONE_MS) is .Retry(_)
+    assert l.gone_since == .Some(2.0 * GONE_MS)
+    assert guest_fail(mut l, .Unknown, 3.0 * GONE_MS + 1.0) is .Fatal(.RoomClosedByHost)
 }
 
-test "wrong codes close the room after three attempts" {
+test "a room that answers again starts the count from zero" {
+    provide { secure.Sodium } {
+        secure.ready()?
+        let l = guest()
+        l.key = .Some([1; 32])
+        l.step = .Join
+        l.gone_since = .Some(5.0)
+        assert l.receive(reply(.Paired), 10.0).is_empty()
+        assert l.gone_since.is_none()
+    }
+}
+
+priv fn wrong_code(mut l: HostLink, ticket: u64, now: f64) -> Vec<HostEvent> needs { secure.Sodium } fails { secure.Error } {
+    let id = incoming(mut l, ticket, now)
+    let (pake, message) = secure.Pake.start("4821", "4821-agua-agua")?
+    assert l.accept_data(id, framed(pake_intro(message)), now + 1.0).is_empty()
+    let intro = frames(l.take_accept_output(id), secure.MAX_FRAME)
+    let key = secure.Pake.finish(move pake, intro[0][1..])?
+    let (_, first) = secure.Initiator.start(key, "convidado")?
+    let events = l.accept_data(id, framed(first), now + 2.0)
+    assert frames(l.take_accept_output(id), secure.MAX_FRAME) == [[secure.WRONG_KEY]]
+    let _ = l.take_commands()
+    events
+}
+
+test "a guest refused by a locked room keeps trying" {
+    provide { secure.Sodium } {
+        secure.ready()?
+        let l = guest()
+        let now: f64 = 0.0
+        for _ in 0..20u64 {
+            joined(mut l, now)
+            let events = l.receive(framed([RETRY_LATER]), now + 10.0)
+            assert events.len() == 1
+            assert events[0] is .Retry { at } && at > now
+            assert !l.ended()
+            now += 100.0
+        }
+        assert l.key().is_none()
+    }
+}
+
+test "wrong codes lock new entries instead of closing the room" {
     provide { secure.Sodium } {
         let l = host(.None)?
         let _ = hosting(mut l, 0.0)
         let now: f64 = 0.0
         for attempt in 1..=MAX_WRONG_CODES {
             now += 100.0
-            let id = incoming(mut l, attempt.to_u64(), now)
-            let (pake, message) = secure.Pake.start("4821", "4821-agua-agua")?
-            assert l.accept_data(id, framed(pake_intro(message)), now + 2.0).is_empty()
-            let intro = frames(l.take_accept_output(id), secure.MAX_FRAME)
-            let key = secure.Pake.finish(move pake, intro[0][1..])?
-            let (_, first) = secure.Initiator.start(key, "convidado")?
-            let events = l.accept_data(id, framed(first), now + 3.0)
-            assert frames(l.take_accept_output(id), secure.MAX_FRAME) == [[secure.WRONG_KEY]]
-            assert events.len() == 1
-            if attempt < MAX_WRONG_CODES {
-                assert events[0] is .WrongCode
-                assert !l.ended()
-            } else {
-                assert events[0] is .Fatal(.TooManyAttempts)
-                assert l.ended()
-            }
-            let _ = l.take_commands()
+            let events = wrong_code(mut l, attempt.to_u64(), now)?
+            assert events.len() == 1 && events[0] is .WrongCode
+            assert !l.ended()
         }
+        assert l.lock_until == .Some(now + 2.0 + CODE_LOCK_MS)
+
+        let id = incoming(mut l, 9, now + 3.0)
+        let (pake, message) = secure.Pake.start("4821", "4821-agua-agua")?
+        assert l.accept_data(id, framed(pake_intro(message)), now + 4.0).is_empty()
+        assert frames(l.take_accept_output(id), secure.MAX_FRAME) == [[RETRY_LATER]]
+        assert !l.ended()
+        assert l.lock_until == .Some(now + 2.0 + CODE_LOCK_MS)
+        let _ = l.take_commands()
+    }
+}
+
+test "the lock doubles with every further wrong code up to five minutes" {
+    provide { secure.Sodium } {
+        let l = host(.None)?
+        let _ = hosting(mut l, 0.0)
+        l.wrong = MAX_WRONG_CODES - 1
+        let now: f64 = 0.0
+        let locks: Vec<f64> = []
+        for _ in 0..7u64 {
+            let events = wrong_code(mut l, 1, now)?
+            assert events[0] is .WrongCode
+            let _ = l.take_commands()
+            let until = l.lock_until ?? 0.0
+            locks.push(until - (now + 2.0))
+            now = until + 1.0
+        }
+        assert locks == [CODE_LOCK_MS, 2.0 * CODE_LOCK_MS, 4.0 * CODE_LOCK_MS, 8.0 * CODE_LOCK_MS, 16.0 * CODE_LOCK_MS, MAX_CODE_LOCK_MS, MAX_CODE_LOCK_MS]
+        assert !l.ended()
+    }
+}
+
+test "a locked room still lets a known guest return" {
+    provide { secure.Sodium } {
+        let h = host(.None)?
+        let _ = hosting(mut h, 0.0)
+        let id = incoming(mut h, 1, 10.0)
+        let g = guest()
+        joined(mut g, 10.0)
+        let p = Pair { host: move h, guest: move g, id }
+        exchange(mut p, 20.0)
+        assert p.host.members() == [1]
+        for attempt in 1..=MAX_WRONG_CODES {
+            let events = wrong_code(mut p.host, attempt.to_u64(), 100.0 * attempt.to_f64())?
+            assert events[0] is .WrongCode
+        }
+        assert p.host.lock_until is .Some(_)
+        assert p.host.accept_closed(p.id, 6_000.0) is .Some(.Disconnected(1))
+        p.id = incoming(mut p.host, 2, 5_000.0)
+        joined(mut p.guest, 5_000.0)
+        exchange(mut p, 5_010.0)
+        assert p.guest.is_open() && p.host.members() == [1]
+        assert !p.host.ended()
     }
 }
 
@@ -156,16 +244,69 @@ test "control reconnect reclaims the room and handles taken" {
         assert l.control_closed(100.0) is .Some(.RelayOffline)
         let commands = l.take_commands()
         assert commands.len() == 2 && commands[0] is .CloseControl
-        assert commands[1] is .ConnectControl { at } && at == 1100.0
+        assert commands[1] is .ConnectControl { at } && at == 100.0 + retry_ms(0, l.name)
         l.control_open(1100.0)
         let sent = frames(l.take_control_output(), room.relay.MAX_CONTROL)
         let request = std.json.decode_bytes<room.relay.Request>(sent[0])?
         assert request is .Host { room: .Some(number), .. } && number == "4821"
         assert l.control_data(reply(.Taken), 1105.0).is_empty()
-        assert l.room().is_none()
+        assert l.room() is .Some(number) && number == "4821"
         let again = l.take_commands()
         assert again.len() == 2 && again[0] is .CloseControl
-        assert again[1] is .ConnectControl { at } && at == 1105.0
+        assert again[1] is .ConnectControl { at } && at == 1105.0 + retry_ms(1, l.name)
+    }
+}
+
+test "the host keeps its number while the relay says taken" {
+    provide { secure.Sodium } {
+        let l = host(.Some("4821"))?
+        let _ = hosting(mut l, 0.0)
+        assert l.control_closed(50.0) is .Some(.RelayOffline)
+        let _ = l.take_commands()
+        let now: f64 = 100.0
+        let asked: u64 = 0
+        loop {
+            l.control_open(now)
+            let sent = frames(l.take_control_output(), room.relay.MAX_CONTROL)
+            let request = std.json.decode_bytes<room.relay.Request>(sent[0])?
+            assert request is .Host { room: .Some(number), .. } && number == "4821"
+            asked += 1
+            assert l.control_data(reply(.Taken), now).is_empty()
+            if l.room().is_none() { break }
+            let commands = l.take_commands()
+            now = match commands[1] {
+                .ConnectControl { at } => at,
+                _ => 0.0,
+            }
+            assert now > 100.0
+        }
+        assert asked >= 5 && asked <= 20
+        assert now - 100.0 >= TAKEN_WAIT_MS
+        let _ = l.take_commands()
+        l.control_open(now)
+        let sent = frames(l.take_control_output(), room.relay.MAX_CONTROL)
+        let request = std.json.decode_bytes<room.relay.Request>(sent[0])?
+        assert request is .Host { room: .None, .. }
+    }
+}
+
+test "a reclaimed number clears the wait for a taken one" {
+    provide { secure.Sodium } {
+        let l = host(.Some("4821"))?
+        let _ = hosting(mut l, 0.0)
+        assert l.control_closed(50.0) is .Some(.RelayOffline)
+        let _ = l.take_commands()
+        l.control_open(100.0)
+        let _ = l.take_control_output()
+        assert l.control_data(reply(.Taken), 100.0).is_empty()
+        assert l.taken_since is .Some(_)
+        let _ = l.take_commands()
+        l.control_open(200.0)
+        let _ = l.take_control_output()
+        let events = l.control_data(reply(.Hosting("4821")), 300.0)
+        assert events.len() == 1
+        assert events[0] is .RoomCode(_)
+        assert l.taken_since.is_none()
     }
 }
 
@@ -215,7 +356,7 @@ test "both sides connect, talk, resume and say goodbye" {
         assert p.host_events[2] is .Message { who: 1, message: .Ping { sent_ms }, at } && sent_ms == 2.5 && at == 30.0
 
         assert p.guest.tick(30.0 + SILENCE_MS + 1.0) is .Some(.Lost)
-        let lost = p.host.accept_closed(p.id)
+        let lost = p.host.accept_closed(p.id, 30.0)
         assert lost is .Some(.Disconnected(1))
         p.id = incoming(mut p.host, 2, 6000.0)
         joined(mut p.guest, 6000.0)
@@ -335,5 +476,102 @@ test "a full room says so to whoever arrives next" {
         let _ = c.host.take_commands()
         enter(mut c, 30.0)
         assert c.host.members().len() == room.MAX_PEOPLE - 1
+    }
+}
+
+test "retries start at once and settle three seconds apart" {
+    let first = retry_ms(0, "Ana")
+    let second = retry_ms(1, "Ana")
+    let third = retry_ms(2, "Ana")
+    let fourth = retry_ms(3, "Ana")
+    let fifth = retry_ms(4, "Ana")
+    assert first < 250.0
+    assert second == first + 500.0
+    assert third == second + 500.0
+    assert fourth == third + 1_000.0
+    assert fifth == fourth + 1_000.0
+    assert retry_ms(9, "Ana") == fifth
+    assert retry_ms(0, "Bruno") != first
+}
+
+priv fn next_wait(mut l: GuestLink, now: f64) -> f64 {
+    match guest_fail(mut l, .Away, now) {
+        .Retry { at } => at - now,
+        _ => 0.0,
+    }
+}
+
+test "a guest out of the room waits longer on every try" {
+    let l = guest()
+    l.key = .Some([1; 32])
+    l.step = .Join
+    let first = next_wait(mut l, 0.0)
+    let second = next_wait(mut l, 10.0)
+    let third = next_wait(mut l, 20.0)
+    let fourth = next_wait(mut l, 30.0)
+    let fifth = next_wait(mut l, 40.0)
+    assert second == first + 500.0
+    assert third == second + 500.0
+    assert fourth == third + 1_000.0
+    assert fifth == fourth + 1_000.0
+    assert next_wait(mut l, 50.0) == fifth
+}
+
+test "a guest that comes back retries fast again" {
+    provide { secure.Sodium } {
+        let h = host(.None)?
+        let _ = hosting(mut h, 0.0)
+        let id = incoming(mut h, 1, 10.0)
+        let g = guest()
+        joined(mut g, 10.0)
+        let p = Pair { host: move h, guest: move g, id }
+        exchange(mut p, 20.0)
+        assert p.guest.retries == 0
+        assert p.guest.closed(30.0) is .Some(.Lost)
+        assert p.guest.retry_at(30.0) == 30.0 + retry_ms(0, "Firefox")
+        assert p.guest.retries == 1
+        p.id = incoming(mut p.host, 2, 40.0)
+        joined(mut p.guest, 40.0)
+        exchange(mut p, 50.0)
+        assert p.guest.is_open() && p.guest.retries == 0
+    }
+}
+
+test "a host that loses a guest asks the relay at once" {
+    provide { secure.Sodium } {
+        let h = host(.None)?
+        let _ = hosting(mut h, 0.0)
+        let id = incoming(mut h, 1, 10.0)
+        let g = guest()
+        joined(mut g, 10.0)
+        let p = Pair { host: move h, guest: move g, id }
+        exchange(mut p, 20.0)
+        let _ = p.host.take_control_output()
+        assert p.host.accept_closed(p.id, 30.0) is .Some(.Disconnected(1))
+        let sent = frames(p.host.take_control_output(), room.relay.MAX_CONTROL)
+        let request = std.json.decode_bytes<room.relay.Request>(sent[0])?
+        assert request is .Alive
+        assert p.host.tick(30.0 + PROBE_MS).is_empty()
+        let events = p.host.tick(30.0 + PROBE_MS + 1.0)
+        assert events.len() == 1 && events[0] is .RelayOffline
+    }
+}
+
+test "a relay that answers the probe keeps the room" {
+    provide { secure.Sodium } {
+        let h = host(.None)?
+        let _ = hosting(mut h, 0.0)
+        let id = incoming(mut h, 1, 10.0)
+        let g = guest()
+        joined(mut g, 10.0)
+        let p = Pair { host: move h, guest: move g, id }
+        exchange(mut p, 20.0)
+        let _ = p.host.take_control_output()
+        assert p.host.accept_closed(p.id, 30.0) is .Some(.Disconnected(1))
+        let _ = p.host.take_control_output()
+        assert p.host.control_data(reply(.Alive), 31_000.0).is_empty()
+        assert p.host.tick(31_500.0).is_empty()
+        assert p.host.tick(60_000.0).is_empty()
+        assert p.host.tick(31_000.0 + CONTROL_SILENCE_MS + 1.0).len() == 1
     }
 }

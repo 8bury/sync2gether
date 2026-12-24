@@ -124,7 +124,7 @@ pub fn RelayHost.on(mut h: RelayHost, mut b: Base, event: Event, now: f64) needs
 pub fn RelayHost.gone(mut h: RelayHost, mut b: Base, sock: u64, now: f64) needs { std.sys.Net, std.sys.Poll } {
     let .Some(conn) = h.conn_of(sock) else { return }
     h.accepts.retain { a => a.sock != sock }
-    h.tell(mut b, some_event(h.link.accept_closed(conn)), now)
+    h.tell(mut b, some_event(h.link.accept_closed(conn, now)), now)
 }
 
 pub fn RelayGuest.flush(mut g: RelayGuest, mut b: Base, now: f64) needs { std.sys.Net, std.sys.Poll } {
@@ -147,7 +147,7 @@ pub fn RelayGuest.tell(mut g: RelayGuest, mut b: Base, move event: link.GuestEve
             g.drop_socket(mut b)
             g.met = false
             b.news.push(News.Disconnected(HOST))
-            g.connect_at = .Some(now + link.RETRY_MS)
+            g.connect_at = .Some(g.link.retry_at(now))
         },
         .Retry { at } => {
             g.drop_socket(mut b)

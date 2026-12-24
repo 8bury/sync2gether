@@ -363,7 +363,7 @@ fn Guest.on_event(mut g: Guest, move event: link.GuestEvent) needs { secure.Sodi
             g.disconnected()
             g.reconnecting = true
             g.orders.push(.Close)
-            g.orders.push(.Connect { at: g.now + link.RETRY_MS })
+            g.orders.push(.Connect { at: g.link.retry_at(g.now) })
         },
         .Retry { at } => {
             if g.core.is_connected() { g.disconnected() }

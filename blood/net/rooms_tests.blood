@@ -85,6 +85,35 @@ priv fn lan_table(key: Option<str>, given: Option<str>) -> Table needs { LanSys,
     Table { host, guest, heard: [], told: [], request: .None }
 }
 
+priv fn snapshot() -> room.Snapshot {
+    let presence = room.Presence.empty()
+    room.Snapshot { revision: 1, position: 0.0, paused: false, host_ms: 0.0, transition: .None, host: presence.clone(), guest: presence }
+}
+
+test "a connection attempt is abandoned at its deadline" {
+    provide { std.sys.Host, peer.PeerName } {
+        assert DIAL_MS == 2_000.0
+        let socks = Sockets.new()?
+        defer socks.close_all()
+        let id = seat(mut socks, Wire.Absent, .Dialing, 1_999.0)
+        assert socks.wait(0) { 1_998.0 }.is_empty()
+        let events = socks.wait(0) { 1_999.0 }
+        assert events.len() == 1 && events[0] is .Failed { id: failed } && failed == id
+    }
+}
+
+test "a full queue drops only the room state" {
+    let state: room.Message = .State { value: snapshot() }
+    let pong: room.Message = .Pong { sent_ms: 1.0, received_ms: 2.0, sent_host_ms: 3.0 }
+    let chunk: room.Message = .SubtitleChunk { value: room.SubtitleChunk { id: 1, name: "um", index: 0, total: 1, data: "dois" } }
+    let bye: room.Message = .Bye
+    assert delivery(MAX_QUEUED, state is .State) is .Send
+    assert delivery(MAX_QUEUED + 1, state is .State) is .Drop
+    assert delivery(MAX_QUEUED + 1, pong is .State) is .HangUp
+    assert delivery(MAX_QUEUED + 1, chunk is .State) is .HangUp
+    assert delivery(MAX_QUEUED + 1, bye is .State) is .HangUp
+}
+
 test "an approved guest talks, reconnects with the token and says goodbye" {
     provide { std.sys.Host, secure.Sodium, LanSys, peer.PeerName } {
         let t = lan_table(.None, .None)?

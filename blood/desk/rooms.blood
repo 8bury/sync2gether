@@ -215,7 +215,6 @@ pub fn refusal(why: net.Refusal, move text: words.Errors) -> str {
         },
         .Host(fatal) => match fatal {
             .Outdated => text.outdated,
-            .TooManyAttempts => text.too_many_attempts,
         },
         .Tls => text.tls_error,
         .RoomRefused => text.room_refused,

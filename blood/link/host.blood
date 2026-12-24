@@ -1,10 +1,12 @@
 namespace link
 
 pub const MAX_WRONG_CODES: u32 = 3
+pub const CODE_LOCK_MS: f64 = 10_000.0
+pub const MAX_CODE_LOCK_MS: f64 = 300_000.0
 pub const KEEPALIVE_MS: f64 = 15_000.0
 pub const CONTROL_SILENCE_MS: f64 = 45_000.0
-pub const INITIAL_BACKOFF_MS: f64 = 1_000.0
-pub const MAX_BACKOFF_MS: f64 = 10_000.0
+pub const PROBE_MS: f64 = 3_000.0
+pub const TAKEN_WAIT_MS: f64 = 30_000.0
 
 priv const MAX_PENDING_ACCEPTS: u64 = 8
 priv const MAX_GUESTS: u64 = room.MAX_PEOPLE - 1
@@ -13,13 +15,11 @@ priv const MAX_PASSES: u64 = 32
 @derive(Copy, Eq, Show)
 pub enum HostFatal {
     Outdated
-    TooManyAttempts
 }
 
 pub fn HostFatal.pt_br_web(f: HostFatal) -> str {
     match f {
         .Outdated => "Esta página ficou antiga. Recarregue para atualizar.",
-        .TooManyAttempts => "A sala fechou. Alguém errou o código vezes demais.",
     }
 }
 
@@ -94,13 +94,17 @@ pub struct HostLink {
     priv passes: Vec<Pass>
     priv next_member: u64
     priv wrong: u32
+    priv code_lock: f64
+    priv lock_until: Option<f64>
     priv control: ControlState
     priv control_reader: room.frame.Reader
     priv control_out: Vec<u8>
     priv control_since: f64
     priv control_last_received: f64
     priv control_last_alive: f64
-    priv backoff_ms: f64
+    priv retries: u32
+    priv probe_since: Option<f64>
+    priv taken_since: Option<f64>
     priv next_conn: u64
     priv conns: Vec<Conn>
     priv farewells: Vec<Farewell>
@@ -147,13 +151,17 @@ pub fn HostLink.new(name: str, move identity: Identity) -> HostLink needs { secu
         passes,
         next_member,
         wrong: 0,
+        code_lock: CODE_LOCK_MS,
+        lock_until: .None,
         control: .Closed,
         control_reader: room.frame.Reader.new(),
         control_out: [],
         control_since: 0.0,
         control_last_received: 0.0,
         control_last_alive: 0.0,
-        backoff_ms: INITIAL_BACKOFF_MS,
+        retries: 0,
+        probe_since: .None,
+        taken_since: .None,
         next_conn: 1,
         conns: [],
         farewells: [],
@@ -279,14 +287,19 @@ priv fn control_reply(mut l: HostLink, reply: room.relay.Reply, now: f64, mut ev
             l.control = .Hosting
             l.control_last_received = now
             l.control_last_alive = now
-            l.backoff_ms = INITIAL_BACKOFF_MS
+            l.retries = 0
+            l.probe_since = .None
+            l.taken_since = .None
             events.push(.RoomCode(room.Code.from_indices(number, l.words).text()))
         }
         .Taken => {
-            l.room = .None
+            let since = l.taken_since ?? now
+            l.taken_since = .Some(since)
+            if now - since >= TAKEN_WAIT_MS { l.room = .None }
             l.control = .Closed
             l.commands.push(.CloseControl)
-            l.commands.push(.ConnectControl(now))
+            l.commands.push(.ConnectControl(now + retry_ms(l.retries, l.name)))
+            l.retries += 1
         }
         .Outdated(_) => {
             end_all(mut l)
@@ -332,9 +345,18 @@ pub fn HostLink.accept_data(mut l: HostLink, id: u64, bytes: [u8], now: f64) -> 
     events
 }
 
-pub fn HostLink.accept_closed(mut l: HostLink, id: u64) -> Option<HostEvent> {
+pub fn HostLink.accept_closed(mut l: HostLink, id: u64, now: f64) -> Option<HostEvent> {
     let gone = l.conns.try_remove(conn_index(l, id)?)?
-    .Some(.Disconnected(gone.member?))
+    let who = gone.member?
+    doubt_control(mut l, now)
+    .Some(.Disconnected(who))
+}
+
+priv fn doubt_control(mut l: HostLink, now: f64) {
+    if l.ended || l.control != .Hosting || l.probe_since is .Some(_) { return }
+    l.probe_since = .Some(now)
+    l.control_last_alive = now
+    push_json(mut l.control_out, std.json.encode<room.relay.Request>(.Alive))
 }
 
 priv fn seal(mut l: HostLink, i: u64, message: room.Message) needs { secure.Sodium } fails { Error } {
@@ -369,6 +391,13 @@ priv fn tick_control(mut l: HostLink, now: f64) -> bool {
         .Opening => now - l.control_since <= STEP_MS,
         .Hosting => {
             if now - l.control_last_received > CONTROL_SILENCE_MS { return false }
+            if l.probe_since is .Some(sent) {
+                if l.control_last_received > sent {
+                    l.probe_since = .None
+                } else if now - sent > PROBE_MS {
+                    return false
+                }
+            }
             if now - l.control_last_alive >= KEEPALIVE_MS {
                 l.control_last_alive = now
                 push_json(mut l.control_out, std.json.encode<room.relay.Request>(.Alive))
@@ -390,12 +419,16 @@ pub fn HostLink.tick(mut l: HostLink, now: f64) -> Vec<HostEvent> {
         let limit = if c.state is .Open(_) { SILENCE_MS } else { STEP_MS }
         if now - c.since > limit { expired.push(c.id) }
     }
-    for id in expired { drop_conn(mut l, id, mut events) }
+    for id in expired {
+        let member: Option<u64> = if conn_index(l, id) is .Some(i) { l.conns[i].member } else { .None }
+        drop_conn(mut l, id, mut events)
+        if member is .Some(_) { doubt_control(mut l, now) }
+    }
     events
 }
 
 priv fn spawn_accept(mut l: HostLink, ticket: u64, now: f64) {
-    if l.ended || l.wrong >= MAX_WRONG_CODES || l.conns.len() - l.members().len() >= MAX_PENDING_ACCEPTS { return }
+    if l.ended || l.conns.len() - l.members().len() >= MAX_PENDING_ACCEPTS { return }
     let .Some(number) = l.room else { return }
     let id = l.next_conn
     l.next_conn += 1
@@ -417,9 +450,20 @@ priv fn host_frame(mut l: HostLink, i: u64, bytes: [u8]) fails { Dropped } {
     room.frame.push(mut l.conns[i].out, bytes, secure.MAX_FRAME) catch { room.frame.BadSize { .. } => fail Dropped {} }
 }
 
-priv fn host_intro(mut l: HostLink, i: u64, frame: [u8]) -> Agreed needs { secure.Sodium } fails { Dropped } {
+priv fn code_locked(l: HostLink, now: f64) -> bool {
+    match l.lock_until {
+        .Some(until) => now < until,
+        .None => false,
+    }
+}
+
+priv fn host_intro(mut l: HostLink, i: u64, frame: [u8], now: f64) -> Agreed needs { secure.Sodium } fails { Dropped } {
     if frame.len() == 1 && frame[0] == INTRO_RESUME { return .Resume }
-    if frame.len() == 0 || frame[0] != INTRO_PAKE || l.wrong >= MAX_WRONG_CODES { fail Dropped {} }
+    if frame.len() == 0 || frame[0] != INTRO_PAKE { fail Dropped {} }
+    if code_locked(l, now) {
+        host_frame(mut l, i, [RETRY_LATER])?
+        fail Dropped {}
+    }
     let number = l.conns[i].room.clone()
     let code = room.Code.from_indices(number, l.words).text()
     let (state, message) = secure.Pake.start(number, code) catch { _ => fail Dropped {} }
@@ -460,7 +504,7 @@ priv fn host_noise(
     let id = l.conns[i].id
     match (try answer(mut l, agreed, frame)) {
         .Ok(answered) => {
-            if agreed is .Pake(_) { l.wrong = 0 }
+            if agreed is .Pake(_) { l.wrong = 0; l.code_lock = CODE_LOCK_MS; l.lock_until = .None }
             host_frame(mut l, i, answered.responded.answer)?
             l.conns[i].state = .Open(Channel.new(answered.responded.cipher.clone()))
             l.conns[i].since = now
@@ -476,15 +520,16 @@ priv fn host_noise(
             drop_conn(mut l, id, mut events)
             if agreed is .Resume { return }
             l.wrong += 1
-            if l.wrong >= MAX_WRONG_CODES {
-                end_all(mut l)
-                events.push(.Fatal(.TooManyAttempts))
-            } else {
-                events.push(.WrongCode)
-            }
+            if l.wrong >= MAX_WRONG_CODES { lock_codes(mut l, now) }
+            events.push(.WrongCode)
         }
         .Err(_) => fail Dropped {},
     }
+}
+
+priv fn lock_codes(mut l: HostLink, now: f64) {
+    l.lock_until = .Some(now + l.code_lock)
+    l.code_lock = (l.code_lock * 2.0).min(MAX_CODE_LOCK_MS)
 }
 
 priv fn turn_away(mut l: HostLink, id: u64, who: u64) needs { secure.Sodium } {
@@ -500,6 +545,7 @@ priv fn host_open(mut l: HostLink, i: u64, move channel: Channel, frame: [u8], n
         if move gone is .Some(conn) {
             l.commands.push(.CloseAccept(conn.id))
             if conn.member is .Some(who) {
+                doubt_control(mut l, now)
                 l.passes.retain { p => p.member != who }
                 events.push(.PeerLeft(who))
             }
@@ -521,7 +567,7 @@ priv fn host_advance(mut l: HostLink, i: u64, frame: [u8], now: f64, mut events:
             l.conns[i].since = now
         }
         .Intro => {
-            let agreed = host_intro(mut l, i, frame)?
+            let agreed = host_intro(mut l, i, frame, now)?
             l.conns[i].state = .Noise(agreed)
             l.conns[i].since = now
         }
@@ -548,8 +594,8 @@ priv fn control_lost(mut l: HostLink, now: f64) {
     l.control_out.clear()
     l.commands.push(.CloseControl)
     if !l.ended {
-        l.commands.push(.ConnectControl(now + l.backoff_ms))
-        l.backoff_ms = (l.backoff_ms * 2.0).min(MAX_BACKOFF_MS)
+        l.commands.push(.ConnectControl(now + retry_ms(l.retries, l.name)))
+        l.retries += 1
     }
 }
 

@@ -346,7 +346,6 @@ pub const PT_BR: Strings = Strings {
         no_valid_ca: "Nenhum certificado CA válido encontrado",
         relay_format: "Informe o servidor como nome:porta, por exemplo relay.exemplo.com:7843.",
         invalid_tls_name: "Nome de servidor TLS inválido",
-        too_many_attempts: "Houve três tentativas com código errado. A sala foi fechada por segurança; crie outra.",
         no_room: "Não há sala com esse código. Confira o número ou peça um código novo.",
         wrong_code: "Código incorreto. Confira as palavras ou peça um código novo.",
         relay_busy: "O servidor está ocupado. Tente de novo em alguns minutos.",

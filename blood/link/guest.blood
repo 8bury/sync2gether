@@ -2,8 +2,7 @@ namespace link
 
 pub const JOIN_REPLY_MS: f64 = 15_000.0
 pub const FIRST_ENTRY_MS: f64 = 30_000.0
-pub const GONE_MS: f64 = 45_000.0
-pub const RETRY_MS: f64 = 1_000.0
+pub const GONE_MS: f64 = 130_000.0
 
 @derive(Copy, Eq, Show)
 pub enum GuestFatal {
@@ -50,6 +49,7 @@ priv enum Failure {
     WrongKey
     Outdated
     Limited
+    Later
     Retry
 }
 
@@ -67,6 +67,7 @@ pub struct GuestLink {
     priv code: room.Code
     priv name: str
     priv key: Option<[u8; 32]>
+    priv retries: u32
     priv reader: room.frame.Reader
     priv step: Step
     priv since: f64
@@ -83,6 +84,7 @@ pub fn GuestLink.new(move code: room.Code, name: str) -> GuestLink {
         code: move code,
         name: room.device_name(name),
         key: .None,
+        retries: 0,
         reader: room.frame.Reader.new(),
         step: .Closed,
         since: 0.0,
@@ -105,6 +107,12 @@ pub fn GuestLink.resume_with(mut l: GuestLink, key: [u8; 32]) {
 }
 
 pub fn GuestLink.is_open(l: GuestLink) -> bool { l.step is .Open(_) }
+
+pub fn GuestLink.retry_at(mut l: GuestLink, now: f64) -> f64 {
+    let at = now + retry_ms(l.retries, l.name)
+    l.retries += 1
+    at
+}
 
 pub fn GuestLink.is_active(l: GuestLink) -> bool { !(l.step is .Closed) }
 
@@ -204,6 +212,7 @@ priv fn guest_advance(mut l: GuestLink, frame: [u8], now: f64) -> Option<GuestEv
         .Join => {
             if join_failure(frame) is .Some(failure) { fail failure }
             l.since = now
+            l.gone_since = .None
             match l.key {
                 .Some(key) => {
                     guest_frame(mut l, [INTRO_RESUME])?
@@ -214,6 +223,7 @@ priv fn guest_advance(mut l: GuestLink, frame: [u8], now: f64) -> Option<GuestEv
             .None
         }
         .Pake(state) => {
+            if frame.len() == 1 && frame[0] == RETRY_LATER { fail Failure.Later }
             if frame.len() == 0 || frame[0] != INTRO_PAKE { fail .Retry }
             let key = secure.Pake.finish(move state, frame[1..]) catch { _ => fail Failure.Retry }
             l.since = now
@@ -231,6 +241,7 @@ priv fn guest_advance(mut l: GuestLink, frame: [u8], now: f64) -> Option<GuestEv
             l.last_received = now
             l.gone_since = .None
             l.stored_key = false
+            l.retries = 0
             .Some(.Connected(room.device_name(peer)))
         }
         .Open(channel) => {
@@ -282,7 +293,7 @@ priv fn first_entry_fatal(l: GuestLink, failure: Failure, now: f64) -> Option<Gu
         .WrongKey => .Some(.WrongCode),
         .Outdated => .Some(.Outdated),
         .Limited => .Some(.RelayBusy),
-        .Away | .Retry => if now - (l.started ?? now) > FIRST_ENTRY_MS { .Some(.HostUnreachable) } else { .None },
+        .Away | .Later | .Retry => if now - (l.started ?? now) > FIRST_ENTRY_MS { .Some(.HostUnreachable) } else { .None },
     }
 }
 
@@ -295,13 +306,18 @@ priv fn reentry_fatal(mut l: GuestLink, failure: Failure, now: f64) -> Option<Gu
             l.gone_since = .Some(since)
             if now - since > GONE_MS { .Some(.RoomClosedByHost) } else { .None }
         }
-        .Away | .Limited | .Retry => .None,
+        .Away | .Limited => {
+            l.gone_since = .None
+            .None
+        }
+        .Retry | .Later => .None,
     }
 }
 
 priv fn guest_fail(mut l: GuestLink, failure: Failure, now: f64) -> GuestEvent {
     l.step = .Closed
     if l.ended { return .Closed }
+    if failure is .Later { return .Retry(l.retry_at(now)) }
     if l.stored_key && failure == .WrongKey {
         l.stored_key = false
         l.key = .None
@@ -313,6 +329,6 @@ priv fn guest_fail(mut l: GuestLink, failure: Failure, now: f64) -> GuestEvent {
             l.ended = true
             .Fatal(reason)
         }
-        .None => .Retry(now + RETRY_MS),
+        .None => .Retry(l.retry_at(now)),
     }
 }

@@ -8,7 +8,7 @@ const OP_MSE_INDEX = 4;
 const OP_MSE_INIT = 5;
 const OP_MSE_SEGMENT = 6;
 const NO_AUDIO_TRACK = 255;
-const MAX_MSE_SEGMENT_BYTES = 32 * 1024 * 1024;
+const MAX_MSE_SEGMENT_BYTES = 96 * 1024 * 1024;
 const EVICT_BEHIND_SECS = 20;
 const LOCAL_BUDGET = 64 * 1024 * 1024;
 const RATE_SMOOTHING = 0.2;
@@ -98,6 +98,38 @@ function controlKey(kind, index) {
   return `${kind}:${index}`;
 }
 
+function boxAt(bytes, at, received) {
+  if (at + 8 > received) return null;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let size = view.getUint32(at, false);
+  let head = 8;
+  if (size === 1) {
+    if (at + 16 > received) return null;
+    size = view.getUint32(at + 8, false) * 4294967296 + view.getUint32(at + 12, false);
+    head = 16;
+  } else if (size === 0) {
+    return null;
+  }
+  if (size < head || at + size > received) return null;
+  const name = String.fromCharCode(bytes[at + 4], bytes[at + 5], bytes[at + 6], bytes[at + 7]);
+  return { total: size, name };
+}
+
+function pairEnd(bytes, from, received) {
+  let at = from;
+  while (true) {
+    const box = boxAt(bytes, at, received);
+    if (!box) return null;
+    if (box.name === "moof") {
+      const second = boxAt(bytes, at + box.total, received);
+      if (!second || second.name !== "mdat") return null;
+      return at + box.total + second.total;
+    }
+    if (box.name === "mdat") return null;
+    at += box.total;
+  }
+}
+
 export class MseController {
   constructor({
     answer,
@@ -167,7 +199,7 @@ export class MseController {
     this.timeoutBurst = 0;
     this.stallReported = false;
     this.generation = null;
-    this.restore = null;
+    this.restore = this.initialPosition > 0 ? { position: this.initialPosition } : null;
     this.restoreMetaHandler = null;
     this.lastGapJump = -1;
     this.switchingAudioTrack = false;
@@ -180,6 +212,10 @@ export class MseController {
     this.sourceBuffer = null;
     this.appendQueue = [];
     this.appendingSeg = null;
+    this.appendingOp = null;
+    this.liveQueued = new Map();
+    this.liveBroken = new Set();
+    this.opened = false;
     this.isManaged = false;
     this.streamingAllowed = true;
     this._msHandlers = [];
@@ -352,6 +388,7 @@ export class MseController {
         index: frag.index,
         buf: new Uint8Array(frag.total),
         received: 0,
+        scanned: 0,
       };
     }
     if (frag.offset !== this.assembly.received || frag.offset + frag.data.byteLength > this.assembly.buf.byteLength) {
@@ -361,12 +398,14 @@ export class MseController {
     }
     this.assembly.buf.set(frag.data, frag.offset);
     this.assembly.received += frag.data.byteLength;
+    this.appendPieces(this.assembly);
     if (this.assembly.received < this.assembly.buf.byteLength) return;
 
-    const { kind, index, buf: payload } = this.assembly;
+    const { kind, index, buf: payload, scanned } = this.assembly;
+    const whole = scanned > 0 && scanned >= this.assembly.received;
     this.assembly = null;
     if (kind === OP_MSE_SEGMENT) {
-      this.segmentArrived(index & 0x00ffffff, payload);
+      this.segmentArrived(index & 0x00ffffff, payload, whole);
     } else {
       this.awaiting.delete(controlKey(kind, index));
       this.awaitingSentAt.delete(controlKey(kind, index));
@@ -422,8 +461,10 @@ export class MseController {
     this.hydrateTrack(this.activeTrack);
   }
 
-  segmentArrived(segment, payload) {
+  segmentArrived(segment, payload, whole) {
     const track = this.activeTrack;
+    const broken = this.liveBroken.delete(segment);
+    if (whole && !broken) this.appended.add(segment);
     for (const evicted of this.plan.received(segment, payload.byteLength)) {
       this.store.delete(track, evicted);
     }
@@ -488,8 +529,7 @@ export class MseController {
   }
 
   maybeStart() {
-    if (this.started || !this.plan || !this.initCache.has(this.activeTrack)) return;
-    if (!this.restore && !this.plan.is_stored(this.plan.playhead())) return;
+    if (this.opened || this.closed || !this.plan || !this.initCache.has(this.activeTrack)) return;
     const Ctor = mediaSourceCtor();
     if (!Ctor) {
       this.fail("Este navegador não suporta o formato de vídeo deste arquivo. Use o app.", true);
@@ -522,7 +562,7 @@ export class MseController {
     const onOpen = () => this.onSourceOpen(ms);
     ms.addEventListener("sourceopen", onOpen);
     this._msHandlers.push(["sourceopen", onOpen]);
-    this.started = true;
+    this.opened = true;
     this.mediaSource = ms;
     this.objectUrl = URL.createObjectURL(ms);
 
@@ -532,6 +572,14 @@ export class MseController {
     this.generation = generation;
     this.player.load(this.objectUrl, generation);
     this.onTracksChange?.(this.tracks, this.activeTrack);
+    this.markStarted();
+    this.ask();
+  }
+
+  markStarted() {
+    if (this.started || this.closed || !this.opened) return;
+    if (this.bufferedAhead(this.playheadSeconds()) <= 0) return;
+    this.started = true;
     this.ask();
   }
 
@@ -545,11 +593,16 @@ export class MseController {
       this.sourceBuffer = sb;
       sb.addEventListener("updateend", () => {
         if (this.closed || this.sourceBuffer !== sb) return;
-        if (this.appendingSeg !== null) {
-          const completed = this.appendingSeg;
-          this.queuedAppend.delete(completed);
-          this.appendingSeg = null;
-          if (this.switchingAudioTrack && completed >= this.switchThroughSegment) {
+        const op = this.appendingOp;
+        this.appendingOp = null;
+        this.appendingSeg = null;
+        if (op) {
+          if (op.type === "piece") {
+            this.finishPiece(op.segIdx, false);
+          } else if (op.type === "segment") {
+            this.queuedAppend.delete(op.segIdx);
+          }
+          if (this.switchingAudioTrack && op.segIdx !== undefined && op.segIdx >= this.switchThroughSegment) {
             this.switchingAudioTrack = false;
             this.switchFromSegment = -1;
             this.switchFromTime = 0;
@@ -618,10 +671,14 @@ export class MseController {
     this.restore = { position };
     this.detachMediaSource();
     this.started = false;
+    this.opened = false;
     this.endedSignaled = false;
     this.needInitAppend = true;
     this.clearAfterSwitch = true;
     this.appendingSeg = null;
+    this.appendingOp = null;
+    this.liveQueued.clear();
+    this.liveBroken.clear();
     this.switchingAudioTrack = false;
     this.switchFromSegment = -1;
     this.switchFromTime = 0;
@@ -637,13 +694,10 @@ export class MseController {
   feed() {
     if (this.closed || !this.sourceBuffer || !this.plan) return;
     if (!this.streamingAllowed) return;
-    const cur = this.video.currentTime || 0;
+    const cur = this.playheadSeconds();
     if (this.needInitAppend) {
-      const init = this.initCache.get(this.activeTrack);
-      if (!init) return;
-      this.needInitAppend = false;
-      this.queueAppend({ type: "init", data: init, clearAhead: this.clearAfterSwitch });
-      this.clearAfterSwitch = false;
+      if (!this.dataReady(this.plan.segment_at(cur))) return;
+      if (!this.ensureInit()) return;
     }
     if (!this.switchingAudioTrack && this.bufferedAhead(cur) >= this.aheadSecs) return;
     let base = this.plan.segment_at(cur);
@@ -653,10 +707,60 @@ export class MseController {
     const limit = Math.min(this.plan.len(), base + this.feedAhead);
     for (let segment = base; segment < limit; segment++) {
       if (!this.plan.is_stored(segment) || this.reading.has(segment) || this.queuedAppend.has(segment)) continue;
-      if (this.isFed(segment)) continue;
+      if (this.liveQueued.has(segment) || this.isFed(segment)) continue;
       this.reading.add(segment);
       this.readTrack(segment);
     }
+  }
+
+  dataReady(segment) {
+    return this.liveQueued.has(segment) || this.plan.is_stored(segment);
+  }
+
+  ensureInit() {
+    if (!this.needInitAppend) return true;
+    const init = this.initCache.get(this.activeTrack);
+    if (!init) return false;
+    this.needInitAppend = false;
+    this.queueAppend({ type: "init", data: init, clearAhead: this.clearAfterSwitch });
+    this.clearAfterSwitch = false;
+    return true;
+  }
+
+  liveSegment(segment) {
+    if (!this.plan) return false;
+    const base = this.plan.segment_at(this.playheadSeconds());
+    if (segment === base) return true;
+    return segment === base + 1 && this.isFed(base);
+  }
+
+  appendPieces(assembly) {
+    if (assembly.kind !== OP_MSE_SEGMENT || this.closed || !this.sourceBuffer) return;
+    if (!this.streamingAllowed) return;
+    const segment = assembly.index & 0x00ffffff;
+    if (!this.liveSegment(segment)) return;
+    if (!this.ensureInit()) return;
+    let at = assembly.scanned;
+    while (true) {
+      const end = pairEnd(assembly.buf, at, assembly.received);
+      if (end === null) break;
+      this.liveQueued.set(segment, (this.liveQueued.get(segment) || 0) + 1);
+      this.queueAppend({ type: "piece", segIdx: segment, data: assembly.buf.slice(at, end) });
+      at = end;
+    }
+    assembly.scanned = at;
+  }
+
+  finishPiece(segment, broken) {
+    const left = (this.liveQueued.get(segment) || 1) - 1;
+    if (left > 0) {
+      this.liveQueued.set(segment, left);
+    } else {
+      this.liveQueued.delete(segment);
+    }
+    if (!broken) return;
+    this.liveBroken.add(segment);
+    this.appended.delete(segment);
   }
 
   readTrack(segment) {
@@ -754,13 +858,21 @@ export class MseController {
 
     try {
       this.endedSignaled = false;
-      this.appendingSeg = op.type === "segment" ? op.segIdx : null;
+      this.appendingSeg = op.segIdx === undefined ? null : op.segIdx;
+      this.appendingOp = op;
       this.sourceBuffer.appendBuffer(op.data);
       this.appendQueue.shift();
     } catch (error) {
+      const piece = op.type === "piece";
       this.appendingSeg = null;
+      this.appendingOp = null;
       if (op.type === "segment") this.queuedAppend.delete(op.segIdx);
+      if (piece) this.finishPiece(op.segIdx, true);
       if (this.recoverAppend(error, op, cur)) return;
+      if (piece) {
+        this.pump();
+        return;
+      }
       this.fail("Não foi possível carregar o próximo trecho do vídeo no navegador.", true);
     }
   }
@@ -913,7 +1025,7 @@ export class MseController {
     const base = this.plan.segment_at(this.video.currentTime || 0);
     const kept = [];
     for (const op of this.appendQueue) {
-      if (op.type !== "segment") {
+      if (op.type !== "segment" && op.type !== "piece") {
         kept.push(op);
         continue;
       }
@@ -925,6 +1037,10 @@ export class MseController {
       kept.push(op);
     }
     this.appendQueue = kept;
+    this.liveQueued.clear();
+    for (const op of kept) {
+      if (op.type === "piece") this.liveQueued.set(op.segIdx, (this.liveQueued.get(op.segIdx) || 0) + 1);
+    }
   }
 
   cancelNetwork() {
@@ -971,6 +1087,9 @@ export class MseController {
     this.queuedAppend.clear();
     this.appendQueue = [];
     this.appendingSeg = null;
+    this.appendingOp = null;
+    this.liveQueued.clear();
+    this.liveBroken.clear();
     this.needInitAppend = true;
     this.clearAfterSwitch = false;
     this.endedSignaled = false;
@@ -1077,6 +1196,7 @@ export class MseController {
     this.nudgeGap();
     this.evictBehindPlayhead();
     this.maybeEnd();
+    this.markStarted();
   }
 
   evictBehindPlayhead() {
@@ -1134,6 +1254,8 @@ export class MseController {
     }
     this.appendQueue = [];
     this.appendingSeg = null;
+    this.appendingOp = null;
+    this.liveQueued.clear();
     if (this.objectUrl) {
       try {
         if (this.video.getAttribute("src") === this.objectUrl) {
@@ -1167,12 +1289,15 @@ export class MseController {
     this.reading.clear();
     this.appended.clear();
     this.queuedAppend.clear();
+    this.liveQueued.clear();
+    this.liveBroken.clear();
     this.assembly = null;
     if (this.plan) {
       try { this.plan.free(); } catch {}
       this.plan = null;
     }
     this.started = false;
+    this.opened = false;
     this.switchingAudioTrack = false;
     this.switchFromSegment = -1;
     this.switchFromTime = 0;

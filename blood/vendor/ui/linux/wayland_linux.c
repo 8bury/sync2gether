@@ -1112,12 +1112,13 @@ static struct wl_cursor *cursor_of(LinuxShell *s, uint32_t kind) {
 
 UI_LINUX_INTERNAL uint64_t wayland_apply_cursor(LinuxShell *s, uint32_t kind) {
     if (!s || !s->wl_dpy || !s->wl_ptr || s->ptr_serial == 0u) return 0u;
+    wayland_cursor_load();
     if (kind == UI_CURSOR_HIDDEN) {
+        if (!cursor_of(s, UI_CURSOR_DEFAULT)) return 0u;
         wl_pointer_set_cursor(s->wl_ptr, s->ptr_serial, NULL, 0, 0);
         wl_display_flush(s->wl_dpy);
         return 1u;
     }
-    wayland_cursor_load();
     struct wl_cursor *cursor = cursor_of(s, kind);
     if (!cursor || cursor->image_count == 0u || !cursor->images[0]) return 0u;
     struct wl_cursor_image *image = cursor->images[0];

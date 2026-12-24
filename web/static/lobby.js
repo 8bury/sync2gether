@@ -29,6 +29,7 @@ function guestNeeds(view, { checking, stream, wantStream }) {
   const missing = view.episodes?.rows.find((row) => row.id === view.episodes.missing);
   const offered = Boolean(view.host_web_stream && view.host_media);
   if (stream?.phase === "failed") return state(`O filme não chegou até aqui. ${stream.error || ""}`.trim(), "warning", offered ? "retry" : "copy");
+  if (view.host_loading) return state(`Conferindo o filme de ${hostName(view)}…`, "busy", "wait");
   if (stream || (offered && wantStream)) return state("Abrindo o filme…", "busy", "wait");
   if (offered) return state("O filme parou de chegar.", "warning", "retry");
   if (checking || !view.host_media) return state("", "muted", "wait");

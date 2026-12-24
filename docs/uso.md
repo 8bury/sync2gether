@@ -204,7 +204,8 @@ principais claras e um único tom de alerta, sem gradientes decorativos. O tema
 claro inverte os mesmos neutros. A tipografia é Geist, com Geist Mono em códigos,
 nomes de arquivo e tempos, incorporada ao executável. Os dois temas
 ficam no menu **Configurações**, aberto pelo ícone de engrenagem no cabeçalho,
-inclusive durante a conexão; o menu também reúne o idioma, as opções avançadas de rede e os atalhos.
+inclusive durante a conexão; o menu também reúne o idioma, as opções avançadas de
+rede e, durante o filme, a lista de atalhos do player.
 O idioma (português do Brasil ou inglês) muda a interface na hora e fica salvo em
 `~/.config/sync2gether/preferences.json`. Sem preferência salva, o app usa o idioma
 do sistema, com inglês para idiomas sem tradução. `--lang en` ou `--lang pt-BR`

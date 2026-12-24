@@ -60,6 +60,7 @@ pub struct Settings {
     pub mute: str
     pub previous_episode: str
     pub next_episode: str
+    pub exit: str
 }
 
 pub struct Home {

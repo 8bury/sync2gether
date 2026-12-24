@@ -40,6 +40,7 @@ pub const EN: Strings = Strings {
         mute: "mute",
         previous_episode: "previous episode",
         next_episode: "next episode",
+        exit: "exit full screen",
     },
     home: Home {
         lead: "The same movie,\nat the same second.",

@@ -40,6 +40,7 @@ pub const PT_BR: Strings = Strings {
         mute: "silenciar",
         previous_episode: "episódio anterior",
         next_episode: "próximo episódio",
+        exit: "sair da tela cheia",
     },
     home: Home {
         lead: "O mesmo filme,\nno mesmo segundo.",

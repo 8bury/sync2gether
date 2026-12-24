@@ -470,6 +470,19 @@ test "settings change the theme and the language at once" {
     assert b.a.menu == Menu.Nothing
 }
 
+test "the shortcut list shows only during the film and names escape" {
+    let b = Bench.new()
+    b.paint()
+    assert b.click("Settings")
+    assert !shown(b).contains("Player shortcuts")
+    b.press(.Escape)
+    b.adopt(playing())
+    b.a.reveal("settings")
+    b.paint()
+    assert shown(b).contains("Player shortcuts")
+    assert shown(b).contains("exit full screen")
+}
+
 test "tracks are chosen by name" {
     let b = Bench.new()
     let view = playing()

@@ -3,8 +3,18 @@ namespace app
 priv const STEP_MS: f64 = 20.0
 priv const BEAT_MS: f64 = 200.0
 priv const LISTEN_MS: f64 = 2000.0
-priv const WAIT_MS: u64 = 4
+priv const BEAT_WAIT: u64 = 200
+priv const LONELY_WAIT: u64 = 50
+priv const SEARCH_WAIT: u64 = 20
+priv const GOODBYE_WAIT: u64 = 5
 priv const REST_WAIT: u64 = 50
+
+priv fn next_wait(d: desk.Desk, now: f64, step_at: f64, beat_at: f64) -> u64 {
+    let deadline = if d.wants_step() { std.num.min(step_at, beat_at) } else { beat_at }
+    let left = deadline - now
+    if left <= 0.0 { return 0 }
+    std.num.min(left.ceil().to_u64(), if d.view.connected { BEAT_WAIT } else { LONELY_WAIT })
+}
 
 priv enum Line { Off, On { id: u64, talk: net.Room } }
 
@@ -20,6 +30,7 @@ priv struct Engine {
     d: desk.Desk
     line: Line
     next_line: u64
+    belled: u64
     leaving: Vec<net.Room>
     search: Search
     origin: u64
@@ -166,15 +177,35 @@ priv fn hand_out(w: Wires, mut e: Engine) needs { net.LanSys, secure.Sodium, dia
     }
 }
 
-priv fn listen(w: Wires, mut e: Engine) needs { secure.Sodium, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, peer.PeerName } {
+priv fn listen(w: Wires, mut e: Engine, step_at: f64, beat_at: f64) needs { secure.Sodium, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, peer.PeerName } {
     let at_rest = e.d.view.role is .Local && e.search is .Off && e.leaving.is_empty()
+    let now = net.clock_ms(e.origin)
+    let wait = if e.line is .On {
+        next_wait(e.d, now, step_at, beat_at)
+    } else if !e.leaving.is_empty() {
+        GOODBYE_WAIT
+    } else if !(e.search is .Off) {
+        SEARCH_WAIT
+    } else if at_rest {
+        REST_WAIT
+    } else {
+        BEAT_WAIT
+    }
     match std.mem.replace(mut e.line, Line.Off) {
         .Off => {
-            let _ = w.bell.recv_timeout(ms_ns(if at_rest { REST_WAIT } else { WAIT_MS }))
+            if e.belled != 0 {
+                w.answer_at(.None)
+                e.belled = 0
+            }
+            let _ = w.bell.recv_timeout(ms_ns(wait))
         },
         .On { id, talk } => {
+            if e.belled != id {
+                w.answer_at(talk.waker())
+                e.belled = id
+            }
             for each in move talk.take_lookups() { let _ = w.asks.try_send(Ask { line: id, id: each.id, host: each.host }) }
-            let news = talk.pump(WAIT_MS)
+            let news = talk.pump(wait)
             let over = talk.is_over()
             if over { e.leaving.push(move talk) } else { hold(mut e, Line.On { id, talk }) }
             e.d.now = net.clock_ms(e.origin)
@@ -236,9 +267,14 @@ priv fn take_news(w: Wires, mut e: Engine) needs { std.sys.Clock } {
 }
 
 priv fn send_view(w: Wires, mut e: Engine) {
+    let paused = e.d.view.player.status.paused
+    let measured = e.d.view.player.status.measured_ms
+    if paused { e.d.view.player.status.measured_ms = 0.0 }
+    let same = e.shown is .Some(last) && last == e.d.view
+    e.d.view.player.status.measured_ms = measured
+    if same { return }
     let view = e.d.view.clone()
-    if view.player.status.paused { view.player.status.measured_ms = 0.0 }
-    if e.shown is .Some(last) && last == view { return }
+    if paused { view.player.status.measured_ms = 0.0 }
     e.shown = .Some(view.clone())
     let _ = w.views.try_send(view)
 }
@@ -248,6 +284,7 @@ pub fn engine(w: Wires, language: words.Language, known: Known, origin: u64) nee
         d: desk.Desk.new(language, std.sys.Clock.now()),
         line: Line.Off,
         next_line: 0,
+        belled: 0,
         leaving: [],
         search: Search.Off,
         origin,
@@ -261,7 +298,7 @@ pub fn engine(w: Wires, language: words.Language, known: Known, origin: u64) nee
     let (step_at, beat_at): (f64, f64) = (0.0, 0.0)
     while !w.is_stopped() {
         w.pulse.beat(.Engine)
-        listen(w, mut e)
+        listen(w, mut e, step_at, beat_at)
         take_news(w, mut e)
         step_search(mut e)
         say_goodbyes(mut e)
@@ -288,7 +325,7 @@ pub fn engine(w: Wires, language: words.Language, known: Known, origin: u64) nee
         }
     }
     e.d.close_sitting()
-    if known.config is .Some(dir) { let _ = try jobs.save_sittings(dir, e.d.view.sittings) }
+    if known.config is .Some(dir) { let _ = try jobs.save_sittings(dir, e.d.view.sittings, net.clock_ms(origin)) }
     hang_up(mut e)
     let until = net.clock_ms(origin) + 400.0
     while !e.leaving.is_empty() && net.clock_ms(origin) < until {

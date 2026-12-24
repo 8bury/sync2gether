@@ -1,5 +1,7 @@
 namespace desk
 
+priv const REFUSALS: u64 = 2
+
 pub fn Desk.switching_episode(d: Desk) -> bool {
     match d.view.role {
         .Host => d.host.episodes.is_switching(),
@@ -29,7 +31,7 @@ pub fn Desk.play_episode(mut d: Desk, id: u64) {
     match d.view.role {
         .Host => {
             d.feed_host()
-            let _ = d.host.go_episode(id, d.now)
+            if !d.host.go_episode(id, d.now) { retry_episode(mut d, id) }
             d.flush_host()
         },
         .Guest => {
@@ -91,8 +93,9 @@ pub fn Desk.reset_episodes(mut d: Desk) {
 pub fn Desk.found_episodes(mut d: Desk, scan: u64, wanted: Option<u64>, found: Vec<FoundFile>) {
     if scan != d.shelf.scan { return }
     d.shelf.picking = false
+    if d.planned_files(found) { return }
     if d.view.role is .Local && found.is_empty() { return d.stop_choosing() }
-    if d.planned_files(found) || found.is_empty() { return }
+    if found.is_empty() { return }
     d.view.error = .None
     match d.view.role {
         .Host => d.add_to_queue(found, 0),
@@ -180,6 +183,7 @@ pub fn Desk.opened_file(mut d: Desk, opening: Option<u64>, file: Identified) -> 
             if opening is .Some(id) {
                 d.shelf.remember(file)
                 let _ = d.host.episode_identified(id, file.media, d.now)
+                let _ = d.host.set_current_episode(id, d.now)
             } else if !d.host.episodes.is_empty() {
                 queue_opened(mut d, file)
             }
@@ -222,14 +226,24 @@ priv fn queue_opened(mut d: Desk, file: Identified) {
 }
 
 pub fn Desk.opening_failed(mut d: Desk, key: u64) {
-    if d.shelf.at(key) is .Some(at) {
-        d.shelf.files[at].failed = true
-        d.shelf.files[at].identity = .None
-        d.view.error = .Some(words.fill(d.text().errors.episode_failed, d.shelf.files[at].name))
+    let .Some(at) = d.shelf.at(key) else {
+        if d.view.role is .Host { let _ = d.host.episode_switch_aborted(d.now) }
+        return
     }
+    d.shelf.files[at].failed = true
+    d.shelf.files[at].identity = .None
+    d.shelf.files[at].fails += 1
+    d.view.error = .Some(words.fill(d.text().errors.episode_failed, d.shelf.files[at].name))
     if !(d.view.role is .Host) { return d.shelf.reconsider() }
-    let _ = d.host.episode_unavailable(key, d.now)
+    if d.shelf.files[at].fails >= REFUSALS { let _ = d.host.episode_unavailable(key, d.now) }
     let _ = d.host.episode_switch_aborted(d.now)
+}
+
+priv fn retry_episode(mut d: Desk, id: u64) {
+    let .Some(at) = d.shelf.at(id) else { return }
+    d.shelf.files[at].failed = false
+    d.shelf.files[at].fails = 0
+    d.load_episode(id)
 }
 
 priv fn shelve(mut d: Desk, file: FoundFile, wanted: Option<u64>) {

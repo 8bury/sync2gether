@@ -71,6 +71,7 @@ pub struct Wires {
     pub pictures: std.sync.Channel<Picture>
     pub spares: std.sync.Channel<Picture>
     pub bell: std.sync.Channel<bool>
+    priv door: std.sync.Mutex<Option<std.sys.Waker>>
     pub shown: std.sync.WaitFlag
     pub pulse: Pulse
     pub stop: std.sync.Atomic<bool>
@@ -110,6 +111,7 @@ pub fn Wires.new() -> Wires {
         pictures: std.sync.Channel.unbounded(),
         spares: std.sync.Channel.unbounded(),
         bell: std.sync.Channel.new(1),
+        door: std.sync.Mutex.new(Option<std.sys.Waker>.None),
         shown: std.sync.WaitFlag.new(),
         pulse: Pulse.new(),
         stop: std.sync.Atomic.new(false),
@@ -122,7 +124,15 @@ pub fn Wires.new() -> Wires {
 
 pub fn Wires.is_stopped(w: Wires) -> bool { w.stop.load(.Acquire) }
 
-pub fn Wires.ring(w: Wires) { let _ = w.bell.try_send(true) }
+pub fn Wires.ring(w: Wires) {
+    let _ = w.bell.try_send(true)
+    std.sync.Mutex.with(w.door) { door => if door is .Some(waker) { waker.wake() } }
+}
+
+pub fn Wires.answer_at(w: Wires, move waker: Option<std.sys.Waker>) {
+    let old = std.sync.Mutex.with(w.door) { door => std.mem.replace(mut door, move waker) }
+    if move old is .Some(waker) { waker.release() }
+}
 
 pub fn Wires.finish(w: Wires) needs { dialog.Portal } {
     w.stop.store(true, .Release)
@@ -144,7 +154,7 @@ pub fn Wires.finish(w: Wires) needs { dialog.Portal } {
 priv const ALL: u64 = 18_446_744_073_709_551_615
 
 pub fn Wires.release(move w: Wires) {
-    let Wires { commands, views, orders, played, films, papers, questions, hashes, hashing, pace, warmed, filed, hauls, streamed, chores, meals, extracts, readings, cooking, spoiled, remux, asks, replies, pictures, spares, bell, shown, pulse, stop, drawing, mpv, size, dismissed } = w
+    let Wires { commands, views, orders, played, films, papers, questions, hashes, hashing, pace, warmed, filed, hauls, streamed, chores, meals, extracts, readings, cooking, spoiled, remux, asks, replies, pictures, spares, bell, door, shown, pulse, stop, drawing, mpv, size, dismissed } = w
     std.sync.Channel.release(move commands)
     std.sync.Channel.release(move views)
     std.sync.Channel.release(move orders)
@@ -171,6 +181,7 @@ pub fn Wires.release(move w: Wires) {
     std.sync.Channel.release(move pictures)
     std.sync.Channel.release(move spares)
     std.sync.Channel.release(move bell)
+    if move std.sync.Mutex.into_inner(move door) is .Some(waker) { waker.release() }
     std.sync.WaitFlag.close(move shown)
     pulse.release()
     let _ = std.sync.Atomic.into_inner(move stop)

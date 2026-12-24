@@ -44,14 +44,23 @@ pub fn Desk.follow_host(mut d: Desk) {
     if d.switching_episode() && d.view.watching { d.set_watching(false, .None) }
 }
 
+priv fn changes_film(d: Desk) -> bool {
+    if d.switching_episode() { return true }
+    let .Some(state) = d.guest.snapshot else { return false }
+    if state.host.loading { return true }
+    let .Some(media) = state.host.media.clone() else { return true }
+    if d.stream.session is .Some(session) && session.media != media { return true }
+    d.shelf.handled is .Some(left) && left != media
+}
+
 pub fn Desk.follow_after_stop(mut d: Desk, id: u64, ended: bool) -> bool {
     if !d.shelf.follows_stream { return false }
     if ended {
-        if d.switching_episode() || (d.stream.session.is_some() && !d.streaming_the_host_movie()) {
+        if changes_film(d) {
             d.leave_streamed_movie()
             return true
         }
-        if d.view.connected && d.found_media().is_some() { d.shelf.follows_stream = false }
+        d.shelf.follows_stream = false
         return false
     }
     if id != d.stream.id || d.stream.session.is_some() || !d.switching_episode() { return false }

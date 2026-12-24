@@ -71,6 +71,42 @@ test "going to the next episode opens its file and keeps its identity for later"
     assert d.presence.media == .Some(media_of("a", 10))
 }
 
+test "an episode that failed to open once is tried again when it is clicked" {
+    let d = host_with_queue()
+    verify(mut d, verified("a", "E1.mkv", 10), "E1.mkv")
+    let second = d.host.episodes.entries[1].episode.id
+    d.play_episode(second)
+    d.filed(.Unidentified { generation: d.generation, fault: .Unreadable })
+    assert !d.switching_episode()
+    d.files.clear()
+    d.play_episode(second)
+    assert d.switching_episode()
+    assert d.files.any { f => f is .Identify { path, .. } && path == .Some("/s/E2.mkv") }
+    verify(mut d, verified("b", "E2.mkv", 20), "E2.mkv")
+    assert last_load(d) == .Some("/s/E2.mkv")
+    d.refresh()
+    assert d.view.episodes is .Some(shown) && shown.rows[1].copy == .Some(.Ready) && shown.current() == .Some(1)
+}
+
+test "an episode refused twice is skipped by the queue and still tried by a click" {
+    let d = host_with_queue()
+    verify(mut d, verified("a", "E1.mkv", 10), "E1.mkv")
+    let second = d.host.episodes.entries[1].episode.id
+    let third = d.host.episodes.entries[2].episode.id
+    d.play_episode(second)
+    d.filed(.Unidentified { generation: d.generation, fault: .Unreadable })
+    d.play_episode(second)
+    d.filed(.Unidentified { generation: d.generation, fault: .Unreadable })
+    assert d.host.episodes.next() == .Some(third)
+    d.files.clear()
+    d.play_episode(second)
+    assert d.files.any { f => f is .Identify { path, .. } && path == .Some("/s/E2.mkv") }
+    verify(mut d, verified("b", "E2.mkv", 20), "E2.mkv")
+    assert last_load(d) == .Some("/s/E2.mkv")
+    d.refresh()
+    assert d.view.episodes is .Some(shown) && shown.current() == .Some(1) && shown.rows[1].copy == .Some(.Ready)
+}
+
 test "an episode that cannot be opened is marked and leaves the switch" {
     let d = host_with_queue()
     verify(mut d, verified("a", "E1.mkv", 10), "E1.mkv")
@@ -154,6 +190,40 @@ test "the next files are verified ahead, one at a time and never during a load" 
     assert d.view.episodes is .Some(shown) && shown.rows[2].copy == .Some(.Unreadable) && shown.rows[1].copy == .Some(.Ready)
 }
 
+test "the episode list follows the queue and the shelf across refreshes" {
+    let d = host_with_queue()
+    verify(mut d, verified("a", "E1.mkv", 10), "E1.mkv")
+    d.refresh()
+    assert d.view.episodes is .Some(shown) && shown.rows.len() == 3 && shown.rows[0].copy == .Some(.Ready)
+    d.refresh()
+    assert d.view.episodes is .Some(shown) && shown.rows.len() == 3 && shown.current() == .Some(0)
+    let third = d.host.episodes.entries[2].episode.id
+    d.remove_episode(third)
+    d.refresh()
+    assert d.view.episodes is .Some(shown) && shown.rows.len() == 2
+    d.play_episode(d.host.episodes.entries[1].episode.id)
+    d.refresh()
+    assert d.view.episodes is .Some(shown) && shown.rows[1].copy is .Some(.Checking(_))
+}
+
+test "hashing keeps to the gentle pace while this computer plays, even alone" {
+    let d = host_with_queue()
+    verify(mut d, verified("a", "E1.mkv", 10), "E1.mkv")
+    d.view.connected = false
+    d.view.player.status.loaded = true
+    d.view.player.status.paused = false
+    d.pump_hashing()
+    assert d.pace is .Gentle
+    d.view.player.status.paused = true
+    d.pump_hashing()
+    assert d.pace is .Full
+    d.view.player.status.paused = false
+    d.view.connected = true
+    d.snapshot = .None
+    d.pump_hashing()
+    assert d.pace is .Gentle
+}
+
 priv fn told(mut d: Desk, media: room.Media, name: str, revision: u64, switching: bool) {
     let state = room.Session.new().state
     state.revision = revision
@@ -232,7 +302,7 @@ test "a file that is not the film of the room leaves the stream alone" {
     assert d.stream.session.is_none() && last_load(d) == .Some("/s/mine.mkv")
 }
 
-test "a refused reconnect is retried and an explicit stop holds for the next film" {
+test "a refused reconnect is retried with the film it already has" {
     let d = guest_of(media_of("a", 10), "E1.mkv")
     d.view.file = .Some("E1.mkv")
     d.follow_stream()
@@ -241,9 +311,32 @@ test "a refused reconnect is retried and an explicit stop holds for the next fil
     assert d.stream.session.is_some() && d.view.file == .Some("E1.mkv")
     assert d.view.stream.phase is .Reconnecting
     assert d.stream.reconnect_at.is_some()
-    d.stream_stopped(d.stream.id, true)
-    assert d.stream.session.is_none() && d.view.file.is_none()
+    assert d.shelf.follows_stream
+}
+
+test "a guest that was receiving the film receives the next one by itself" {
+    let d = guest_of(media_of("a", 10), "E1.mkv")
+    d.view.file = .Some("E1.mkv")
+    d.ask_for_stream()
+    d.stream.session = .Some(Holding { media: media_of("a", 10), digest: "d", stats: CacheStats {} })
+    d.view.stream = Telemetry { active: true, phase: .Streaming }
+    let id = d.stream.id
+    d.streams.clear()
     told(mut d, media_of("b", 20), "E2.mkv", 2, false)
+    d.stream_stopped(id, true)
+    assert d.shelf.follows_stream
+    d.follow_host()
+    assert d.streams.any { o => o is .Offer { reuse, .. } && !reuse }
+}
+
+test "the host ending the stream on the same film stops following" {
+    let d = guest_of(media_of("a", 10), "E1.mkv")
+    d.view.file = .Some("E1.mkv")
+    d.follow_stream()
+    d.stream.session = .Some(Holding { media: media_of("a", 10), digest: "d", stats: CacheStats {} })
+    d.stream_stopped(d.stream.id, true)
+    assert !d.shelf.follows_stream
+    assert d.stream.session.is_none() && d.view.file.is_none()
     d.follow_host()
     assert !d.view.stream.active
 }

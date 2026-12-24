@@ -15,6 +15,7 @@ pub struct ShelfFile {
     pub subtitle: Option<str> = .None
     pub identity: Option<Identity> = .None
     pub failed: bool = false
+    pub fails: u64 = 0
     pub wanted: Option<u64> = .None
 }
 
@@ -63,6 +64,22 @@ pub fn Shelf.local_files(s: Shelf) -> Vec<room.LocalFile> {
     out
 }
 
+pub fn Shelf.tally(s: Shelf) -> u64 {
+    let out: u64 = 17
+    for file in s.files {
+        out = out.wrapping_mul(1_000_003).wrapping_add(file.key)
+        out = out.wrapping_mul(1_000_003).wrapping_add(file.stamp.bytes)
+        out = out.wrapping_mul(1_000_003).wrapping_add(if file.failed { 1 } else { 0 })
+        out = out.wrapping_mul(1_000_003).wrapping_add(file.wanted ?? 0)
+        let known: u64 = match file.identity {
+            .Some(identity) => identity.media.bytes.wrapping_add(1),
+            .None => 0,
+        }
+        out = out.wrapping_mul(1_000_003).wrapping_add(known)
+    }
+    out.wrapping_mul(1_000_003).wrapping_add(s.files.len())
+}
+
 pub fn Shelf.reconsider(mut s: Shelf) {
     s.handled = .None
     s.stream_attempts = 0
@@ -75,6 +92,7 @@ pub fn Shelf.remember(mut s: Shelf, file: Identified) {
         s.files[at].identity = .Some(identity)
         s.files[at].stamp = file.stamp
         s.files[at].failed = false
+        s.files[at].fails = 0
     }
 }
 
@@ -121,10 +139,15 @@ pub fn Desk.next_file_to_hash(d: Desk) -> Option<u64> {
     }
 }
 
+priv fn playing_here(d: Desk) -> bool {
+    let status = d.view.player.status
+    status.loaded && !status.paused && !status.ended
+}
+
 priv fn hashing_pace(d: Desk) -> Pace {
     if d.view.loading { return .Paused }
-    if !d.view.connected { return .Full }
-    let .Some(state) = d.snapshot else { return .Full }
+    if !d.view.connected { return if playing_here(d) { .Gentle } else { .Full } }
+    let .Some(state) = d.snapshot else { return if playing_here(d) { .Gentle } else { .Full } }
     let switching = state.episodes is .Some(cursor) && cursor.switching
     let filling = state.host.buffering || (if d.view.role is .Host { d.host.session.any_buffering() } else { state.guest.buffering })
     if state.waiting_buffer || filling || state.transition.is_some() || switching { return .Paused }
@@ -166,6 +189,7 @@ pub fn Desk.hashed(mut d: Desk, id: u64, found: Option<Identified>) {
     let .Some(at) = d.shelf.at(job.key) else { return }
     d.shelf.files[at].failed = found.is_none()
     if found is .Some(file) {
+        d.shelf.files[at].fails = 0
         d.shelf.files[at].stamp = file.stamp
         d.shelf.files[at].identity = .Some(Identity { media: file.media.clone(), hashes: file.hashes.clone() })
     }

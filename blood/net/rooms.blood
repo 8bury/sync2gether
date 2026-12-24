@@ -284,6 +284,8 @@ pub fn Mode.tick(mut m: Mode, mut b: Base, now: f64) needs { std.sys.Net, std.sy
     }
 }
 
+pub fn Room.waker(mut r: Room) -> Option<std.sys.Waker> { r.base.socks.waker() }
+
 pub fn Room.pump(mut r: Room, timeout_ms: u64) -> Vec<News> needs { secure.Sodium, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Clock, std.sys.TlsRoots, peer.PeerName } {
     let origin = r.origin
     let events = r.base.socks.wait(timeout_ms) { clock_ms(origin) }

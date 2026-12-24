@@ -23,6 +23,27 @@ pub fn can_send_film(host: room.Presence) -> bool {
 
 priv const NEWS_MS: f64 = 5000.0
 
+pub const NOTICE_MS: f64 = 8000.0
+pub const LONG_NOTICE_MS: f64 = 15_000.0
+
+priv fn tell(mut d: Desk, text: str, secs: f64) {
+    d.view.notice = .Some(text.clone())
+    d.notice_seen = .Some(text.clone())
+    d.notice_until = d.now + secs
+}
+
+priv fn keep_notice(mut d: Desk) {
+    if d.view.notice != d.notice_seen {
+        d.notice_seen = d.view.notice.clone()
+        if d.notice_until <= d.now { d.notice_until = d.now + NOTICE_MS }
+    }
+    if d.view.notice.is_some() && d.now >= d.notice_until {
+        d.view.notice = .None
+        d.notice_seen = .None
+        d.notice_until = d.now
+    }
+}
+
 priv fn show_people(mut d: Desk, state: room.Snapshot) {
     let .Some(crowd) = state.crowd else { return }
     for each in room.people_news(d.view.people, crowd.people, crowd.you) {
@@ -67,25 +88,25 @@ priv fn show_state(mut d: Desk, state: room.Snapshot, clock: room.Clock) {
 }
 
 priv fn status_of(d: Desk) -> str {
-    let v = d.view.clone()
     let text = d.text().status
-    if v.role is .Local { return d.text().common.local_playback }
-    if !v.connected {
-        if v.role is .Host { return text.room_open }
-        return if v.waiting_approval { text.awaiting_host } else { text.connecting }
+    if d.view.role is .Local { return d.text().common.local_playback }
+    if !d.view.connected {
+        if d.view.role is .Host { return text.room_open }
+        return if d.view.waiting_approval { text.awaiting_host } else { text.connecting }
     }
-    if v.loading { return text.verifying }
-    if v.stream.phase is .Offering | .Connecting | .Probing { return text.stream_connecting }
-    if v.stream.phase is .Reconnecting || (v.peer_stream is .Some(peer) && peer.reconnecting) { return text.stream_reconnecting }
-    if v.buffering || v.peer_buffering || v.waiting_buffer { return text.loading }
-    if v.preparing { return text.preparing }
-    if v.scheduled { return text.scheduled }
-    if !v.matched && d.presence.media.is_some() && v.peer_ready { return text.different }
-    if !v.ready { return text.waiting }
-    if v.player.status.paused { text.paused } else { text.watching }
+    if d.view.loading { return text.verifying }
+    if d.view.stream.phase is .Offering | .Connecting | .Probing { return text.stream_connecting }
+    if d.view.stream.phase is .Reconnecting || (d.view.peer_stream is .Some(peer) && peer.reconnecting) { return text.stream_reconnecting }
+    if d.view.buffering || d.view.peer_buffering || d.view.waiting_buffer { return text.loading }
+    if d.view.preparing { return text.preparing }
+    if d.view.scheduled { return text.scheduled }
+    if !d.view.matched && d.presence.media.is_some() && d.view.peer_ready { return text.different }
+    if !d.view.ready { return text.waiting }
+    if d.view.player.status.paused { text.paused } else { text.watching }
 }
 
 pub fn Desk.refresh(mut d: Desk) {
+    keep_notice(mut d)
     if d.fatal_error is .Some(error) {
         d.view.error = .Some(error.clone())
         d.view.player.status.loaded = false
@@ -112,6 +133,7 @@ pub fn Desk.refresh(mut d: Desk) {
     let clock = if d.view.role is .Host { d.host.clock.clone() } else { d.guest.clock.clone() }
     d.view.rtt_ms = clock.rtt_ms
     if d.snapshot.clone() is .Some(state) { show_state(mut d, state, clock) }
-    d.view.episodes = d.episodes_view()
-    d.view.status = status_of(d)
+    keep_roster(mut d)
+    let status = status_of(d)
+    d.view.status = status
 }

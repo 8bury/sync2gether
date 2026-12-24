@@ -43,10 +43,10 @@ pub fn Desk.flush_host(mut d: Desk) {
             .Player(command) => order(mut d, command),
             .Notice(notice) => {
                 let text = d.text().errors
-                d.view.notice = .Some(match notice {
-                    .StartCancelled => text.start_cancelled,
-                    .StartTimeout => text.start_timeout,
-                })
+                match notice {
+                    .StartCancelled => tell(mut d, text.start_cancelled, LONG_NOTICE_MS),
+                    .StartTimeout => tell(mut d, text.start_timeout, LONG_NOTICE_MS),
+                }
             },
             .ClearNotice => d.view.notice = .None,
             .Disconnect { who } => {
@@ -124,10 +124,10 @@ pub fn Desk.flush_guest(mut d: Desk) {
             .Player(command) => order(mut d, command),
             .Notice(notice) => {
                 let text = d.text().errors
-                d.view.notice = .Some(match notice {
-                    .Reconnected => text.reconnected,
-                    .StartCancelled => text.start_cancelled,
-                })
+                match notice {
+                    .Reconnected => tell(mut d, text.reconnected, NOTICE_MS),
+                    .StartCancelled => tell(mut d, text.start_cancelled, LONG_NOTICE_MS),
+                }
             },
             .ClearNotice => d.view.notice = .None,
             .Disconnect => d.disconnected(),
@@ -186,12 +186,26 @@ pub fn fault_text(fault: PlayerFault, move text: words.PlayerErrors) -> str {
     }
 }
 
+priv fn player_healthy(status: room.PlayerStatus) -> bool { status.loaded && !status.blocked && !status.ended }
+
+priv fn note_fault(mut d: Desk, fault: PlayerFault, move text: words.PlayerErrors) {
+    let notice = fault_text(fault, text)
+    d.player_error = .Some(notice.clone())
+    d.view.error = .Some(notice)
+}
+
 priv fn note_player(mut d: Desk, news: PlayerNews) {
     let text = d.text().player_errors
     match news {
-        .Status { playing } => if playing.status.generation == d.generation { d.view.player = playing.clone() },
-        .Fault(fault) => d.view.error = .Some(fault_text(fault, text)),
-        .TrackRefused(fault) => d.view.error = .Some(fault_text(fault, text)),
+        .Status { playing } => {
+            if playing.status.generation == d.generation { d.view.player = playing.clone() }
+            if !player_healthy(playing.status) { return }
+            let healed = d.player_error.clone()
+            d.player_error = .None
+            if healed is .Some(fault) && d.view.error == .Some(fault) { d.view.error = .None }
+        },
+        .Fault(fault) => note_fault(mut d, fault, text),
+        .TrackRefused(fault) => note_fault(mut d, fault, text),
         .Gone(fault) => d.fatal_error = .Some(fault_text(fault, text)),
         _ => {},
     }

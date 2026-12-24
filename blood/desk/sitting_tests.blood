@@ -27,6 +27,7 @@ priv fn load_film(mut d: Desk, name: str) {
 priv fn plays(mut d: Desk, position: f64, ended: bool) {
     let status = room.PlayerStatus { generation: d.generation, loaded: true, paused: true, position, duration: 6000.0, ended, measured_ms: d.now }
     d.played(.Status { playing: Playing { status } })
+    d.refresh()
     d.heartbeat()
 }
 
@@ -88,7 +89,7 @@ test "leaving a film halfway keeps the minute and the people" {
     assert d.view.sittings.len() == 1
     let kept = d.view.sittings[0].clone()
     assert kept.name == "aurora.mkv" && kept.position == 754.0 && kept.people == ["Ana"] && kept.day == 20_100
-    assert d.files.any { job => job is .SaveSittings(all) && all.len() == 1 }
+    assert d.files.any { job => job is .SaveSittings { sittings: all, .. } && all.len() == 1 }
 }
 
 test "a film barely started or already over leaves nothing behind" {
@@ -154,6 +155,23 @@ test "a film that moved is asked for again and keeps the minute" {
     assert d.view.sittings.len() == 1 && d.view.sittings[0].files == ["/films/moved.mkv"]
 }
 
+test "a session whose files are all gone asks for the film that moved" {
+    let d = Desk.new(.En, 7)
+    d.use_sittings([sitting(3, "aurora.mkv", 4360.0)])
+    d.command(.ContinueSitting { id: 3, relay: RELAY })
+    d.filed(.Found { scan: last_search(d).0, wanted: .None, files: [] })
+    let (scan, source) = last_search(d)
+    assert source is .Moved(name) && name == "aurora.mkv"
+    assert d.view.choosing && d.view.role is .Local && d.view.error.is_none()
+    d.filed(.Found { scan, wanted: .None, files: [on_disk("aurora.mkv")] })
+    assert d.view.role is .Host && d.view.internet
+    load_film(mut d, "aurora.mkv")
+    d.player.clear()
+    plays(mut d, 0.0, false)
+    assert d.view.resumed_from == .Some(4360.0)
+    assert d.host.snapshot is .Some(state) && state.position == 4360.0
+}
+
 test "continuing a series keeps its order and its episode" {
     let d = Desk.new(.En, 7)
     d.use_sittings([Sitting { files: ["/films/e1.mkv", "/films/e2.mkv", "/films/e3.mkv"], at: 1, ..sitting(2, "e2.mkv", 300.0) }])
@@ -168,7 +186,7 @@ test "a session is removed from the list only when asked" {
     d.use_sittings([sitting(1, "a.mkv", 100.0), sitting(2, "b.mkv", 100.0)])
     d.command(.ForgetSitting(1))
     assert d.view.sittings.len() == 1 && d.view.sittings[0].id == 2
-    assert d.files.any { job => job is .SaveSittings(all) && all.len() == 1 }
+    assert d.files.any { job => job is .SaveSittings { sittings: all, .. } && all.len() == 1 }
 }
 
 test "a guest asks for the film as soon as the host has it" {

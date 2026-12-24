@@ -4,6 +4,7 @@ priv const DIAL_MS: f64 = 2000.0
 priv const SECURE_MS: f64 = 5000.0
 priv const RECV_CHUNK: u64 = 65_536
 priv const LISTENER: u64 = 0xffff_ffff
+priv const BELL: u64 = 0xffff_fffe
 
 pub enum Event {
     Open { id: u64 }
@@ -87,6 +88,8 @@ pub fn Sockets.new() -> Sockets needs { std.sys.Poll } fails { std.sys.IoError }
     let poller = std.sys.Poll.open()?
     Sockets { poller, seats: Vec.new_linear<Seat>(), serial: 0, listener: Wire.Absent, lookups: [], events: [], ready: [], roots: .None }
 }
+
+pub fn Sockets.waker(mut s: Sockets) -> Option<std.sys.Waker> { (try s.poller.waker(std.sys.Token { raw: BELL })).ok() }
 
 pub fn Sockets.trust(mut s: Sockets, move roots: tls.TrustStore) { s.roots = .Some(move roots) }
 
@@ -474,6 +477,7 @@ pub fn Sockets.wait(mut s: Sockets, timeout_ms: u64, now: || -> f64) -> Vec<Even
     let at = now()
     for event in ready {
         let id = event.token.raw
+        if id == BELL { continue }
         if id == LISTENER {
             accept(mut s)
             continue

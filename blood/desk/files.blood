@@ -108,7 +108,8 @@ priv fn another_film(d: Desk, media: room.Media) -> bool {
 
 priv fn finish(mut d: Desk, opening: Option<u64>, file: Identified) {
     if opening.is_none() && another_film(d, file.media) {
-        d.view.notice = .Some(d.text().lobby.other_file)
+        let text = d.text().lobby
+        tell(mut d, text.other_file, NOTICE_MS)
         return restore(mut d)
     }
     if !d.opened_file(opening, file) { return restore(mut d) }

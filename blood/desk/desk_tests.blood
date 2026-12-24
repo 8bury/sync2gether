@@ -90,6 +90,33 @@ test "a guest player error lasts until the player is healthy" {
     assert !d.guest.is_player_failed()
 }
 
+test "a player fault leaves the screen when the player is healthy again" {
+    let d = guest_with_film()
+    d.played(.Fault(.CannotPlay))
+    d.refresh()
+    assert d.view.error == .Some(d.text().player_errors.cannot_play)
+    d.played(.Status { playing: Playing { status: room.PlayerStatus { generation: 1, duration: 60.0, loaded: true } } })
+    d.refresh()
+    assert d.view.error.is_none()
+}
+
+test "a fault that never heals keeps its notice" {
+    let d = guest_with_film()
+    d.played(.Fault(.CannotPlay))
+    d.played(.Status { playing: Playing { status: room.PlayerStatus { generation: 1, duration: 60.0, loaded: true, blocked: true } } })
+    assert d.view.error.is_some()
+}
+
+test "a player fault does not clear an error that is not its own" {
+    let d = guest_with_film()
+    d.played(.TrackRefused(.Refused))
+    assert d.view.error.is_some()
+    d.view.error = .Some(d.text().errors.verify_failed)
+    d.played(.Status { playing: Playing { status: room.PlayerStatus { generation: 1, duration: 60.0, loaded: true } } })
+    d.refresh()
+    assert d.view.error == .Some(d.text().errors.verify_failed)
+}
+
 priv fn opening(watching: bool) -> Desk {
     let d = Desk.new(.En, 7)
     d.view.file = .Some("original.mkv")
@@ -251,6 +278,43 @@ test "a stream still being arranged times out alone" {
     d.check_serving()
     assert d.serving.map({ each => each.who }) == [2]
     assert d.view.notice == .Some(d.text().stream_errors.negotiation_timeout)
+}
+
+test "a notice goes away on its own" {
+    let d = hosting(1)
+    d.heard(.Message { who: 1, message: .WebStreamOffer(asked(10)), at: d.now })
+    d.now = NEGOTIATION_MS
+    d.check_serving()
+    assert d.view.notice.is_some()
+    d.refresh()
+    assert d.view.notice.is_some()
+    d.now = NEGOTIATION_MS + LONG_NOTICE_MS
+    d.refresh()
+    assert d.view.notice.is_none()
+}
+
+test "a notice that asks for action lasts longer" {
+    let d = in_room(.Guest)
+    d.heard(.WrongCode)
+    d.refresh()
+    d.now = NOTICE_MS + 1000.0
+    d.refresh()
+    assert d.view.notice == .Some(d.text().errors.wrong_code_attempt)
+    d.now = LONG_NOTICE_MS
+    d.refresh()
+    assert d.view.notice.is_none()
+}
+
+test "a notice set without a stated deadline still expires" {
+    let d = Desk.new(.En, 7)
+    d.view.notice = .Some("hello")
+    d.refresh()
+    d.now = NOTICE_MS - 1.0
+    d.refresh()
+    assert d.view.notice.is_some()
+    d.now = NOTICE_MS
+    d.refresh()
+    assert d.view.notice.is_none()
 }
 
 test "a peer that reached the end is shown as ended" {

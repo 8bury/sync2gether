@@ -32,6 +32,7 @@ const HOLE_JUMP_SECS = 1.5;
 const HOLE_EDGE_SECS = 0.25;
 const AHEAD_SEGMENTS = 64;
 const EMPTY_IN_A_ROW = 3;
+const WHOLE_SHARE = 0.6;
 
 export function mediaSourceCtor() {
   if (typeof window === "undefined") return null;
@@ -645,6 +646,7 @@ export class MseController {
         if (op) {
           if (op.type === "piece") {
             this.finishPiece(op.segIdx, false);
+            this.mend(op.segIdx);
           } else if (op.type === "segment") {
             this.queuedAppend.delete(op.segIdx);
           }
@@ -843,6 +845,24 @@ export class MseController {
     this.liveBroken.add(segment);
     this.appended.delete(segment);
     if (this.assembly?.kind === OP_MSE_SEGMENT && (this.assembly.index & 0x00ffffff) === segment) this.assembly.interrupted = true;
+  }
+
+  mend(segment) {
+    if (this.liveQueued.has(segment) || !this.appended.has(segment)) return;
+    if (this.heldShare(segment) < WHOLE_SHARE) this.appended.delete(segment);
+  }
+
+  heldShare(segment) {
+    const info = this.segments?.[segment];
+    if (!this.sourceBuffer || !info) return 0;
+    const from = info.startMs / 1000;
+    const to = from + Math.max(1, info.durationMs) / 1000;
+    const buffered = this.sourceBuffer.buffered;
+    let held = 0;
+    for (let i = 0; i < buffered.length; i++) {
+      held += Math.max(0, Math.min(to, buffered.end(i)) - Math.max(from, buffered.start(i)));
+    }
+    return held / (to - from);
   }
 
   dropPieces(segment) {

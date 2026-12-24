@@ -70,7 +70,16 @@ test "sound follows the exact grid of its packets unless there is a real gap" {
     assert [p.pts for p in out] == [0i64, 1024, 2048, 3072, 24_000]
     out.clear()
     put_sound(mut packets, track, 0, .Some(-1024), mut out)
-    assert [p.pts for p in out] == [-1024i64, 0, 1024, 2048, 3072]
+    assert [p.pts for p in out] == [0i64, 1024, 2048, 3072]
+}
+
+test "sound that ends before the film begins is left out, because Firefox drops the picture after a sound without length" {
+    let track = sound(1, .Aac, true)
+    let times: [i64; 5] = [-43, -21, -5, 16, 37]
+    let packets: Vec<remux.Packet> = [remux.Packet { track: 1, pts: at, data: [1] } for at in times]
+    let out: Vec<remux.Packet> = []
+    put_sound(mut packets, track, 0, .None, mut out)
+    assert [p.pts for p in out] == [-240i64, 784, 1808]
 }
 
 priv fn picture_mux() -> remux.MuxTrack {

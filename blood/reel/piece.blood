@@ -4,6 +4,7 @@ priv const VIDEO_RATE: u32 = 90_000
 pub const AAC_FRAME: i64 = 1024
 priv const WARM_UP_FRAMES: i64 = 2
 priv const EXTRA_FRAMES: i64 = 2
+priv const MOST_CLIPPED: i64 = AAC_FRAME / 4
 priv const SLACK_SECONDS: f64 = 0.015
 priv const LEAD_IN_SECONDS: f64 = 0.1
 priv const WAIT_SECONDS: u32 = 1
@@ -154,6 +155,7 @@ priv fn put_sound(mut sound: Vec<remux.Packet>, track: remux.Track, origin: i64,
         let at = track.time_base.convert(sound[i].pts - origin, rate)
         if expected is .Some(next) && (base.is_some() || (next - at).abs() <= blur) { at = next }
         expected = .Some(at + AAC_FRAME)
+        if at < -MOST_CLIPPED { continue }
         out.push(remux.Packet { track: 1, pts: at, duration: .Some(AAC_FRAME.to_u64()), key: true, data: std.mem.take(mut sound[i].data) })
     }
 }

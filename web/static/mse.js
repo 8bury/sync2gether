@@ -396,6 +396,7 @@ export class MseController {
         buf: new Uint8Array(frag.total),
         received: 0,
         scanned: 0,
+        interrupted: false,
       };
     }
     if (frag.offset !== this.assembly.received || frag.offset + frag.data.byteLength > this.assembly.buf.byteLength) {
@@ -408,8 +409,8 @@ export class MseController {
     this.appendPieces(this.assembly);
     if (this.assembly.received < this.assembly.buf.byteLength) return;
 
-    const { kind, index, buf: payload, scanned } = this.assembly;
-    const whole = scanned > 0 && scanned >= this.assembly.received;
+    const { kind, index, buf: payload, scanned, interrupted } = this.assembly;
+    const whole = !interrupted && scanned > 0 && scanned >= this.assembly.received;
     this.assembly = null;
     if (kind === OP_MSE_SEGMENT) {
       this.segmentArrived(index & 0x00ffffff, payload, whole);
@@ -621,8 +622,9 @@ export class MseController {
   }
 
   markStarted() {
-    if (this.started || this.closed || !this.opened) return;
-    if (this.bufferedAhead(this.playheadSeconds()) <= 0) return;
+    if (this.started || this.closed || !this.opened || !this.plan) return;
+    const cur = this.playheadSeconds();
+    if (this.bufferedAhead(cur) <= 0 && !this.isSegmentBuffered(this.plan.segment_at(cur))) return;
     this.started = true;
     this.ask();
   }
@@ -743,6 +745,7 @@ export class MseController {
       if (!this.dataReady(this.plan.segment_at(cur))) return;
       if (!this.ensureInit()) return;
     }
+    if (this.isAppendingLive()) return;
     if (!this.switchingAudioTrack && this.bufferedAhead(cur) >= this.aheadLimit(cur)) return;
     let base = this.plan.segment_at(cur);
     if (this.switchingAudioTrack && this.switchFromSegment > base && this.isSegmentBuffered(base)) {
@@ -799,11 +802,21 @@ export class MseController {
     return segment === base + 1 && this.isFed(base);
   }
 
+  isAppendingLive() {
+    const assembly = this.assembly;
+    return Boolean(assembly) && assembly.kind === OP_MSE_SEGMENT && assembly.scanned > 0
+      && !assembly.interrupted && this.liveSegment(assembly.index & 0x00ffffff);
+  }
+
   appendPieces(assembly) {
-    if (assembly.kind !== OP_MSE_SEGMENT || this.closed || !this.sourceBuffer) return;
+    if (assembly.kind !== OP_MSE_SEGMENT || assembly.interrupted || this.closed || !this.sourceBuffer) return;
     if (!this.streamingAllowed) return;
     const segment = assembly.index & 0x00ffffff;
-    if (!this.liveSegment(segment)) return;
+    if (!this.liveSegment(segment)) {
+      assembly.interrupted = assembly.scanned > 0;
+      return;
+    }
+    if (assembly.scanned === 0 && this.reading.size > 0) return;
     if (!this.ensureInit()) return;
     let at = assembly.scanned;
     while (true) {
@@ -823,9 +836,19 @@ export class MseController {
     } else {
       this.liveQueued.delete(segment);
     }
-    if (!broken) return;
+    if (broken) this.interruptLive(segment);
+  }
+
+  interruptLive(segment) {
     this.liveBroken.add(segment);
     this.appended.delete(segment);
+    if (this.assembly?.kind === OP_MSE_SEGMENT && (this.assembly.index & 0x00ffffff) === segment) this.assembly.interrupted = true;
+  }
+
+  dropPieces(segment) {
+    this.appendQueue = this.appendQueue.filter((op) => op.type !== "piece" || op.segIdx !== segment);
+    this.liveQueued.delete(segment);
+    this.interruptLive(segment);
   }
 
   readTrack(segment) {
@@ -945,7 +968,7 @@ export class MseController {
       if (piece) this.finishPiece(op.segIdx, true);
       if (this.recoverAppend(error, op, cur)) return;
       if (piece) {
-        this.pump();
+        this.dropPieces(op.segIdx);
         return;
       }
       this.fail("Não foi possível carregar o próximo trecho do vídeo no navegador.", true);
@@ -1108,6 +1131,7 @@ export class MseController {
       if (Math.abs(op.segIdx - base) > SEEK_KEEP_SEGMENTS) {
         this.queuedAppend.delete(op.segIdx);
         this.appended.delete(op.segIdx);
+        if (op.type === "piece") this.interruptLive(op.segIdx);
         continue;
       }
       kept.push(op);

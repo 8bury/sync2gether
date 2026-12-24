@@ -98,10 +98,13 @@ export class RemuxBridge {
   }
 
   submit(key, payload, priority, owner) {
-    const known = this.jobs.find((job) => job.key === key);
-    if (known) return new Promise((resolve, reject) => known.waiters.push({ resolve, reject }));
-    const job = { key, payload, priority, owner, waiters: [] };
-    const promise = new Promise((resolve, reject) => job.waiters.push({ resolve, reject }));
+    const known = this.current?.key === key ? this.current : this.jobs.find((job) => job.key === key);
+    if (known) {
+      known.priority = Math.min(known.priority, priority);
+      return new Promise((resolve, reject) => known.waiters.push({ owner, resolve, reject }));
+    }
+    const job = { key, payload, priority, waiters: [] };
+    const promise = new Promise((resolve, reject) => job.waiters.push({ owner, resolve, reject }));
     this.jobs.push(job);
     this.drain();
     return promise;
@@ -131,15 +134,12 @@ export class RemuxBridge {
   }
 
   forget(owner) {
-    const kept = [];
-    for (const job of this.jobs) {
-      if (job.owner !== owner) {
-        kept.push(job);
-        continue;
-      }
-      this.settle(job, "Remux cancelado.", null);
-    }
-    this.jobs = kept;
+    this.jobs = this.jobs.filter((job) => {
+      const gone = job.waiters.filter((waiter) => waiter.owner === owner);
+      job.waiters = job.waiters.filter((waiter) => waiter.owner !== owner);
+      for (const waiter of gone) waiter.reject("Remux cancelado.");
+      return job.waiters.length > 0;
+    });
   }
 
   setCacheLimit(limit) {
@@ -360,7 +360,10 @@ class HostStreamSession {
         this.owner.fail(this, "O convidado enviou um pedido de streaming inválido.");
         return;
       }
-      if (this.server.take_cancel()) this.generation += 1;
+      if (this.server.take_cancel()) {
+        this.generation += 1;
+        this.owner.remux?.forget?.(this);
+      }
       this.pump();
     };
     dc.onclose = () => {

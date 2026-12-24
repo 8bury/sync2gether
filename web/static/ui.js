@@ -81,7 +81,7 @@ export function speedText(bps) {
 
 export const RTC_LABEL = "sync2gether-stream";
 export const ICE_SERVERS = [{ urls: ["stun:stun.cloudflare.com:3478", "stun:stun.l.google.com:19302"] }];
-const SRLFX_WAIT_MS = 100;
+const PUBLIC_ADDRESS_WAIT_MS = 100;
 const GATHER_LIMIT_MS = 2000;
 
 export function hex(bytes) {
@@ -98,7 +98,6 @@ export function waitIceGathered(pc, timeoutMs, onAbort) {
   const limit = Math.min(Number(timeoutMs) || GATHER_LIMIT_MS, GATHER_LIMIT_MS);
   return new Promise((resolve) => {
     let done = false;
-    let relays = 0;
     let afterFirst = null;
     const finish = () => {
       if (done) return;
@@ -116,10 +115,8 @@ export function waitIceGathered(pc, timeoutMs, onAbort) {
     };
     const onCandidate = (event) => {
       const candidate = event && event.candidate;
-      if (!candidate || candidate.type !== "srflx") return;
-      relays += 1;
-      if (relays > 1 || afterFirst !== null) return;
-      afterFirst = setTimeout(finish, SRLFX_WAIT_MS);
+      if (!candidate || candidate.type !== "srflx" || afterFirst !== null) return;
+      afterFirst = setTimeout(finish, PUBLIC_ADDRESS_WAIT_MS);
     };
     const timer = setTimeout(finish, limit);
     pc.addEventListener("icegatheringstatechange", onState);

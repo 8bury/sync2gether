@@ -206,34 +206,28 @@ priv fn share(total: u64, part: u64, whole: u64) -> u64 {
 
 pub fn Plan.progress(p: Plan, total_bytes: u64, transfer_bps: u64, reconnecting: bool) -> room.StreamProgress {
     let stored_ms: u64 = 0
-    let stored_bytes: u64 = 0
     let ranges: Vec<room.CachedRange> = []
     for i in 0..p.len() {
-        if p.stored[i] is .None { continue }
+        if p.stored[i].is_none() { continue }
         let info = p.segments[i]
         let length = info.duration_ms.to_u64()
         stored_ms += length
-        stored_bytes += p.stored[i] ?? 0
         let start = std.num.min(info.start_ms * RANGE_BUCKETS / p.total_ms, 999)
         let end = ((info.start_ms + length) * RANGE_BUCKETS + p.total_ms - 1) / p.total_ms
         add_range(mut ranges, start, std.num.min(std.num.max(end, start + 1), RANGE_BUCKETS))
     }
     let ahead_ms: u64 = 0
-    let ahead_bytes: u64 = 0
     let next = p.playhead
     while p.is_stored(next) {
         ahead_ms += p.length(next)
-        ahead_bytes += p.stored[next] ?? 0
         next += 1
     }
-    let cached = if stored_bytes > 0 { std.num.min(stored_bytes, total_bytes) } else { share(total_bytes, stored_ms, p.total_ms) }
-    let ahead = if ahead_bytes > 0 { std.num.min(ahead_bytes, total_bytes) } else { share(total_bytes, ahead_ms, p.total_ms) }
     room.StreamProgress {
-        cached_bytes: cached,
+        cached_bytes: share(total_bytes, stored_ms, p.total_ms),
         total_bytes,
         transfer_bps,
         link_bps: .None,
-        buffered_ahead_bytes: ahead,
+        buffered_ahead_bytes: share(total_bytes, ahead_ms, p.total_ms),
         reconnecting,
         complete: p.complete(),
         cached_ranges: move ranges,

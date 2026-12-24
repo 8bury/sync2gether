@@ -3,7 +3,6 @@ namespace page
 pub const READ_WINDOW: u64 = 2 * 1024 * 1024
 priv const MAX_RETRIES: u64 = 4
 priv const MIN_CHUNKS: u64 = 8
-priv const MAX_CANCELLED: u64 = 8
 
 @derive(Copy, Eq, Show)
 pub enum FetchError {
@@ -267,6 +266,7 @@ priv fn Fetcher.table_fragment(mut f: Fetcher, fragment: room.data.Fragment) {
 
 priv fn Fetcher.chunk_fragment(mut f: Fetcher, index: u64, fragment: room.data.Fragment) {
     if !f.wait(index) { return }
+    if !f.cancelled.contains(index) { f.cancelled.clear() }
     if !fragment.ok {
         f.cancelled.retain { each => each != index }
         f.in_flight.retain { each => each != index }
@@ -375,9 +375,7 @@ priv fn Fetcher.need(mut f: Fetcher, index: u64) {
     let flights = f.in_flight.map { each => each.to_u32() }
     if room.pace.must_jump(flights, .Some(index.to_u32())) {
         f.outgoing.push(.Cancel)
-        f.keep_cancelled()
-        f.in_flight.clear()
-        f.assembly = .None
+        f.cancelled = std.mem.take(mut f.in_flight)
     }
     f.schedule()
 }
@@ -410,15 +408,6 @@ priv fn Fetcher.schedule(mut f: Fetcher) {
 
 priv fn Fetcher.wait(f: Fetcher, index: u64) -> bool {
     f.in_flight.contains(index) || f.cancelled.contains(index)
-}
-
-priv fn Fetcher.keep_cancelled(mut f: Fetcher) {
-    f.cancelled.clear()
-    for each in f.in_flight {
-        if f.slots[each].data.is_some() { continue }
-        f.cancelled.push(each)
-    }
-    while f.cancelled.len() > MAX_CANCELLED { f.cancelled.drop_front(1) }
 }
 
 pub fn Fetcher.ahead_bytes(f: Fetcher) -> u64 {

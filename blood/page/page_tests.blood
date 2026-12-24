@@ -139,16 +139,15 @@ test "a segment that cannot be prepared becomes a hole" {
     assert !p.is_skipped(0) && p.next_requests() == [0, 1, 2]
 }
 
-test "the bytes already stored are the ones reported" {
+test "the share reported follows the film and not the size of each part" {
     let p = plan(100, std.u64.MAX)?
     let _ = p.received(0, 3_000_000)
     let _ = p.received(1, 1_000_000)
     let progress = p.progress(9_000_000, 0, false)
-    assert progress.cached_bytes == 4_000_000
-    assert progress.buffered_ahead_bytes == 4_000_000
+    assert progress.cached_bytes == 180_000 && progress.buffered_ahead_bytes == 180_000
     p.set_playhead(8.0)
     let later = p.progress(9_000_000, 0, false)
-    assert later.cached_bytes == 4_000_000 && later.buffered_ahead_bytes == 0
+    assert later.cached_bytes == 180_000 && later.buffered_ahead_bytes == 0
 }
 
 test "shrinking the budget drops what was watched first" {
@@ -280,6 +279,27 @@ test "a far seek cancels what was coming" {
     assert asked[0] == room.data.Request.Cancel && asked[1] == room.data.Request.Chunk(35)
 }
 
+test "what a jump cancelled still counts when it arrives and is asked for again when it does not" {
+    let s = source(CHUNK * 40)
+    let f = fetcher(s, 64)
+    answer(mut f, s, .None)
+    assert f.read(0, 10).is_none()
+    let before = f.take_requests()
+    assert before.contains(room.data.Request.Chunk(0)) && before.contains(room.data.Request.Chunk(1))
+    deliver_item(mut f, .Chunk(0), s.data.slice(0, CHUNK))
+    let half = s.data.slice(CHUNK, CHUNK * 2)
+    f.on_message(room.data.fragment(.Chunk(1), half, 0))
+    assert f.read(CHUNK * 35, CHUNK * 35 + 10).is_none()
+    let _ = f.take_requests()
+    for piece in 1..room.data.fragment_count(half.len()) { f.on_message(room.data.fragment(.Chunk(1), half, piece)) }
+    assert f.chunk(1) == .Some(half)
+    assert !f.cancelled.is_empty()
+    deliver_item(mut f, .Chunk(35), s.data.slice(CHUNK * 35, CHUNK * 36))
+    assert f.cancelled.is_empty()
+    assert f.read(0, 10).is_some()
+    assert f.take_requests().contains(room.data.Request.Chunk(2))
+}
+
 test "damaged chunks and tables are retried and then given up" {
     let s = source(CHUNK * 4)
     let f = fetcher(s, 16)
@@ -292,11 +312,11 @@ test "damaged chunks and tables are retried and then given up" {
     answer(mut wrong, s, .None)
     assert !wrong.ready() && wrong.error() == .Some(.WrongTable)
 
-    let broken = Fetcher.new(1 << 24, CHUNK.to_u32(), std.text.repeat("0", 64), 0)
-    let second = room.data.fragment(.HashTable, Vec.zeroed_u8(40_000), 1)
+    let broken = Fetcher.new(CHUNK * 4, CHUNK.to_u32(), std.text.repeat("0", 64), 0)
+    let huge = room.data.fragment(.HashTable, Vec.zeroed_u8(40_000), 0)
     for attempt in 1..=MAX_RETRIES {
         let _ = broken.take_requests()
-        broken.on_message(second)
+        broken.on_message(huge)
         assert broken.error().is_some() == (attempt == MAX_RETRIES)
     }
 }

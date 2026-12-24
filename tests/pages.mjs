@@ -214,6 +214,10 @@ async function scenario() {
     await until("fim da transmissão", () => host.seen.some((c) => c.kind === "stream_stop"));
     load(guest);
     await until("prontos de novo", settled);
+    host.act("play");
+    await until("tocando antes da queda", () => guest.view().watching && host.view().playing && guest.view().playing && !guest.player.paused);
+    host.act("pause");
+    await until("pausa antes da queda", stopped);
 
     guest.sockets.get("it").close();
     await until("queda", () => !guest.view().connected);

@@ -83,6 +83,7 @@
  [
   "prontos guest",
   {
+   "blinking": false,
    "blocked": false,
    "buffered_until": 5400,
    "buffering": false,
@@ -224,6 +225,7 @@
  [
   "tocando guest",
   {
+   "blinking": false,
    "blocked": false,
    "buffered_until": 5400,
    "buffering": false,
@@ -365,6 +367,7 @@
  [
   "pausado guest",
   {
+   "blinking": false,
    "blocked": false,
    "buffered_until": 5400,
    "buffering": false,
@@ -506,6 +509,7 @@
  [
   "salto guest",
   {
+   "blinking": false,
    "blocked": false,
    "buffered_until": 5400,
    "buffering": false,
@@ -696,6 +700,7 @@
  [
   "transmitindo guest",
   {
+   "blinking": false,
    "blocked": false,
    "buffered_until": 5400,
    "buffering": false,
@@ -803,8 +808,8 @@
    "me": 0,
    "notice": null,
    "paused": true,
-   "paused_by": "Guest",
-   "paused_name": "Beto no Chrome",
+   "paused_by": "Host",
+   "paused_name": null,
    "peer": "Beto no Chrome",
    "peer_left": false,
    "people": [
@@ -837,6 +842,7 @@
  [
   "voltou guest",
   {
+   "blinking": false,
    "blocked": false,
    "buffered_until": 5400,
    "buffering": false,
@@ -870,8 +876,8 @@
    "mismatch": false,
    "notice": "Conexão restabelecida. Aperte reproduzir para continuar.",
    "paused": true,
-   "paused_by": "Guest",
-   "paused_name": null,
+   "paused_by": "Host",
+   "paused_name": "Ana no Firefox",
    "peer": "Ana no Firefox",
    "peer_left": false,
    "people": [
@@ -978,6 +984,7 @@
  [
   "tocando de novo guest",
   {
+   "blinking": false,
    "blocked": false,
    "buffered_until": 5400,
    "buffering": false,
@@ -1086,7 +1093,13 @@
    "paused_name": null,
    "peer": null,
    "peer_left": false,
-   "people": [],
+   "people": [
+    {
+     "id": 0,
+     "name": "Ana no Firefox",
+     "mood": "here"
+    }
+   ],
    "playing": true,
    "position": "number",
    "preparing": false,
@@ -1105,6 +1118,7 @@
  [
   "fim guest",
   {
+   "blinking": false,
    "blocked": false,
    "buffered_until": 5400,
    "buffering": false,

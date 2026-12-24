@@ -192,14 +192,15 @@ pub struct Assembly {
     priv item: Item
     priv total: Option<u32>
     priv buffer: Vec<u8>
+    priv done: bool = false
 }
 
-pub fn Assembly.new(item: Item) -> Assembly { Assembly { item, total: .None, buffer: [] } }
+pub fn Assembly.new(item: Item) -> Assembly { Assembly { item, total: .None, buffer: [], done: false } }
 
 pub fn Assembly.item(a: Assembly) -> Item { a.item }
 
 pub fn Assembly.push(mut a: Assembly, fragment: Fragment, max: u64) -> Option<Vec<u8>> fails { Error } {
-    if fragment.item != a.item || fragment.total > max || fragment.offset != a.buffer.len() { fail .OutOfOrder }
+    if a.done || fragment.item != a.item || fragment.total > max || fragment.offset != a.buffer.len() { fail .OutOfOrder }
     if fragment.total != (a.total ?? fragment.total) { fail .OutOfOrder }
     if a.buffer.len() + fragment.data.len() > fragment.total { fail .OutOfOrder }
     if a.total.is_none() {
@@ -208,5 +209,6 @@ pub fn Assembly.push(mut a: Assembly, fragment: Fragment, max: u64) -> Option<Ve
     }
     a.buffer.push_bytes(fragment.data)
     if a.buffer.len() < fragment.total { return .None }
+    a.done = true
     .Some(std.mem.take(mut a.buffer))
 }

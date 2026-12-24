@@ -75,6 +75,7 @@ const app = {
   hostLocalMse: null,
   refused: null,
   hostEnded: false,
+  hostHidden: false,
   lastActivity: 0,
   controlsVisible: true,
   popoverOpen: false,
@@ -913,6 +914,7 @@ function freshRoom() {
   app.pendingSeek = null;
   app.toast = null;
   app.refused = null;
+  app.hostHidden = false;
   setNotice(null);
 }
 
@@ -1389,10 +1391,15 @@ export function showEnded(title, text) {
 
 function noteActivity() {
   app.lastActivity = now();
+  app.hostHidden = false;
   if (!app.controlsVisible) {
     app.controlsVisible = true;
     document.body.classList.remove("controls-hidden");
   }
+}
+
+function hiddenHint() {
+  return app.hostHidden ? "Esta aba ficou escondida. O filme sai dela: deixe-a à vista para ninguém travar." : null;
 }
 
 function updateControlsVisibility(view) {
@@ -1531,7 +1538,7 @@ export function renderRoom(view, over = filmOver(view)) {
       wantStream: app.wantStream,
       checking: Boolean(app.hashWorker) && (isHost || !app.stream),
       refused: app.refused,
-      notice: app.notice,
+      notice: app.notice || hiddenHint(),
       over,
       invited: app.invited && !copied,
       resumedFrom: app.resumedFrom,
@@ -1555,7 +1562,7 @@ function renderPanel(view, { isHost, film, receiving }) {
 }
 
 function renderBanner(view) {
-  const banner = bannerState(view, app.notice, app.toast);
+  const banner = bannerState(view, app.notice, app.toast, hiddenHint());
   $("video-notice").hidden = !banner;
   $("notice").textContent = banner?.text || "";
   if (!banner) return;
@@ -2157,7 +2164,7 @@ export function bindEvents() {
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) {
       if (app.role === "host" && hostStream.active()) {
-        setNotice("Esta aba ficou escondida. O filme sai dela: deixe-a à vista para ninguém travar.", NOTICE_MS);
+        app.hostHidden = true;
         render(true);
       }
       return;

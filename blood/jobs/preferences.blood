@@ -7,25 +7,55 @@ pub fn config_dir() -> Option<str> needs { std.sys.Env } {
 }
 
 @derive(std.Json)
-priv struct Saved { language: Option<str> = .None }
-
-pub fn language_of(text: str) -> Option<words.Language> {
-    let saved = std.json.decode<Saved>(text) catch { _ => return .None }
-    let tag = saved.language ?? ""
-    for language in words.LANGUAGES {
-        if language.tag() == tag { return .Some(language) }
-    }
-    .None
+priv struct Saved {
+    language: Option<str> = .None
+    @std.Json(omit_empty: true) name: Option<str> = .None
 }
 
-pub fn load_language(dir: str) -> Option<words.Language> needs { std.sys.Fs } {
-    language_of(std.sys.Fs.read_text("${dir}/preferences.json") catch { _ => return .None })
+@derive(Eq)
+pub struct Preferences {
+    pub language: Option<words.Language> = .None
+    pub name: Option<str> = .None
 }
 
-pub fn save_language(dir: str, language: words.Language) needs { std.sys.Fs } fails { std.sys.IoError } {
+pub fn preferences_of(text: str) -> Preferences {
+    let saved = std.json.decode<Saved>(text) catch { _ => return Preferences {} }
+    let name = room.person_name(saved.name ?? "")
+    let found = Preferences { name: if name.is_empty() { .None } else { .Some(name) } }
+    for language in words.LANGUAGES { if language.tag() == (saved.language ?? "") { found.language = .Some(language) } }
+    found
+}
+
+pub fn load_preferences(dir: str) -> Preferences needs { std.sys.Fs } {
+    preferences_of(std.sys.Fs.read_text("${dir}/preferences.json") catch { _ => return Preferences {} })
+}
+
+pub fn save_preferences(dir: str, language: words.Language, name: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     std.sys.Fs.make_dir_all(dir)?
-    let text = "{\n  \"language\": \"${language.tag()}\"\n}"
-    std.sys.Fs.write_atomic("${dir}/preferences.json", std.bytes.of_str(text))?
+    let saved = Saved { language: .Some(language.tag()), name: if name.is_empty() { .None } else { .Some(name.clone()) } }
+    std.sys.Fs.write_atomic("${dir}/preferences.json", std.bytes.of_str(std.json.encode(saved)))?
+}
+
+priv fn capitalized(name: str) -> str {
+    if name.is_empty() || !std.text.is_ascii_lower(name.byte(0)) { return name.clone() }
+    let first = std.text.ascii_upper_str(name[..1].clone())
+    let rest = name[1..].clone()
+    "$first$rest"
+}
+
+pub fn name_in(passwd: str, user: str) -> str {
+    for line in passwd.lines() {
+        let fields = line.split(":")
+        if fields.len() < 5 || fields[0] != user { continue }
+        let known = room.person_name(fields[4].split(",")[0])
+        if !known.is_empty() { return capitalized(known) }
+    }
+    capitalized(room.person_name(user))
+}
+
+pub fn system_name() -> str needs { std.sys.Env, std.sys.Fs } {
+    let user = std.sys.Env.var_non_empty("USER") ?? std.sys.Env.var_non_empty("USERNAME") ?? ""
+    name_in(std.sys.Fs.read_text("/etc/passwd") ?? "", user)
 }
 
 pub fn cache_dir() -> str needs { std.sys.Env } {

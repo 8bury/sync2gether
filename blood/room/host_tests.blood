@@ -45,14 +45,14 @@ priv fn ready_host(now: f64, web_guest: bool) -> Host {
     h.set_generation(1)
     h.presence.media = host_film()
     h.player_status(playing(now, 0.0, true), now)
-    h.on_connected(now)
+    h.on_connected(1, "Ana", now)
     let _ = h.take_outputs()
-    h.receive_message(.Presence(guest_presence(web_guest)), now, now)
+    h.receive_message(1, .Presence(guest_presence(web_guest)), now, now)
     let token = host_token(mut h)
     if token != 0 {
         let wire = wire_id(h)
         h.player_prepared(token, now + 10.0)
-        h.receive_message(.Prepared(wire), now + 20.0, now + 20.0)
+        h.receive_message(1, .Prepared(wire), now + 20.0, now + 20.0)
         let _ = h.take_outputs()
     }
     h
@@ -61,12 +61,12 @@ priv fn ready_host(now: f64, web_guest: bool) -> Host {
 priv struct Started { token: u64, wire: u64, at: f64 }
 
 priv fn schedule(mut h: Host, now: f64) -> Started {
-    h.control(.Play, .Host, now)
+    h.control(.Play, 0, now)
     let token = host_token(mut h)
     let wire = wire_id(h)
     h.player_prepared(token, now + 10.0)
-    h.receive_message(.Prepared(wire), now + 20.0, now + 20.0)
-    h.receive_message(.Armed(wire), now + 40.0, now + 40.0)
+    h.receive_message(1, .Prepared(wire), now + 20.0, now + 20.0)
+    h.receive_message(1, .Armed(wire), now + 40.0, now + 40.0)
     Started { token, wire, at: h.driver.scheduled_start_ms ?? -1.0 }
 }
 
@@ -80,11 +80,10 @@ test "approval accept reject and finish lifecycle" {
     assert h.pending_approval.is_none()
 
     let watching = ready_host(0.0, false)
-    watching.control(.Play, .Host, 100.0)
+    watching.control(.Play, 0, 100.0)
     assert watching.watching.watching
     watching.request_approval(2, "Bob")
     assert watching.approve(2, true) == .Some(ApprovalDecision { id: 2, name: "Bob", accepted: true })
-    assert !watching.watching.watching
     watching.request_approval(3, "Carol")
     assert !watching.approval_finished(99)
     assert watching.approval_finished(3)
@@ -94,7 +93,7 @@ test "approval accept reject and finish lifecycle" {
 test "host prepares arms and starts on schedule" {
     let h = ready_host(0.0, false)
     assert is_paused(h) && wire_id(h) == 0
-    h.receive_message(.Request(.Play), 100.0, 100.0)
+    h.receive_message(1, .Request(.Play), 100.0, 100.0)
     let outputs = h.take_outputs()
     let token: u64 = 0
     for o in outputs {
@@ -102,13 +101,13 @@ test "host prepares arms and starts on schedule" {
     }
     let wire = wire_id(h)
     assert token != 0 && wire != 0
-    assert outputs.any { o => o is .Send(.State(_)) }
+    assert outputs.any { o => o is .Send { message: .State(_), .. } }
     h.player_prepared(token, 110.0)
     let _ = h.take_outputs()
-    h.receive_message(.Prepared(wire), 120.0, 120.0)
+    h.receive_message(1, .Prepared(wire), 120.0, 120.0)
     assert h.snapshot is .Some(s) && s.transition is .Some(t) && t.start_at_ms == .Some(470.0)
     assert !h.take_outputs().any({ o => o is .Player(.Schedule { .. }) })
-    h.receive_message(.Armed(wire), 140.0, 140.0)
+    h.receive_message(1, .Armed(wire), 140.0, 140.0)
     assert h.take_outputs().any { o => o is .Player(.Schedule { token: t, at_ms }) && t == token && at_ms == 470.0 }
     assert h.driver.scheduled_start_ms == .Some(470.0)
     h.player_started(token, 470.0, 470.0)
@@ -120,7 +119,7 @@ test "host prepares arms and starts on schedule" {
 
 test "a prepare timeout cancels and notifies" {
     let h = ready_host(0.0, false)
-    h.control(.Play, .Host, 100.0)
+    h.control(.Play, 0, 100.0)
     let _ = h.take_outputs()
     let late = 100.0 + PREPARE_TIMEOUT_MS
     h.player_status(playing(late, 0.0, true), late)
@@ -136,17 +135,17 @@ test "host buffering pauses and resumes after stability" {
     assert !is_paused(h)
 
     h.player_status(playing(start + 50.0, 0.05, false), start + 50.0)
-    h.receive_message(.Presence(Presence { buffering: true, blocked: true, ..guest_presence(false) }), start + 50.0, start + 50.0)
+    h.receive_message(1, .Presence(Presence { buffering: true, blocked: true, ..guest_presence(false) }), start + 50.0, start + 50.0)
     assert !is_paused(h)
     let lasting = start + 50.0 + BUFFER_DEBOUNCE_MS
     h.player_status(playing(lasting, 0.4, false), lasting)
-    h.receive_message(.Presence(Presence { buffering: true, blocked: true, ..guest_presence(false) }), lasting, lasting)
+    h.receive_message(1, .Presence(Presence { buffering: true, blocked: true, ..guest_presence(false) }), lasting, lasting)
     assert is_paused(h) && is_waiting(h)
     assert !has_notice(h.take_outputs(), .StartTimeout)
 
     let clear = lasting + 200.0
     h.player_status(playing(clear, 0.05, true), clear)
-    h.receive_message(.Presence(guest_presence(false)), clear, clear)
+    h.receive_message(1, .Presence(guest_presence(false)), clear, clear)
     let _ = h.take_outputs()
     assert is_waiting(h)
 
@@ -160,7 +159,7 @@ test "host buffering pauses and resumes after stability" {
     assert h.presence.buffering
     h.player_status(PlayerStatus { buffering: false, measured_ms: resume + 20.0, ..stalled }, resume + 20.0)
     assert h.presence.buffering
-    h.control(.Play, .Host, resume + 30.0)
+    h.control(.Play, 0, resume + 30.0)
     assert !h.presence.buffering
 }
 
@@ -231,54 +230,52 @@ test "a player error keeps the host unready until a healthy status arrives" {
 
 test "host disconnect and peer left pause and reset state" {
     let h = ready_host(0.0, false)
-    h.control(.Play, .Host, 100.0)
+    h.control(.Play, 0, 100.0)
     let _ = h.take_outputs()
     assert h.watching.watching
-    h.on_disconnected(200.0)
+    h.on_disconnected(1, 200.0)
     assert !h.is_connected()
-    assert h.snapshot.is_none()
+    assert is_waiting(h)
     assert h.driver.scheduled_start_ms.is_none()
     assert h.watching.watching
     assert h.take_outputs().any { o => o is .Player(.Pause(true)) }
-    h.on_connected(300.0)
+    h.on_connected(1, "Ana", 300.0)
     assert h.is_connected()
-    assert !has_notice(h.take_outputs(), .Reconnected)
     assert is_waiting(h)
-    h.control(.Pause, .Host, 350.0)
-    h.on_disconnected(360.0)
-    h.on_connected(370.0)
-    assert has_notice(h.take_outputs(), .Reconnected)
+    h.control(.Pause, 0, 350.0)
+    h.on_disconnected(1, 360.0)
+    h.on_connected(1, "Ana", 370.0)
     assert !is_waiting(h)
-    h.on_peer_left(400.0)
+    h.on_peer_left(1, 400.0)
     assert !h.is_connected() && h.peer_left()
 }
 
 test "ping is answered with host timestamps and an unexpected message disconnects" {
     let h = ready_host(0.0, false)
-    h.receive_message(.Ping(123.5), 500.0, 502.0)
+    h.receive_message(1, .Ping(123.5), 500.0, 502.0)
     assert h.take_outputs().any { o =>
-        o is .Send(.Pong { sent_ms, received_ms, sent_host_ms }) && sent_ms == 123.5 && received_ms == 500.0 && sent_host_ms == 502.0
+        o is .Send { message: .Pong { sent_ms, received_ms, sent_host_ms }, .. } && sent_ms == 123.5 && received_ms == 500.0 && sent_host_ms == 502.0
     }
-    h.receive_message(.Pong { sent_ms: 1.0, received_ms: 2.0, sent_host_ms: 3.0 }, 600.0, 600.0)
+    h.receive_message(1, .Pong { sent_ms: 1.0, received_ms: 2.0, sent_host_ms: 3.0 }, 600.0, 600.0)
     assert !h.is_connected()
-    assert h.take_outputs().any { o => o is .Disconnect }
+    assert h.take_outputs().any { o => o is .Disconnect(_) }
 }
 
 test "an older desktop guest is outdated only after announcing itself" {
     let h = Host.new(0.0, 0.0)
     assert h.presence.can_negotiate_stream()
-    h.on_connected(0.0)
+    h.on_connected(1, "Ana", 0.0)
     assert !h.guest_outdated()
-    h.receive_message(.Presence(guest_presence(false)), 10.0, 10.0)
+    h.receive_message(1, .Presence(guest_presence(false)), 10.0, 10.0)
     assert h.guest_outdated()
-    h.receive_message(.StreamRequest, 20.0, 20.0)
+    h.receive_message(1, .StreamRequest, 20.0, 20.0)
     assert h.is_connected()
-    h.receive_message(.Presence(guest_presence(true)), 10.0, 10.0)
+    h.receive_message(1, .Presence(guest_presence(true)), 10.0, 10.0)
     assert !h.guest_outdated()
-    h.receive_message(.Presence(Presence { webrtc_stream: true, ..guest_presence(false) }), 10.0, 10.0)
+    h.receive_message(1, .Presence(Presence { webrtc_stream: true, ..guest_presence(false) }), 10.0, 10.0)
     assert !h.guest_outdated()
-    h.receive_message(.Presence(guest_presence(false)), 10.0, 10.0)
-    h.on_disconnected(30.0)
+    h.receive_message(1, .Presence(guest_presence(false)), 10.0, 10.0)
+    h.on_disconnected(1, 30.0)
     assert !h.guest_outdated()
 }
 
@@ -286,39 +283,39 @@ test "subtitles only go to guests that take them and web streams to both" {
     let h = ready_host(0.0, false)
     let sdp = "v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\na=fingerprint:sha-256 AA:BB\r\n"
     let chunk = SubtitleChunk { id: 1, name: "sub.vtt", index: 0, total: 1, data: "WEBVTT\n" }
-    assert !h.guest_is_web()
-    assert !h.can_send(.SubtitleChunk(chunk.clone()))
-    assert !h.can_send(.SubtitleClear)
-    assert !h.can_send(.SubtitleFailed(0))
-    assert h.can_send(.StreamRequest)
-    h.receive_message(.SubtitleRequest(0), 100.0, 100.0)
-    h.receive_message(.WebStreamOffer(WebStreamOffer { id: 7, sdp: sdp.clone() }), 100.0, 100.0)
+    assert !h.guest_is_web(1)
+    assert !h.can_send(1, .SubtitleChunk(chunk.clone()))
+    assert !h.can_send(1, .SubtitleClear)
+    assert !h.can_send(1, .SubtitleFailed(0))
+    assert h.can_send(1, .StreamRequest)
+    h.receive_message(1, .SubtitleRequest(0), 100.0, 100.0)
+    h.receive_message(1, .WebStreamOffer(WebStreamOffer { id: 7, sdp: sdp.clone() }), 100.0, 100.0)
     let outputs = h.take_outputs()
     assert h.is_connected()
-    assert !outputs.any({ o => o is .SubtitleRequest(_) })
-    assert outputs.any { o => o is .WebStreamOffer(offer) && offer.id == 7 }
+    assert !outputs.any({ o => o is .SubtitleRequest { track: _, .. } })
+    assert outputs.any { o => o is .WebStreamOffer { offer, .. } && offer.id == 7 }
 
-    h.receive_message(.Presence(Presence { subtitles: true, ..Presence.empty() }), 120.0, 120.0)
-    assert !h.guest_is_web()
-    assert h.can_send(.SubtitleChunk(chunk.clone()))
-    assert h.can_send(.SubtitleClear)
-    assert h.can_send(.SubtitleFailed(0))
-    assert h.take_outputs().any { o => o is .WebGuestJoined }
-    h.receive_message(.Presence(Presence.empty()), 130.0, 130.0)
+    h.receive_message(1, .Presence(Presence { subtitles: true, ..Presence.empty() }), 120.0, 120.0)
+    assert !h.guest_is_web(1)
+    assert h.can_send(1, .SubtitleChunk(chunk.clone()))
+    assert h.can_send(1, .SubtitleClear)
+    assert h.can_send(1, .SubtitleFailed(0))
+    assert h.take_outputs().any { o => o is .WebGuestJoined(_) }
+    h.receive_message(1, .Presence(Presence.empty()), 130.0, 130.0)
 
-    h.receive_message(.Presence(guest_presence(true)), 150.0, 150.0)
-    assert h.guest_is_web()
-    assert h.take_outputs().any { o => o is .WebGuestJoined }
-    assert h.can_send(.SubtitleChunk(move chunk))
-    assert h.can_send(.SubtitleClear)
-    assert h.can_send(.SubtitleFailed(0))
-    h.receive_message(.Presence(guest_presence(true)), 200.0, 200.0)
-    assert !h.take_outputs().any({ o => o is .WebGuestJoined })
-    h.receive_message(.SubtitleRequest(2), 210.0, 210.0)
-    h.receive_message(.WebStreamOffer(WebStreamOffer { id: 8, sdp: move sdp }), 220.0, 220.0)
+    h.receive_message(1, .Presence(guest_presence(true)), 150.0, 150.0)
+    assert h.guest_is_web(1)
+    assert h.take_outputs().any { o => o is .WebGuestJoined(_) }
+    assert h.can_send(1, .SubtitleChunk(move chunk))
+    assert h.can_send(1, .SubtitleClear)
+    assert h.can_send(1, .SubtitleFailed(0))
+    h.receive_message(1, .Presence(guest_presence(true)), 200.0, 200.0)
+    assert !h.take_outputs().any({ o => o is .WebGuestJoined(_) })
+    h.receive_message(1, .SubtitleRequest(2), 210.0, 210.0)
+    h.receive_message(1, .WebStreamOffer(WebStreamOffer { id: 8, sdp: move sdp }), 220.0, 220.0)
     let web = h.take_outputs()
-    assert web.any { o => o is .SubtitleRequest(2) }
-    assert web.any { o => o is .WebStreamOffer(offer) && offer.id == 8 }
+    assert web.any { o => o is .SubtitleRequest { track: 2, .. } }
+    assert web.any { o => o is .WebStreamOffer { offer, .. } && offer.id == 8 }
 }
 
 test "playback correction emits speed and seek" {
@@ -353,7 +350,7 @@ test "a guest failure reported after the start keeps the room playing" {
     h.player_started(started.token, started.at, started.at)
     h.player_status(playing(started.at + 10.0, 0.01, false), started.at + 10.0)
     assert !is_paused(h)
-    h.receive_message(.Failed(started.wire), started.at + 100.0, started.at + 100.0)
+    h.receive_message(1, .Failed(started.wire), started.at + 100.0, started.at + 100.0)
     assert !is_paused(h) && wire_id(h) == 0
 }
 
@@ -371,16 +368,15 @@ test "a short drop while playing resumes after reconnect without a press" {
     let first = schedule(mut h, 100.0)
     h.player_started(first.token, first.at, first.at)
     h.player_status(playing(first.at + 10.0, 0.01, false), first.at + 10.0)
-    h.on_disconnected(first.at + 1000.0)
+    h.on_disconnected(1, first.at + 1000.0)
     let _ = h.take_outputs()
-    h.on_connected(first.at + 4000.0)
+    h.on_connected(1, "Ana", first.at + 4000.0)
     let outputs = h.take_outputs()
-    assert !has_notice(outputs, .Reconnected)
-    assert outputs.any { o => o is .Send(.State(state)) && state.waiting_buffer && state.paused }
+    assert outputs.any { o => o is .Send { message: .State(state), .. } && state.waiting_buffer && state.paused }
 
     let back = first.at + 4500.0
     h.player_status(playing(back, 1.0, true), back)
-    h.receive_message(.Presence(guest_presence(false)), back, back)
+    h.receive_message(1, .Presence(guest_presence(false)), back, back)
     let _ = h.take_outputs()
     assert wire_id(h) == 0 && is_waiting(h)
 
@@ -391,21 +387,37 @@ test "a short drop while playing resumes after reconnect without a press" {
     assert token != 0 && is_resuming(h)
     assert h.snapshot is .Some(s) && (s.position - 1.0).abs() < 0.01
     h.player_prepared(token, resume + 10.0)
-    h.receive_message(.Prepared(wire), resume + 20.0, resume + 20.0)
-    h.receive_message(.Armed(wire), resume + 30.0, resume + 30.0)
+    h.receive_message(1, .Prepared(wire), resume + 20.0, resume + 20.0)
+    h.receive_message(1, .Armed(wire), resume + 30.0, resume + 30.0)
     let at = h.driver.scheduled_start_ms ?? 0.0
     h.player_started(token, at, at)
     h.player_status(playing(at + 10.0, 1.01, false), at + 10.0)
     assert !is_paused(h)
 }
 
-test "a new guest approved after a drop does not inherit the resume" {
+test "leaving after a drop ends the wait" {
     let h = ready_host(0.0, false)
     let started = schedule(mut h, 100.0)
     h.player_status(playing(started.at + 10.0, 0.01, false), started.at + 10.0)
-    h.on_disconnected(started.at + 1000.0)
-    assert h.session.resume_pending()
-    h.request_approval(5, "Outra pessoa")
-    assert h.approve(5, true).is_some()
-    assert !h.session.resume_pending() && !h.session.state.waiting_buffer
+    h.on_disconnected(1, started.at + 1000.0)
+    assert h.session.state.waiting_buffer
+    h.on_peer_left(1, started.at + 1500.0)
+    assert !h.session.state.waiting_buffer && h.peer_left()
+}
+
+test "every guest gets their own state and only theirs" {
+    let h = ready_host(0.0, false)
+    h.session.name = "Pedro"
+    h.on_connected(2, "Bia", 10.0)
+    h.receive_message(2, .Presence(Presence { file_name: .Some("bia.mkv"), ..guest_presence(true) }), 20.0, 20.0)
+    let _ = h.take_outputs()
+    h.heartbeat(30.0)
+    let sent: Vec<(u64, Snapshot)> = []
+    for o in h.take_outputs() { if o is .Send { to, message: .State(state) } { sent.push((to, state.clone())) } }
+    assert sent.len() == 2 && sent[0].0 == 1 && sent[1].0 == 2
+    assert sent[1].1.guest.file_name == .Some("bia.mkv") && sent[0].1.guest.file_name.is_none()
+    let .Some(crowd) = sent[1].1.crowd else { assert false }
+    assert crowd.you == 2 && crowd.people.map({ p => p.name.clone() }) == ["Pedro", "Ana", "Bia"]
+    h.receive_message(2, .Ping(1.0), 40.0, 40.0)
+    assert h.take_outputs().any { o => o is .Send { to: 2, message: .Pong { .. } } }
 }

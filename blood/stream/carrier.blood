@@ -32,14 +32,24 @@ priv enum Link {
     Offering { id: u64, peer: rtc.Peer, since: f64 }
     Waiting { id: u64, peer: rtc.Peer }
     Watching { guest: Guest }
+}
+
+priv enum Table {
     Answering { reply: Reply }
     Serving { host: Host, path: str }
+}
+
+priv struct Seat {
+    id: u64
+    turn: u64
+    table: Table
 }
 
 pub struct Carrier {
     priv base: str
     priv language: words.Language
     priv link: Link
+    priv seats: Vec<Seat>
     priv held: Option<Held>
     priv news: Vec<desk.StreamNews>
     priv chores: Vec<Chore>
@@ -53,6 +63,7 @@ pub fn Carrier.new(base: str, language: words.Language) -> Carrier {
         base: base.clone(),
         language,
         link: Link.Off,
+        seats: [],
         held: Option<Held>.None,
         news: [],
         chores: [],
@@ -68,11 +79,24 @@ priv fn drop_link(move link: Link) needs { rtc.Native, std.sys.Fs } {
         .Offering { peer, .. } => peer.close(),
         .Waiting { peer, .. } => peer.close(),
         .Watching { guest } => guest.close(),
+    }
+}
+
+priv fn clear_table(move table: Table) needs { rtc.Native, std.sys.Fs } {
+    match move table {
         .Answering { reply } => {
             let Reply { peer, .. } = reply
             peer.close()
         },
         .Serving { host, .. } => host.close(),
+    }
+}
+
+priv fn dismiss(mut c: Carrier, id: u64) needs { rtc.Native, std.sys.Fs } {
+    let .Some(at) = c.seats.find_index({ seat => seat.id == id }) else { return }
+    if move c.seats.try_remove(at) is .Some(seat) {
+        let Seat { table, .. } = seat
+        clear_table(move table)
     }
 }
 
@@ -85,19 +109,27 @@ priv fn keep(mut c: Carrier, move held: Option<Held>) needs { std.sys.Fs, std.sy
 pub fn Carrier.close(move c: Carrier) needs { rtc.Native, std.sys.Fs, std.sys.Net } {
     hook(mut c, Link.Off)
     keep(mut c, Option<Held>.None)
-    let Carrier { link, held, .. } = c
+    let Carrier { link, seats, held, .. } = c
     drop_link(move link)
     if move held is .Some(old) { old.close() }
+    for seat in move seats {
+        let Seat { table, .. } = seat
+        clear_table(move table)
+    }
 }
 
-pub fn Carrier.is_idle(c: Carrier) -> bool { c.link is .Off && c.held is .None }
+pub fn Carrier.is_idle(c: Carrier) -> bool { c.link is .Off && c.held is .None && c.seats.is_empty() }
 
 pub fn Carrier.pause_ms(c: Carrier) -> u64 {
     if c.is_idle() { return 25 }
-    if c.link is .Off | .Waiting { .. } { 4 } else { 1 }
+    if c.link is .Off | .Waiting { .. } && c.seats.is_empty() { 4 } else { 1 }
 }
 
-pub fn Carrier.turn(c: Carrier) -> u64 { c.turn }
+pub fn Carrier.turn(c: Carrier) -> u64 {
+    let oldest = c.turn + 1
+    for seat in c.seats { oldest = std.num.min(oldest, seat.turn) }
+    oldest
+}
 
 pub fn Carrier.take_chores(mut c: Carrier) -> Vec<Chore> { std.mem.take(mut c.chores) }
 
@@ -105,7 +137,6 @@ priv fn complain(mut c: Carrier, id: u64, why: str) { c.news.push(.Failed { id, 
 
 priv fn offer(mut c: Carrier, id: u64, stun: bool, now: f64) needs { rtc.Native, std.sys.Fs } {
     let text = c.language.text()
-    c.turn += 1
     hook(mut c, Link.Off)
     let opened = try rtc.Peer.open(stun)
     let .Ok(peer) = move opened else { return complain(mut c, id, text.stream_errors.no_udp_port) }
@@ -119,7 +150,7 @@ priv fn offer(mut c: Carrier, id: u64, stun: bool, now: f64) needs { rtc.Native,
 priv fn answer(mut c: Carrier, asked: room.WebStreamOffer, move film: Film, name: str, stun: bool, for_browser: bool, now: f64) needs { rtc.Native, std.sys.Fs } {
     let text = c.language.text()
     c.turn += 1
-    hook(mut c, Link.Off)
+    dismiss(mut c, asked.id)
     let opened = try rtc.Peer.open(stun)
     let .Ok(peer) = move opened else { return complain(mut c, asked.id, text.stream_errors.no_udp_port) }
     if !(try peer.accept(asked.sdp)).is_ok() {
@@ -128,7 +159,8 @@ priv fn answer(mut c: Carrier, asked: room.WebStreamOffer, move film: Film, name
     }
     let menu: Option<Menu> = .None
     if for_browser { c.chores.push(.Probe { turn: c.turn, id: asked.id, path: film.path.clone() }) } else { menu = .Some(Menu {}) }
-    hook(mut c, Link.Answering { reply: Reply { id: asked.id, peer, since: now, film, name: name.clone(), menu } })
+    let reply = Reply { id: asked.id, peer, since: now, film, name: name.clone(), menu }
+    c.seats.push(Seat { id: asked.id, turn: c.turn, table: Table.Answering { reply } })
 }
 
 priv fn connect(mut c: Carrier, given: room.WebStreamAnswer, reuse: bool, now: f64) needs { rtc.Native, std.sys.Fs, std.sys.Net } {
@@ -161,10 +193,8 @@ pub fn Carrier.obey(mut c: Carrier, order: desk.StreamOrder, language: words.Lan
             answer(mut c, asked, film, name, stun, for_browser, now)
         },
         .Connect { answer: given, reuse } => connect(mut c, given, reuse, now),
-        .Halt => {
-            c.turn += 1
-            hook(mut c, Link.Off)
-        },
+        .Halt => hook(mut c, Link.Off),
+        .Release { id } => dismiss(mut c, id),
         .Forget => keep(mut c, Option<Held>.None),
         .CloseCache(why) => {
             if std.mem.replace(mut c.held, Option<Held>.None) is .Some(held) {
@@ -176,16 +206,19 @@ pub fn Carrier.obey(mut c: Carrier, order: desk.StreamOrder, language: words.Lan
 }
 
 pub fn Carrier.serve(mut c: Carrier, move dish: Dish) needs { rtc.Native, std.sys.Fs } {
-    match std.mem.replace(mut c.link, Link.Off) {
-        .Answering { reply } => {
-            if dish is .Menu { id, menu } && id == reply.id { reply.menu = .Some(menu) }
-            hook(mut c, Link.Answering { reply })
-        },
-        .Serving { host, path } => {
-            if dish is .Served { turn, id, item, data } && host.is(id) && turn == c.turn { host.served(item, data) }
-            hook(mut c, Link.Serving { host, path })
-        },
-        other => hook(mut c, move other),
+    for seat in move std.mem.take(mut c.seats) {
+        let Seat { id, turn, table } = seat
+        let kept = match move table {
+            .Answering { reply } => {
+                if dish is .Menu { id: asked, menu } && asked == id { reply.menu = .Some(menu.clone()) }
+                Table.Answering { reply }
+            },
+            .Serving { host, path } => {
+                if dish is .Served { turn: asked, item, data, .. } && asked == turn { host.served(item, data.clone()) }
+                Table.Serving { host, path }
+            },
+        }
+        c.seats.push(Seat { id, turn, table: move kept })
     }
 }
 
@@ -195,7 +228,7 @@ priv fn described(peer: rtc.Peer, since: f64, now: f64) -> Option<str> needs { r
     if sdp.contains("a=candidate:") { .Some(sdp) } else { .None }
 }
 
-priv fn begin(mut c: Carrier, move reply: Reply, sdp: str, menu: Menu, now: f64) needs { rtc.Native, std.sys.Fs } {
+priv fn begin(mut c: Carrier, move reply: Reply, sdp: str, menu: Menu, now: f64) -> Option<Table> needs { rtc.Native, std.sys.Fs } {
     let text = c.language.text()
     let Reply { id, peer, film, name, .. } = reply
     let given = room.WebStreamAnswer {
@@ -212,10 +245,13 @@ priv fn begin(mut c: Carrier, move reply: Reply, sdp: str, menu: Menu, now: f64)
     let path = film.path.clone()
     let ready = try Host.open(id, move peer, move film, now, text)
     match move ready {
-        .Err(broken) => complain(mut c, id, broken.why),
+        .Err(broken) => {
+            complain(mut c, id, broken.why)
+            .None
+        },
         .Ok(host) => {
             c.news.push(.Answered { id, answer: given, has_subtitles: !menu.subtitles.is_empty() })
-            hook(mut c, Link.Serving { host, path })
+            .Some(Table.Serving { host, path })
         },
     }
 }
@@ -252,28 +288,38 @@ priv fn step_link(mut c: Carrier, now: f64) needs { rtc.Native, std.sys.Fs, std.
         },
         .Waiting { id, peer } => hook(mut c, Link.Waiting { id, peer }),
         .Watching { guest } => watch(mut c, move guest, now),
+    }
+}
+
+priv fn attend(mut c: Carrier, move seat: Seat, now: f64) needs { rtc.Native, std.sys.Fs } {
+    let Seat { id, turn, table } = seat
+    match move table {
         .Answering { reply } => {
             if reply.menu is .Some(_) && described(reply.peer, reply.since, now) is .Some(sdp) {
                 let menu = std.mem.take(mut reply.menu) ?? Menu {}
-                begin(mut c, move reply, sdp, menu, now)
+                if move begin(mut c, move reply, sdp, menu, now) is .Some(serving) { c.seats.push(Seat { id, turn, table: move serving }) }
             } else {
-                hook(mut c, Link.Answering { reply })
+                c.seats.push(Seat { id, turn, table: Table.Answering { reply } })
             }
         },
         .Serving { host, path } => {
             let text = c.language.text()
             let news = host.pump(now, mut c.scratch, text)
-            if host.take_cancel() { c.turn += 1 }
-            if host.take_order() is .Some(item) { c.chores.push(.Cook { turn: c.turn, id: host.id(), path: path.clone(), item }) }
+            if host.take_cancel() {
+                c.turn += 1
+                turn = c.turn
+            }
+            if host.take_order() is .Some(item) { c.chores.push(.Cook { turn, id, path: path.clone(), item }) }
             let over = news is .Some(.Ended { .. } | .Failed { .. })
             if news is .Some(each) { c.news.push(each) }
-            if over { host.close() } else { hook(mut c, Link.Serving { host, path }) }
+            if over { host.close() } else { c.seats.push(Seat { id, turn, table: Table.Serving { host, path } }) }
         },
     }
 }
 
 pub fn Carrier.pump(mut c: Carrier, now: f64) -> Vec<desk.StreamNews> needs { rtc.Native, std.sys.Fs, std.sys.Net, std.sys.Random } {
     step_link(mut c, now)
+    for seat in move std.mem.take(mut c.seats) { attend(mut c, move seat, now) }
     if std.mem.replace(mut c.held, Option<Held>.None) is .Some(held) {
         held.proxy.pump(mut held.cache)
         if now >= c.stats_at {

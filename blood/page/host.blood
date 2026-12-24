@@ -1,6 +1,7 @@
 namespace page
 
 priv const FRESH_PLAYBACK_MS: f64 = 350.0
+priv const HOST_ID: u64 = 0
 
 @derive(std.Json)
 pub struct HostView {
@@ -10,6 +11,8 @@ pub struct HostView {
     pub relay_offline: bool
     pub ended: bool
     pub peer: Option<str>
+    pub people: Vec<room.Person> = []
+    pub me: u64 = 0
     pub error: Option<str>
     pub notice: Option<str>
     pub clock_ready: bool
@@ -41,6 +44,7 @@ pub struct HostView {
     pub mismatch: bool = false
     pub paused: bool
     pub paused_by: Option<room.Side> = .None
+    pub paused_name: Option<str> = .None
     pub playing: bool = false
     pub position: f64
     pub buffered_until: f64
@@ -59,20 +63,24 @@ pub struct HostView {
     pub generation: u64
 }
 
+priv struct Sending {
+    who: u64
+    id: u64
+}
+
 pub struct Host {
     priv link: link.HostLink
     priv core: room.Host
     priv player: room.PlayerStatus
     priv generation: u64
-    priv peer: Option<str>
+    priv people: Vec<room.Person>
     priv error: Option<str>
     priv notice: Option<str>
     priv relay_offline: bool
     priv web_stream: bool
     priv web_remux: bool
-    priv streaming: bool
     priv invited: bool
-    priv stream_id: Option<u64>
+    priv sendings: Vec<Sending>
     priv last_heartbeat: f64
     priv last_correct: f64
     priv now: f64
@@ -80,20 +88,21 @@ pub struct Host {
 }
 
 pub fn Host.new(name: str, move identity: link.Identity) -> Host needs { secure.Sodium } fails { secure.Error } {
+    let core = room.Host.new(0.0, 0.0)
+    core.session.name = room.person_name(name)
     Host {
         link: link.HostLink.new(name, move identity)?,
-        core: room.Host.new(0.0, 0.0),
+        core: move core,
         player: room.PlayerStatus {},
         generation: 0,
-        peer: .None,
+        people: [],
         error: .None,
         notice: .None,
         relay_offline: false,
         web_stream: false,
         web_remux: false,
-        streaming: false,
         invited: false,
-        stream_id: .None,
+        sendings: [],
         last_heartbeat: NEVER,
         last_correct: NEVER,
         now: 0.0,
@@ -105,7 +114,11 @@ pub fn Host.code(h: Host) -> Option<str> { h.link.code() }
 
 pub fn Host.identity(h: Host) -> link.Identity { h.link.identity() }
 
-pub fn Host.resume_key(h: Host) -> Option<[u8; 32]> { h.link.resume_key() }
+pub fn Host.resume_keys(h: Host) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for key in h.link.identity().keys { out.push_bytes(key) }
+    out
+}
 
 pub fn Host.generation(h: Host) -> u64 { h.generation }
 
@@ -178,14 +191,15 @@ pub fn Host.tick(mut h: Host, now: f64) needs { secure.Sodium } {
         h.core.correct(now)
         h.flush()
     }
+    meet(mut h.people, h.core.snapshot, mut h.orders)
     h.drain()
 }
 
 pub fn Host.leave(mut h: Host, now: f64) needs { secure.Sodium } {
     h.now = now
-    h.clear_stream()
+    h.clear_streams()
     h.link.leave()
-    h.core.on_disconnected(now)
+    h.core.close(now)
     h.flush()
     h.orders.push(.Pause { paused: true })
     h.drain()
@@ -194,13 +208,13 @@ pub fn Host.leave(mut h: Host, now: f64) needs { secure.Sodium } {
 pub fn Host.control(mut h: Host, control: room.Control, now: f64) needs { secure.Sodium } {
     h.now = now
     h.feed()
-    h.core.control(control, .Host, now)
+    h.core.control(control, HOST_ID, now)
     h.settle()
 }
 
 pub fn Host.set_loading(mut h: Host, file_name: Option<str>, check: Option<room.Verification>, now: f64) needs { secure.Sodium } {
     h.now = now
-    h.clear_stream()
+    h.clear_streams()
     h.web_stream = false
     h.web_remux = false
     if !h.core.presence.loading {
@@ -216,7 +230,7 @@ pub fn Host.set_loading(mut h: Host, file_name: Option<str>, check: Option<room.
 
 pub fn Host.set_media(mut h: Host, media: Option<room.Media>, file_name: Option<str>, now: f64) -> u64 needs { secure.Sodium } {
     h.now = now
-    h.clear_stream()
+    h.clear_streams()
     h.generation += 1
     h.player = room.PlayerStatus {}
     h.error = .None
@@ -248,20 +262,20 @@ pub fn Host.set_stream_capability(mut h: Host, web_stream: bool, web_remux: bool
     h.publish()
 }
 
+priv fn Host.sending(h: Host, id: u64) -> Option<u64> { h.sendings.find_index { each => each.id == id } }
+
 pub fn Host.stream_answer(mut h: Host, move answer: room.WebStreamAnswer, now: f64) -> bool needs { secure.Sodium } {
     h.now = now
-    if !answer.valid() || h.stream_id != .Some(answer.id) { return false }
-    if !h.reply(.WebStreamAnswer(move answer)) { return false }
-    h.streaming = true
+    let .Some(at) = h.sending(answer.id) else { return false }
+    if !answer.valid() || !h.reply(h.sendings[at].who, .WebStreamAnswer(move answer)) { return false }
     h.feed()
     h.publish()
     true
 }
 
-pub fn Host.set_stream_active(mut h: Host, active: bool, now: f64) needs { secure.Sodium } {
+pub fn Host.stream_over(mut h: Host, id: u64, now: f64) needs { secure.Sodium } {
     h.now = now
-    h.streaming = active
-    if !active { h.stream_id = .None }
+    h.sendings.retain { each => each.id != id }
     h.feed()
     h.publish()
 }
@@ -273,16 +287,16 @@ pub fn Host.invite_stream(mut h: Host, invited: bool, now: f64) needs { secure.S
     h.publish()
 }
 
-pub fn Host.end_stream(mut h: Host, now: f64) needs { secure.Sodium } { h.close_stream(h.stream_id ?? 0, true, now) }
-
-pub fn Host.stop_stream(mut h: Host, id: u64, now: f64) needs { secure.Sodium } { h.close_stream(id, false, now) }
-
-priv fn Host.close_stream(mut h: Host, id: u64, ended: bool, now: f64) needs { secure.Sodium } {
+pub fn Host.end_stream(mut h: Host, now: f64) needs { secure.Sodium } {
     h.now = now
-    let stop: Option<u64> = if id != 0 { .Some(id) } else { h.stream_id }
-    if h.stream_id == stop { h.stream_id = .None }
-    h.streaming = false
-    if stop is .Some(known) { let _ = h.reply(.StreamStop { id: known, ended }) }
+    for each in std.mem.take(mut h.sendings) { let _ = h.reply(each.who, .StreamStop { id: each.id, ended: true }) }
+    h.feed()
+    h.publish()
+}
+
+pub fn Host.stop_stream(mut h: Host, id: u64, now: f64) needs { secure.Sodium } {
+    h.now = now
+    if h.sending(id) is .Some(at) && h.sendings.try_remove(at) is .Some(gone) { let _ = h.reply(gone.who, .StreamStop { id, ended: false }) }
     h.feed()
     h.publish()
 }
@@ -330,24 +344,27 @@ priv fn Host.settle(mut h: Host) needs { secure.Sodium } {
 }
 
 priv fn Host.publish(mut h: Host) needs { secure.Sodium } {
-    if h.core.is_connected() { h.core.publish(h.now) }
+    h.core.publish(h.now)
     h.settle()
 }
 
-priv fn Host.reply(mut h: Host, move message: room.Message) -> bool needs { secure.Sodium } {
-    h.core.can_send(message) && (try h.link.send(message)).is_ok()
+priv fn Host.reply(mut h: Host, to: u64, move message: room.Message) -> bool needs { secure.Sodium } {
+    h.core.can_send(to, message) && (try h.link.send(to, message)).is_ok()
 }
 
-priv fn Host.clear_stream(mut h: Host) {
-    if h.stream_id is .Some(id) { h.orders.push(.StreamStop { id }) }
-    h.stream_id = .None
-    h.streaming = false
+priv fn Host.clear_streams(mut h: Host) {
+    for each in std.mem.take(mut h.sendings) { h.orders.push(.StreamStop { id: each.id }) }
     h.invited = false
+}
+
+priv fn Host.stop_sending(mut h: Host, who: u64) {
+    for each in h.sendings { if each.who == who { h.orders.push(.StreamStop { id: each.id }) } }
+    h.sendings.retain { each => each.who != who }
 }
 
 priv fn Host.feed(mut h: Host) {
     h.core.set_generation(h.generation)
-    h.core.presence.streaming = h.streaming
+    h.core.presence.streaming = !h.sendings.is_empty()
     h.core.presence.web_stream = h.web_stream && h.core.presence.media.is_some()
     h.core.presence.web_remux = h.core.presence.web_stream && h.web_remux
     h.core.presence.web_host = true
@@ -359,75 +376,70 @@ priv fn Host.on_event(mut h: Host, move event: link.HostEvent) needs { secure.So
         .RoomCode(_) => h.relay_offline = false,
         .RelayOffline => h.relay_offline = true,
         .WrongCode => h.notice = .Some("Alguém tentou entrar com o código errado."),
-        .Connected { peer } => {
-            h.peer = .Some(peer)
+        .Connected { who, peer } => {
             h.last_heartbeat = NEVER
+            h.stop_sending(who)
             h.feed()
-            h.core.on_connected(h.now)
+            h.core.on_connected(who, peer, h.now)
             h.flush()
         },
-        .Message { message, at } => {
+        .Message { who, message, at } => {
             h.feed()
-            h.core.receive_message(move message, at, h.now)
+            h.core.receive_message(who, move message, at, h.now)
             h.flush()
         },
-        .Disconnected => {
-            h.clear_stream()
-            h.core.on_disconnected(h.now)
+        .Disconnected { who } => {
+            h.stop_sending(who)
+            h.core.on_disconnected(who, h.now)
             h.flush()
         },
-        .PeerLeft => {
-            h.clear_stream()
-            h.core.on_peer_left(h.now)
+        .PeerLeft { who } => {
+            h.stop_sending(who)
+            h.core.on_peer_left(who, h.now)
             h.flush()
         },
         .Fatal(error) => {
-            h.clear_stream()
+            h.clear_streams()
             h.error = .Some(error.pt_br_web())
-            h.core.on_disconnected(h.now)
+            h.core.close(h.now)
             h.flush()
             h.orders.push(.Pause { paused: true })
         },
     }
 }
 
-priv fn Host.drop_guest(mut h: Host) {
-    h.link.drop_guest()
-    h.core.on_disconnected(h.now)
+priv fn Host.drop_guest(mut h: Host, who: u64) {
+    h.stop_sending(who)
+    h.link.drop_guest(who)
+    h.core.on_disconnected(who, h.now)
+}
+
+priv fn Host.stream_asked(mut h: Host, who: u64, offer: room.WebStreamOffer) needs { secure.Sodium } {
+    if !h.web_stream || h.core.presence.media.is_none() {
+        let _ = h.reply(who, .StreamStop { id: offer.id, ended: false })
+        return
+    }
+    h.stop_sending(who)
+    h.sendings.push(Sending { who, id: offer.id })
+    h.invited = false
+    h.orders.push(.WebStreamOffer { id: offer.id, sdp: offer.sdp.clone() })
 }
 
 priv fn Host.flush(mut h: Host) needs { secure.Sodium } {
     for output in move h.core.take_outputs() {
         match move output {
-            .Send(message) => if (try h.link.send(message)).is_err() { h.drop_guest() },
+            .Send { to, message } => if (try h.link.send(to, message)).is_err() { h.drop_guest(to) },
             .Player(command) => h.orders.push(player_order(command)),
             .Notice(notice) => h.notice = .Some(match notice {
-                .Reconnected => RECONNECTED,
                 .StartCancelled => START_CANCELLED,
                 .StartTimeout => START_TIMEOUT,
             }),
             .ClearNotice => h.notice = .None,
-            .Disconnect => h.drop_guest(),
-            .WebStreamOffer(offer) => {
-                if h.web_stream && h.core.presence.media.is_some() {
-                    if h.stream_id is .Some(old) { h.orders.push(.StreamStop { id: old }) }
-                    h.stream_id = .Some(offer.id)
-                    h.streaming = true
-                    h.invited = false
-                    h.orders.push(.WebStreamOffer { id: offer.id, sdp: offer.sdp.clone() })
-                } else {
-                    let _ = h.reply(.StreamStop { id: offer.id, ended: false })
-                }
-            },
-            .StreamStop { id, ended } => {
-                if h.stream_id is .Some(current) && (ended || current == id) {
-                    h.stream_id = .None
-                    h.streaming = false
-                    h.orders.push(.StreamStop { id: current })
-                }
-            },
-            .SubtitleRequest { track } => { let _ = h.reply(.SubtitleFailed { track }) },
-            .WebGuestJoined | .LoadEpisode { .. } => {},
+            .Disconnect { who } => h.drop_guest(who),
+            .WebStreamOffer { who, offer } => h.stream_asked(who, offer),
+            .StreamStop { who, id, ended } => if h.sendings.any({ each => each.who == who && (ended || each.id == id) }) { h.stop_sending(who) },
+            .SubtitleRequest { who, track } => { let _ = h.reply(who, .SubtitleFailed { track }) },
+            .WebGuestJoined { .. } | .LoadEpisode { .. } => {},
         }
     }
 }
@@ -443,10 +455,17 @@ priv fn Host.drain(mut h: Host) {
     }
 }
 
+priv fn Host.peer(h: Host) -> Option<str> {
+    let names: Vec<str> = []
+    for seat in h.core.session.seats { names.push(seat.name.clone()) }
+    if names.is_empty() { .None } else { .Some(std.text.join(names, ", ")) }
+}
+
 pub fn Host.view(h: Host) -> HostView {
     let state = h.core.snapshot.clone() ?? h.core.session.state.clone()
     let presence = h.core.presence
-    let guest = state.guest
+    let guest = h.core.closest_guest()
+    let company = company(state)
     let connected = h.core.is_connected()
     let steps = moving(state)
     let view = HostView {
@@ -455,7 +474,7 @@ pub fn Host.view(h: Host) -> HostView {
         connected,
         relay_offline: h.relay_offline,
         ended: h.link.ended(),
-        peer: h.peer.clone(),
+        peer: h.peer(),
         error: h.error.clone(),
         notice: h.notice.clone(),
         clock_ready: guest.clock_ready,
@@ -469,7 +488,7 @@ pub fn Host.view(h: Host) -> HostView {
         host_blocked: presence.blocked,
         host_web_stream: presence.web_stream,
         host_web_remux: presence.web_remux,
-        streaming: h.streaming,
+        streaming: !h.sendings.is_empty(),
         stream_invite: h.invited,
         paused: state.paused,
         position: h.player.position,
@@ -485,6 +504,9 @@ pub fn Host.view(h: Host) -> HostView {
         generation: h.generation,
     }
     if state.paused { view.paused_by = state.paused_by }
+    view.people = company.people.clone()
+    view.me = company.me
+    view.paused_name = company.pauser.clone()
     if steps.scheduled { view.scheduled_start_ms = h.core.driver.scheduled_start_ms }
     if !connected { return view }
     view.guest_media = guest.media.clone()
@@ -501,16 +523,7 @@ pub fn Host.view(h: Host) -> HostView {
     view.waiting_buffer = state.waiting_buffer
     view.matched = presence.media.is_some() && presence.media == guest.media
     view.mismatch = presence.media.is_some() && guest.media.is_some() && presence.media != guest.media
-    view.ready = view.matched
-        && presence.ready
-        && guest.ready
-        && presence.clock_ready
-        && guest.clock_ready
-        && state.transition.is_none()
-        && !presence.blocked
-        && !guest.blocked
-        && !presence.buffering
-        && !guest.buffering
+    view.ready = view.matched && h.core.session.ready() && guest.at_ease() && state.transition.is_none()
     if h.core.clock.host_now(h.now) is .Some(now) {
         view.playing = state.playing_at(now)
         view.position = state.position_at(now)

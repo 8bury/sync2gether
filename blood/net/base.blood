@@ -25,11 +25,10 @@ pub enum News {
     RoomCode(str)
     RelayOffline
     WrongCode
-    PeerName(str)
-    Connected
-    Message { message: room.Message, at: f64 }
-    Disconnected
-    PeerLeft
+    Connected { who: u64, name: str }
+    Message { who: u64, message: room.Message, at: f64 }
+    Disconnected { who: u64 }
+    PeerLeft { who: u64 }
     Error(Refusal)
     DiscoveryUnavailable
 }
@@ -41,6 +40,7 @@ pub struct Base {
     priv lan: LanSlot
     priv news: Vec<News>
     priv leaving: Option<f64>
+    priv parting: Vec<u64>
     priv over: bool
 }
 
@@ -51,8 +51,11 @@ pub fn Base.refuse(mut b: Base, why: Refusal, now: f64) {
     b.leaving = .Some(now + FLUSH_MS)
 }
 
+pub const HOST: u64 = 0
+
 pub struct Talk {
     priv id: u64
+    priv who: u64
     priv reader: room.frame.Reader
     priv heard: f64
 }
@@ -73,9 +76,9 @@ priv fn read_frame(mut reader: room.frame.Reader) -> Option<Option<room.Message>
     }
 }
 
-pub fn Talk.start(mut b: Base, id: u64, move reader: room.frame.Reader, now: f64) -> Talk {
-    b.news.push(News.Connected)
-    Talk { id, reader, heard: now }
+pub fn Talk.start(mut b: Base, id: u64, who: u64, name: str, move reader: room.frame.Reader, now: f64) -> Talk {
+    b.news.push(News.Connected { who, name: name.clone() })
+    Talk { id, who, reader, heard: now }
 }
 
 pub fn Talk.listen(mut t: Talk, mut b: Base, now: f64) -> Outcome {
@@ -84,7 +87,7 @@ pub fn Talk.listen(mut t: Talk, mut b: Base, now: f64) -> Outcome {
         let .Some(message) = read else { return .Lost }
         t.heard = now
         if message is .Bye { return .Left }
-        b.news.push(News.Message { message, at: now })
+        b.news.push(News.Message { who: t.who, message, at: now })
     }
 }
 

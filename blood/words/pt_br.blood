@@ -400,6 +400,7 @@ pub const PT_BR: Strings = Strings {
         host_unreachable: "Não foi possível falar com o anfitrião. Confira a internet e se a sala continua aberta.",
         connection_not_accepted: "A sala não aceita mais esta conexão. Entre de novo com o código.",
         room_closed_by_host: "A sala foi encerrada pelo anfitrião.",
+        room_full: "A sala já está cheia. Cabem até 8 pessoas.",
         request_refused: "A solicitação foi recusada, expirou ou a sala está ocupada.",
         join_failed: "Não foi possível entrar. Confira o endereço, a conexão e a versão dos aplicativos.",
         room_closed_or_busy: "A sala foi encerrada ou está ocupada. Solicite entrada novamente.",

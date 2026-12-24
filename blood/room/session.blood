@@ -9,19 +9,42 @@ pub const MIN_LEAD_MS: f64 = 350.0
 pub const MAX_LEAD_MS: f64 = 5000.0
 pub const END_SLACK: f64 = 1.0
 pub const RECONNECT_RESUME_MS: f64 = 60_000.0
+pub const GROUP_WAIT_MS: f64 = 4_000.0
+pub const NEWCOMER_WAIT_MS: f64 = 8_000.0
+pub const WAIT_AGAIN_MS: f64 = 180_000.0
+pub const TOGETHER_SECS: f64 = 1.0
+
+pub struct Seat {
+    pub id: u64
+    pub name: str
+    pub presence: Presence
+    pub connected: bool = true
+    pub announced: bool = false
+    pub joined: bool = false
+    pub known: bool = false
+    priv prepared: bool = false
+    priv armed: bool = false
+    priv away_since: Option<f64> = .None
+    priv slow_since: Option<f64> = .None
+    priv outbox: EpisodeOutbox = EpisodeOutbox {}
+}
+
+@derive(Copy, Eq)
+priv enum Standing { Fine, Stuck, Lost }
 
 pub struct Session {
     pub state: Snapshot
-    pub connected: bool = false
+    pub name: str = ""
+    pub seats: Vec<Seat> = []
+    pub switching: bool = false
     priv host_prepared: bool = false
-    priv guest_prepared: bool = false
-    priv guest_armed: bool = false
     priv prepare_since: f64 = 0.0
     priv arm_by: f64 = 0.0
+    priv hold_since: f64 = 0.0
     priv buffer_ready_since: Option<f64> = .None
     priv buffering_since: Option<f64> = .None
     priv resume_attempts: u32 = 0
-    priv reconnect_resume_until: Option<f64> = .None
+    priv paused_who: Option<u64> = .None
 }
 
 pub fn Session.new() -> Session {
@@ -38,30 +61,63 @@ pub fn Session.new() -> Session {
     }
 }
 
-pub fn Session.matched(s: Session) -> bool {
-    s.connected && s.state.host.ready && s.state.guest.ready && s.state.same_media()
+pub fn Session.seat_of(s: Session, id: u64) -> Option<u64> { s.seats.find_index { seat => seat.id == id } }
+
+pub fn Session.connected(s: Session) -> bool { s.seats.any { seat => seat.connected } }
+
+pub fn Session.present(s: Session) -> u64 { s.seats.len() + 1 }
+
+priv fn pair(s: Session) -> bool { s.present() <= 2 }
+
+pub fn Session.has_film(s: Session) -> bool { s.state.host.ready && s.state.host.media.is_some() }
+
+priv fn host_fine(s: Session) -> bool { s.has_film() && !s.state.host.blocked && !s.state.host.buffering }
+
+priv fn standing(s: Session, seat: Seat) -> Standing {
+    if !seat.connected || !seat.announced { return .Stuck }
+    let p = seat.presence
+    let same = p.media.is_some() && p.media == s.state.host.media
+    if !same { return if p.loading || p.streaming || s.switching { .Stuck } else { .Lost } }
+    if p.ended { return .Stuck }
+    if p.blocked && !p.buffering { return .Lost }
+    if p.ready && p.clock_ready && !p.buffering { .Fine } else { .Stuck }
 }
 
-pub fn Session.any_buffering(s: Session) -> bool { s.state.host.buffering || s.state.guest.buffering }
+priv fn all_joined(s: Session, wanted: Standing) -> bool { s.seats.all { seat => !seat.joined || standing(s, seat) == wanted } }
 
-pub fn Session.ready(s: Session) -> bool {
-    s.matched()
-        && s.state.guest.clock_ready
-        && !s.state.host.blocked
-        && !s.state.guest.blocked
-        && !s.any_buffering()
+pub fn Session.any_buffering(s: Session) -> bool {
+    s.state.host.buffering || s.seats.any { seat => seat.joined && standing(s, seat) == .Stuck }
 }
 
-pub fn Session.resume_pending(s: Session) -> bool { s.reconnect_resume_until.is_some() }
+pub fn Session.ready(s: Session) -> bool { host_fine(s) && all_joined(s, .Fine) }
 
 pub fn Session.position(s: Session, now: f64) -> f64 { s.state.position_at(now) }
 
-pub fn Session.request(mut s: Session, command: Control, by: Side, now: f64) -> bool {
+priv fn gather(mut s: Session, waiting: bool) {
+    for i in 0..s.seats.len() {
+        let stands = standing(s, s.seats[i])
+        let comes = stands == .Fine || (waiting && stands == .Stuck && s.seats[i].connected && s.seats[i].announced)
+        if comes { s.seats[i].joined = true }
+        if stands == .Lost { s.seats[i].joined = false }
+    }
+}
+
+pub fn Session.request(mut s: Session, command: Control, by: u64, now: f64) -> bool {
+    if command is .Play && host_fine(s) && !s.state.playing_at(now) {
+        gather(mut s, true)
+        if !s.ready() {
+            hold(mut s, now)
+            s.resume_attempts = 0
+            return true
+        }
+    }
     let applied = s.apply(command, now)
     if applied {
         s.resume_attempts = 0
-        s.reconnect_resume_until = .None
-        if command is .Pause { s.state.paused_by = .Some(by) }
+        if command is .Pause {
+            s.state.paused_by = .Some(if by == 0 { .Host } else { .Guest })
+            s.paused_who = .Some(by)
+        }
     }
     applied
 }
@@ -69,7 +125,7 @@ pub fn Session.request(mut s: Session, command: Control, by: Side, now: f64) -> 
 priv fn accepts(s: Session, command: Control, now: f64) -> bool {
     match command {
         .Play => s.ready() && !s.state.playing_at(now),
-        .Seek(_) => command.valid() && s.matched(),
+        .Seek(_) => command.valid() && s.has_film(),
         .Pause => true,
     }
 }
@@ -79,7 +135,7 @@ pub fn Session.apply(mut s: Session, command: Control, now: f64) -> bool {
     let position = s.position(now)
     let was_resuming = match s.state.transition {
         .Some(t) => t.resume,
-        .None => !s.state.paused || (s.state.waiting_buffer && !s.resume_pending()),
+        .None => !s.state.paused || s.state.waiting_buffer,
     }
     s.state.position = match command {
         .Seek(target) => target.min(s.state.host.duration),
@@ -88,7 +144,10 @@ pub fn Session.apply(mut s: Session, command: Control, now: f64) -> bool {
     s.state.host_ms = now
     s.state.paused = true
     s.state.waiting_buffer = false
-    if !(command is .Seek(_)) { s.state.paused_by = .None }
+    if !(command is .Seek(_)) {
+        s.state.paused_by = .None
+        s.paused_who = .None
+    }
     s.buffer_ready_since = .None
     s.buffering_since = .None
     s.state.revision += 1
@@ -103,25 +162,35 @@ pub fn Session.apply(mut s: Session, command: Control, now: f64) -> bool {
     }
     s.prepare_since = now
     s.host_prepared = false
-    s.guest_prepared = false
-    s.guest_armed = false
+    for i in 0..s.seats.len() {
+        s.seats[i].prepared = false
+        s.seats[i].armed = false
+    }
+    if !(command is .Pause) { gather(mut s, false) }
     true
 }
 
 priv fn Session.at_end(s: Session) -> bool {
     let last = if s.state.transition is .Some(t) { t.position } else { s.state.position }
-    s.state.host.ended && s.state.guest.ended && last + END_SLACK >= s.state.host.duration.min(s.state.guest.duration)
+    let shortest = s.state.host.duration
+    for seat in s.seats {
+        if !seat.joined { continue }
+        if !seat.presence.ended { return false }
+        shortest = shortest.min(seat.presence.duration)
+    }
+    s.state.host.ended && last + END_SLACK >= shortest
 }
 
-priv fn pause_for_buffer(mut s: Session, now: f64) {
+priv fn hold(mut s: Session, now: f64) {
     let _ = s.apply(.Pause, now)
+    s.hold_since = now
     s.state.waiting_buffer = !s.at_end()
 }
 
 priv fn retry_resume(mut s: Session, now: f64) -> bool {
-    if s.matched() && s.resume_attempts < RESUME_RETRIES {
+    if s.has_film() && s.resume_attempts < RESUME_RETRIES {
         s.resume_attempts += 1
-        pause_for_buffer(mut s, now)
+        hold(mut s, now)
         return false
     }
     let _ = s.apply(.Pause, now)
@@ -129,28 +198,83 @@ priv fn retry_resume(mut s: Session, now: f64) -> bool {
     true
 }
 
-pub fn Session.prepared(mut s: Session, id: u64, guest: bool, now: f64) -> bool {
+priv fn patience(s: Session, seat: Seat, now: f64) -> f64 {
+    if !seat.known { return if pair(s) { NEWCOMER_WAIT_MS } else { GROUP_WAIT_MS } }
+    if pair(s) { return std.f64.INFINITY }
+    if seat.slow_since is .Some(at) && now - at < WAIT_AGAIN_MS { 0.0 } else { GROUP_WAIT_MS }
+}
+
+priv fn most_are_stuck(s: Session) -> bool {
+    let stuck: u64 = 0
+    for seat in s.seats {
+        if seat.known && standing(s, seat) == .Stuck { stuck += 1 }
+    }
+    stuck * 2 > s.present()
+}
+
+priv fn leave_behind(mut s: Session, i: u64, now: f64) {
+    if s.seats[i].known && s.seats[i].slow_since.is_none() { s.seats[i].slow_since = .Some(now) }
+    s.seats[i].joined = false
+    s.state.revision += 1
+}
+
+@derive(Copy, Eq)
+priv enum Awaited { Fine, Prepared, Armed }
+
+priv fn keeps_up(s: Session, seat: Seat, awaited: Awaited) -> bool {
+    match awaited {
+        .Fine => standing(s, seat) == .Fine,
+        .Prepared => seat.prepared,
+        .Armed => seat.armed,
+    }
+}
+
+priv fn excuse(mut s: Session, awaited: Awaited, waited: f64, now: f64) -> bool {
+    let changed = false
+    let held = most_are_stuck(s)
+    for i in 0..s.seats.len() {
+        if !s.seats[i].joined || keeps_up(s, s.seats[i], awaited) { continue }
+        let lost = standing(s, s.seats[i]) == .Lost && !(awaited == .Prepared && s.seats[i].presence.ended)
+        if lost || (!(held && s.seats[i].known) && waited >= patience(s, s.seats[i], now)) {
+            leave_behind(mut s, i, now)
+            changed = true
+        }
+    }
+    changed
+}
+
+pub fn Session.prepared(mut s: Session, id: u64, by: u64, now: f64) -> bool {
     let .Some(t) = s.state.transition else { return false }
     if t.id != id || t.start_at_ms.is_some() { return false }
-    if guest { s.guest_prepared = true } else { s.host_prepared = true }
+    if by == 0 { s.host_prepared = true } else if s.seat_of(by) is .Some(i) { s.seats[i].prepared = true }
     schedule_if_ready(mut s, now)
+}
+
+priv fn quiet(s: Session) -> bool {
+    let host_ok = s.has_film() && (!s.state.host.blocked || s.state.host.ended)
+    host_ok && s.seats.all { seat => !seat.joined || standing(s, seat) == .Fine || (seat.connected && seat.presence.ended) }
+}
+
+priv fn longest_lead(s: Session) -> (f64, f64) {
+    let base = MIN_LEAD_MS
+    let slowest: f64 = 0.0
+    for seat in s.seats {
+        if !seat.joined { continue }
+        base = base.max(seat.presence.rtt_ms * 2.0 + seat.presence.uncertainty_ms * 4.0 + 150.0)
+        slowest = slowest.max(seat.presence.rtt_ms)
+    }
+    (base, slowest)
 }
 
 priv fn schedule_if_ready(mut s: Session, now: f64) -> bool {
     let .Some(t) = s.state.transition else { return false }
-    let paused_seek_ready = !t.resume
-        && s.matched()
-        && s.state.guest.clock_ready
-        && (!s.state.host.blocked || s.state.host.ended)
-        && (!s.state.guest.blocked || s.state.guest.ended)
-    if !s.host_prepared || !s.guest_prepared || (!s.ready() && !paused_seek_ready) { return false }
-    if t.start_at_ms.is_some() { return false }
+    if t.start_at_ms.is_some() || !s.host_prepared || !s.seats.all({ seat => !seat.joined || seat.prepared }) { return false }
+    if !s.ready() && (t.resume || !quiet(s)) { return false }
     if t.resume {
-        let rtt = s.state.guest.rtt_ms
-        let base = rtt * 2.0 + s.state.guest.uncertainty_ms * 4.0 + 150.0
-        let lead = (base.max(MIN_LEAD_MS) + s.resume_attempts.to_f64() * RETRY_LEAD_STEP_MS).min(MAX_LEAD_MS)
+        let (base, slowest) = longest_lead(s)
+        let lead = (base + s.resume_attempts.to_f64() * RETRY_LEAD_STEP_MS).min(MAX_LEAD_MS)
         s.state.transition = .Some(Transition { start_at_ms: .Some(now + lead), ..t })
-        s.arm_by = now + lead - (rtt + 100.0).min(lead / 2.0)
+        s.arm_by = now + lead - (slowest + 100.0).min(lead / 2.0)
     } else {
         s.state.transition = .None
     }
@@ -158,18 +282,24 @@ priv fn schedule_if_ready(mut s: Session, now: f64) -> bool {
     true
 }
 
-pub fn Session.armed(mut s: Session, id: u64, now: f64) -> bool {
+pub fn Session.armed(mut s: Session, id: u64, by: u64, now: f64) -> bool {
     let .Some(t) = s.state.transition else { return false }
     if t.id != id || t.start_at_ms.is_none() || now >= s.arm_by { return false }
-    s.guest_armed = true
+    let .Some(i) = s.seat_of(by) else { return false }
+    s.seats[i].armed = true
     true
 }
 
-pub fn Session.host_can_arm(s: Session) -> bool { s.guest_armed }
+pub fn Session.host_can_arm(s: Session) -> bool { s.seats.all { seat => !seat.joined || seat.armed } }
 
-pub fn Session.fail_operation(mut s: Session, id: u64, now: f64) -> bool {
+pub fn Session.fail_operation(mut s: Session, id: u64, by: u64, now: f64) -> bool {
     let .Some(t) = s.state.transition else { return false }
     if t.id != id || s.state.playing_at(now) { return false }
+    if by != 0 && !pair(s) {
+        if s.seat_of(by) is .Some(i) && s.seats[i].joined { leave_behind(mut s, i, now) }
+        let _ = schedule_if_ready(mut s, now)
+        return false
+    }
     cancel_start(mut s, t.resume, now)
 }
 
@@ -179,21 +309,35 @@ priv fn cancel_start(mut s: Session, retry: bool, now: f64) -> bool {
     true
 }
 
-priv fn advance_transition(mut s: Session, t: Transition, now: f64) -> bool {
-    if !s.matched() {
+priv fn advance_preparing(mut s: Session, t: Transition, now: f64) -> bool {
+    if t.resume && s.host_prepared && s.seats.all({ seat => !seat.joined || seat.prepared }) && s.at_end() {
         let _ = s.apply(.Pause, now)
         return false
     }
-    let .Some(start) = t.start_at_ms else {
-        if t.resume && s.host_prepared && s.guest_prepared && s.at_end() {
-            let _ = s.apply(.Pause, now)
-            return false
-        }
-        if now - s.prepare_since >= PREPARE_TIMEOUT_MS { return cancel_start(mut s, t.resume && s.any_buffering(), now) }
-        let _ = schedule_if_ready(mut s, now)
+    let waited = now - s.prepare_since
+    if s.host_prepared || waited >= PREPARE_TIMEOUT_MS { let _ = excuse(mut s, .Prepared, waited, now) }
+    let everyone = s.seats.all { seat => !seat.joined || seat.prepared }
+    if waited >= PREPARE_TIMEOUT_MS && !(s.host_prepared && everyone && s.ready()) {
+        return cancel_start(mut s, t.resume && s.any_buffering(), now)
+    }
+    let _ = schedule_if_ready(mut s, now)
+    false
+}
+
+priv fn advance_transition(mut s: Session, t: Transition, now: f64) -> bool {
+    if !s.has_film() {
+        let _ = s.apply(.Pause, now)
         return false
     }
-    let late_arm = !s.guest_armed && now >= s.arm_by
+    let .Some(start) = t.start_at_ms else { return advance_preparing(mut s, t, now) }
+    let group = !pair(s)
+    if group && !most_are_stuck(s) {
+        for i in 0..s.seats.len() {
+            let late = now >= s.arm_by && !s.seats[i].armed
+            if s.seats[i].joined && (late || standing(s, s.seats[i]) != .Fine) { leave_behind(mut s, i, now) }
+        }
+    }
+    let late_arm = !s.host_can_arm() && now >= s.arm_by
     if !s.ready() || late_arm { return cancel_start(mut s, t.resume && (s.any_buffering() || late_arm), now) }
     if now >= start {
         s.state.position = t.position
@@ -203,20 +347,27 @@ priv fn advance_transition(mut s: Session, t: Transition, now: f64) -> bool {
         s.state.transition = .None
         s.state.revision += 1
         s.resume_attempts = 0
-        s.reconnect_resume_until = .None
+        for i in 0..s.seats.len() { if s.seats[i].joined { s.seats[i].known = true } }
     }
     false
 }
 
+priv fn stop_waiting(mut s: Session) {
+    s.buffer_ready_since = .None
+    s.state.waiting_buffer = false
+    s.state.revision += 1
+}
+
+priv fn alone(s: Session) -> bool { !s.seats.any { seat => seat.joined } }
+
 priv fn advance_waiting(mut s: Session, now: f64) {
-    if !s.matched() || s.at_end() {
-        s.buffer_ready_since = .None
-        if !s.resume_pending() {
-            s.state.waiting_buffer = false
-            s.state.revision += 1
-        }
-    } else if s.ready() {
-        let since = s.buffer_ready_since ?? now
+    let had_company = !alone(s)
+    let lost_someone = s.seats.any { seat => seat.joined && standing(s, seat) == .Lost }
+    let excused = excuse(mut s, .Fine, now - s.hold_since, now)
+    if s.at_end() || (s.state.host.media.is_none() && !s.state.host.loading) { return stop_waiting(mut s) }
+    if had_company && alone(s) && lost_someone { return stop_waiting(mut s) }
+    if s.ready() {
+        let since = s.buffer_ready_since ?? (if excused { now - AUTO_RESUME_STABLE_MS } else { now })
         s.buffer_ready_since = .Some(since)
         if now - since >= AUTO_RESUME_STABLE_MS { let _ = s.apply(.Play, now) }
     } else {
@@ -224,62 +375,165 @@ priv fn advance_waiting(mut s: Session, now: f64) {
     }
 }
 
-priv fn advance_playing(mut s: Session, now: f64) {
-    if s.ready() {
-        s.buffering_since = .None
-    } else if s.matched() && s.any_buffering() {
-        let since = s.buffering_since ?? now
-        s.buffering_since = .Some(since)
-        if now - since >= BUFFER_DEBOUNCE_MS { pause_for_buffer(mut s, now) }
-    } else {
-        let _ = s.apply(.Pause, now)
+priv fn catch_up(mut s: Session, now: f64) {
+    let here = s.position(now)
+    for i in 0..s.seats.len() {
+        let seat = s.seats[i]
+        if seat.joined || standing(s, seat) != .Fine { continue }
+        let .Some(playback) = seat.presence.playback else { continue }
+        if playback.paused || playback.seeking || (playback.position_at(now) - here).abs() > TOGETHER_SECS { continue }
+        s.seats[i].joined = true
+        s.seats[i].known = true
+        s.state.revision += 1
     }
 }
 
-priv fn expire_reconnect_resume(mut s: Session, now: f64) {
-    let .Some(until) = s.reconnect_resume_until else { return }
-    let host_has = s.state.host.media.is_some()
-    let guest_has = s.state.guest.media.is_some()
-    let other_file = s.connected && host_has && guest_has && !s.state.same_media()
-    if now >= until || other_file || !s.state.paused { s.reconnect_resume_until = .None }
+priv fn just_finished(s: Session, now: f64) -> bool {
+    let here = s.position(now)
+    s.seats.any { seat => seat.joined && seat.presence.ended && here + END_SLACK >= seat.presence.duration }
+}
+
+priv fn advance_playing(mut s: Session, now: f64) {
+    catch_up(mut s, now)
+    if s.ready() {
+        s.buffering_since = .None
+        return
+    }
+    if s.state.host.ended || !s.has_film() || (s.state.host.blocked && !s.state.host.buffering) {
+        let _ = s.apply(.Pause, now)
+        return
+    }
+    if pair(s) && all_joined(s, .Lost) && !alone(s) {
+        let _ = s.apply(.Pause, now)
+        return
+    }
+    if just_finished(s, now) { return }
+    let since = s.buffering_since ?? now
+    s.buffering_since = .Some(since)
+    if now - since < BUFFER_DEBOUNCE_MS { return }
+    let _ = excuse(mut s, .Fine, 0.0, now)
+    if s.ready() { s.buffering_since = .None } else { hold(mut s, now) }
+}
+
+priv fn forget_absent(mut s: Session, now: f64) {
+    let i: u64 = 0
+    while i < s.seats.len() {
+        let gone = s.seats[i].away_since is .Some(at) && now - at >= RECONNECT_RESUME_MS
+        if gone { s.leave(s.seats[i].id, now) } else { i += 1 }
+    }
+}
+
+pub fn Session.wait_for_film(mut s: Session, host_there: bool, now: f64) {
+    if !host_there {
+        s.hold_since = now
+    } else if !pair(s) {
+        let _ = excuse(mut s, .Fine, now - s.hold_since, now)
+    }
+}
+
+priv fn settle_paused(mut s: Session) {
+    for i in 0..s.seats.len() {
+        let stands = standing(s, s.seats[i])
+        if stands == .Fine && !s.seats[i].known {
+            s.seats[i].known = true
+            s.seats[i].joined = true
+            s.state.revision += 1
+        }
+        if s.seats[i].slow_since is .Some(_) && stands == .Fine { s.seats[i].joined = true }
+    }
 }
 
 pub fn Session.advance(mut s: Session, now: f64) -> bool {
-    expire_reconnect_resume(mut s, now)
+    forget_absent(mut s, now)
     if s.state.transition is .Some(t) { return advance_transition(mut s, t, now) }
-    if s.state.paused {
-        if s.state.waiting_buffer { advance_waiting(mut s, now) }
-    } else {
+    if !s.state.paused {
         advance_playing(mut s, now)
+    } else if s.state.waiting_buffer {
+        advance_waiting(mut s, now)
+    } else {
+        settle_paused(mut s)
     }
     false
 }
 
-pub fn Session.disconnect(mut s: Session, now: f64) {
-    let was_playing = s.connected && s.state.wants_playback()
-    let pending: Option<f64> = match s.reconnect_resume_until {
-        .Some(until) if now < until => .Some(until),
-        _ => .None,
+pub fn Session.join(mut s: Session, id: u64, name: str) {
+    if s.seat_of(id) is .Some(i) {
+        s.seats[i].name = name.clone()
+        s.seats[i].connected = true
+        s.seats[i].announced = false
+        s.seats[i].away_since = .None
+        s.seats[i].outbox = EpisodeOutbox {}
+    } else {
+        s.seats.push(Seat { id, name: name.clone(), presence: Presence.empty() })
     }
-    let _ = s.apply(.Pause, now)
-    s.resume_attempts = 0
-    s.connected = false
-    s.state.guest = Presence.empty()
-    s.reconnect_resume_until = if was_playing { .Some(now + RECONNECT_RESUME_MS) } else { pending }
-    s.state.waiting_buffer = s.resume_pending()
+    s.state.revision += 1
 }
 
-pub fn Session.forget_resume(mut s: Session) {
-    s.reconnect_resume_until = .None
-    if s.state.waiting_buffer && s.state.transition.is_none() {
-        s.state.waiting_buffer = false
-        s.state.revision += 1
+pub fn Session.drop(mut s: Session, id: u64, now: f64) {
+    let .Some(i) = s.seat_of(id) else { return }
+    if !s.seats[i].connected { return }
+    s.seats[i].connected = false
+    s.seats[i].announced = false
+    s.seats[i].away_since = .Some(now)
+    s.seats[i].presence = Presence.empty()
+    s.state.revision += 1
+    if s.seats[i].joined && s.state.wants_playback() && !s.state.waiting_buffer {
+        hold(mut s, now)
+        s.resume_attempts = 0
     }
 }
+
+pub fn Session.leave(mut s: Session, id: u64, now: f64) {
+    let .Some(i) = s.seat_of(id) else { return }
+    let _ = s.seats.try_remove(i)
+    s.state.revision += 1
+    if s.seats.is_empty() { let _ = s.apply(.Pause, now) }
+}
+
+priv fn mood(s: Session, seat: Seat) -> Mood {
+    if !seat.connected { return .Away }
+    let stands = standing(s, seat)
+    let held = s.state.waiting_buffer || s.state.transition is .Some(_)
+    match stands {
+        .Lost => .Idle,
+        .Fine => {
+            if seat.joined || s.state.paused { return .Here }
+            if seat.known { .Behind } else { .Arriving }
+        },
+        .Stuck => {
+            if seat.joined && held { return .Awaited }
+            if seat.joined { return .Here }
+            if seat.known { .Behind } else { .Arriving }
+        },
+    }
+}
+
+pub fn Session.people(s: Session) -> Vec<Person> {
+    let host_mood: Mood = if s.state.waiting_buffer && !host_fine(s) { .Awaited } else { .Here }
+    let out: Vec<Person> = [Person { id: 0, name: s.name.clone(), mood: host_mood }]
+    for seat in s.seats { out.push(Person { id: seat.id, name: seat.name.clone(), mood: mood(s, seat) }) }
+    out
+}
+
+priv fn Session.crowd(s: Session, you: u64) -> Crowd { Crowd { people: s.people(), you, paused_who: s.paused_who } }
 
 pub fn Session.snapshot(s: Session, now: f64) -> Snapshot {
     let state = s.state.clone()
     state.position = s.position(now)
     state.host_ms = now
+    state.guest = s.state.host.clone()
+    state.crowd = .Some(s.crowd(0))
+    state
+}
+
+pub fn Session.snapshot_for(s: Session, common: Snapshot, i: u64) -> Snapshot {
+    let state = common.clone()
+    state.guest = s.seats[i].presence.clone()
+    state.crowd = .Some(s.crowd(s.seats[i].id))
+    let shown = std.mem.take(mut state.guest.stream_progress)
+    if move shown is .Some(progress) {
+        progress.cached_ranges = []
+        state.guest.stream_progress = .Some(move progress)
+    }
     state
 }

@@ -15,7 +15,6 @@ priv fn order(mut d: Desk, command: room.PlayerCommand) {
 pub fn Desk.feed_host(mut d: Desk) {
     d.host.set_generation(d.generation)
     d.host.fatal_error = d.fatal_error.is_some()
-    d.host.stream_errored = d.view.stream.phase is .Error(_)
     let streams = d.local_media.is_some()
     d.host.presence.media = d.presence.media.clone()
     d.host.presence.file_name = d.presence.file_name.clone()
@@ -27,10 +26,6 @@ pub fn Desk.feed_host(mut d: Desk) {
     d.host.presence.stream_invite = d.stream.invited
 }
 
-priv fn guest_switched(state: room.Snapshot) -> bool {
-    state.guest.media.is_some() && state.guest.media != state.host.media
-}
-
 pub fn Desk.flush_host(mut d: Desk) {
     let outputs = d.host.take_outputs()
     d.presence = d.host.presence.clone()
@@ -40,27 +35,29 @@ pub fn Desk.flush_host(mut d: Desk) {
     d.view.scheduled_start_ms = d.host.driver.scheduled_start_ms
     d.view.last_start_ms = d.host.driver.last_start_ms
     d.view.last_start_id = d.host.driver.last_start_id
-    let done = d.view.stream.phase is .Complete
-    if done && d.host.snapshot is .Some(state) && guest_switched(state) { d.stop_stream(false) }
+    d.release_switched()
     let load: Option<u64> = .None
     for output in move outputs {
         match move output {
-            .Send(message) => if message is .Episodes(_) { d.pages.push(message) } else { d.send(message) },
+            .Send { to, message } => if message is .Episodes(_) { d.pages.push(Parcel { to, message }) } else { d.send_to(to, message) },
             .Player(command) => order(mut d, command),
             .Notice(notice) => {
                 let text = d.text().errors
                 d.view.notice = .Some(match notice {
-                    .Reconnected => text.reconnected,
                     .StartCancelled => text.start_cancelled,
                     .StartTimeout => text.start_timeout,
                 })
             },
             .ClearNotice => d.view.notice = .None,
-            .Disconnect => d.disconnected(),
-            .WebGuestJoined => d.queue_shared(),
-            .WebStreamOffer(offer) => d.stream_offered(offer),
-            .StreamStop { id, ended } => d.stream_stopped(id, ended),
-            .SubtitleRequest { track } => d.wants_embedded(track),
+            .Disconnect { who } => {
+                d.lines.push(RoomOrder.HangUp { who })
+                d.guest_away(who)
+                d.view.connected = d.host.is_connected()
+            },
+            .WebGuestJoined { who } => d.queue_shared(who),
+            .WebStreamOffer { who, offer } => d.stream_offered(who, offer),
+            .StreamStop { who, id, ended } => d.guest_stopped(who, id, ended),
+            .SubtitleRequest { who, track } => d.wants_embedded(who, track),
             .LoadEpisode { id } => load = .Some(id),
         }
     }
@@ -147,7 +144,7 @@ pub fn Desk.control(mut d: Desk, control: room.Control) {
     match d.view.role {
         .Host => {
             d.feed_host()
-            d.host.control(control, .Host, d.now)
+            d.host.control(control, net.HOST, d.now)
             d.flush_host()
         },
         .Guest => {

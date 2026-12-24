@@ -129,6 +129,14 @@ pub fn EpisodesView.name_of(v: EpisodesView, id: u64) -> Option<str> {
 }
 
 @derive(Eq)
+pub struct Headline {
+    pub serial: u64
+    pub name: str
+    pub change: room.Change
+    pub at: f64
+}
+
+@derive(Eq)
 pub struct View {
     pub role: Role = .Local
     pub hosting: bool = false
@@ -140,6 +148,11 @@ pub struct View {
     pub join_request: Option<JoinRequest> = .None
     pub waiting_approval: bool = false
     pub peer_name: Option<str> = .None
+    pub people: Vec<room.Person> = []
+    pub me: u64 = 0
+    pub my_name: str = ""
+    pub news: Vec<Headline> = []
+    pub paused_name: Option<str> = .None
     pub watching: bool = false
     pub connected: bool = false
     pub peer_left: bool = false
@@ -228,6 +241,7 @@ pub enum Command {
     AudioTrack(i64)
     SubtitleTrack(Option<i64>)
     SetLanguage(words.Language)
+    SetName(str)
 }
 
 pub enum PlayerOrder {
@@ -273,7 +287,8 @@ pub enum PlayerNews {
 
 pub enum RoomOrder {
     Start(net.Start)
-    Send(room.Message)
+    Send { to: u64, message: room.Message }
+    HangUp { who: u64 }
     Approve { id: u64, accept: bool }
     Leave
     Search
@@ -313,7 +328,7 @@ pub enum FileJob {
     CancelIdentify
     LoadSubtitle { path: Option<str>, id: u64 }
     ExtractSubtitle { track: u8, id: u64 }
-    SaveLanguage(words.Language)
+    SavePreferences { language: words.Language, name: str }
 }
 
 @derive(Copy, Eq)
@@ -371,6 +386,7 @@ pub enum StreamOrder {
     Answer { offer: room.WebStreamOffer, path: str, hashes: Vec<[u8; 32]>, media: room.Media, name: str, duration: f64, stun: bool, for_browser: bool }
     Connect { answer: room.WebStreamAnswer, reuse: bool }
     Halt
+    Release { id: u64 }
     Forget
     CloseCache(str)
 }

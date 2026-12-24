@@ -223,7 +223,7 @@ async function scenario() {
     await sleep(300);
     snap(notes, "voltou", host, guest);
 
-    const saved = [host.room.secret(), ...host.room.words(), host.room.room(), host.room.resume_key()];
+    const saved = [host.room.secret(), ...host.room.words(), host.room.room(), host.room.resume_keys()];
     host.stop();
     host = new HostPage(page.WebHost.restore("Ana no Firefox", ...saved));
     pages.push(host);

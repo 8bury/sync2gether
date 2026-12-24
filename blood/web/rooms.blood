@@ -68,10 +68,10 @@ priv enum HostCall {
     Room
     Secret
     Words
-    ResumeKey
+    ResumeKeys
     SetStreamCapability { web_stream: bool, web_remux: bool, now: f64 }
     StreamAnswer { now: f64 }
-    SetStreamActive { active: bool, now: f64 }
+    StreamOver { id: u64, now: f64 }
     StopStream { id: u64, now: f64 }
     EndStream { now: f64 }
     InviteStream { invited: bool, now: f64 }
@@ -89,7 +89,7 @@ priv struct HostStart {
     secret: Option<str>
     words: Vec<u8>
     room: Option<str>
-    resume_key: Option<Vec<u8>>
+    resume_keys: Vec<u8> = []
 }
 
 priv const BAD_CALL: str = "Chamada inválida."
@@ -108,6 +108,16 @@ priv fn key_from(bytes: [u8]) -> Option<[u8; 32]> {
     let key: [u8; 32] = [0; 32]
     for i in 0..32u64 { key[i] = bytes[i] }
     .Some(key)
+}
+
+priv fn keys_from(bytes: Vec<u8>) -> Vec<[u8; 32]> {
+    let keys: Vec<[u8; 32]> = []
+    let at: u64 = 0
+    while at + 32 <= bytes.len() {
+        if key_from(bytes.view_of()[at..at + 32]) is .Some(key) { keys.push(key) }
+        at += 32
+    }
+    keys
 }
 
 priv fn key_reply(key: Option<[u8; 32]>) -> Reply {
@@ -205,13 +215,13 @@ priv fn on_host(mut h: page.Host, move call: HostCall, data: [u8]) -> Reply need
             let words = h.identity().words
             return .Data([words[0], words[1]])
         },
-        .ResumeKey => return key_reply(h.resume_key()),
+        .ResumeKeys => return .Data(h.resume_keys()),
         .SetStreamCapability { web_stream, web_remux, now } => h.set_stream_capability(web_stream, web_remux, now),
         .StreamAnswer { now } => {
             let answer = std.json.decode_bytes<room.WebStreamAnswer>(data) catch { _ => return .Flag(false) }
             return .Flag(h.stream_answer(move answer, now))
         },
-        .SetStreamActive { active, now } => h.set_stream_active(active, now),
+        .StreamOver { id, now } => h.stream_over(id, now),
         .StopStream { id, now } => h.stop_stream(id, now),
         .EndStream { now } => h.end_stream(now),
         .InviteStream { invited, now } => h.invite_stream(invited, now),
@@ -233,10 +243,7 @@ priv fn open_host(spec: [u8]) -> Option<page.Host> needs { secure.Sodium } {
             secret: secret.clone(),
             words: [start.words[0], start.words[1]],
             room: start.room.clone(),
-            resume_key: match start.resume_key {
-                .Some(key) => key_from(key),
-                .None => .None,
-            },
+            keys: keys_from(start.resume_keys),
         },
         _ => move fresh,
     }

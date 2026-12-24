@@ -26,24 +26,42 @@ priv fn may_stream(d: Desk, state: room.Snapshot) -> bool {
     }
 }
 
-priv fn at_ease(p: room.Presence) -> bool { p.ready && p.clock_ready && !p.blocked && !p.buffering }
+priv const NEWS_MS: f64 = 5000.0
+
+priv fn show_people(mut d: Desk, state: room.Snapshot) {
+    let .Some(crowd) = state.crowd else { return }
+    for each in room.people_news(d.view.people, crowd.people, crowd.you) {
+        d.serial += 1
+        d.view.news.push(Headline { serial: d.serial, name: each.name.clone(), change: each.change, at: d.now })
+    }
+    d.view.people = crowd.people.clone()
+    d.view.me = crowd.you
+    d.view.paused_name = if state.paused { crowd.pauser() } else { .None }
+    if d.view.role is .Host {
+        let names = crowd.others()
+        d.view.peer_name = if names.is_empty() { .None } else { .Some(std.text.join(names, ", ")) }
+    }
+}
 
 priv fn show_state(mut d: Desk, state: room.Snapshot, clock: room.Clock) {
     let hosting = d.view.role is .Host
-    let peer = if hosting { state.guest.clone() } else { state.host.clone() }
+    let peer = if hosting { d.host.closest_guest() } else { state.host.clone() }
     if d.view.connected { show_peer(mut d.view, peer) }
     d.view.waiting_buffer = state.waiting_buffer
     d.view.paused_by = if state.paused { state.paused_by } else { .None }
+    show_people(mut d, state)
     let outdated = if hosting { d.host.guest_outdated() } else { d.guest.host_outdated() }
     d.view.peer_outdated = d.view.connected && !(d.view.role is .Local) && outdated
     d.view.can_stream = may_stream(d, state)
     d.view.peer_ready = peer.ready
-    d.view.matched = d.view.connected && state.host.media.is_some() && state.host.media == state.guest.media
+    let mine = if hosting { peer.media.clone() } else { state.guest.media.clone() }
+    d.view.matched = d.view.connected && state.host.media.is_some() && state.host.media == mine
     if hosting {
         d.stream.invited = d.stream.invited && !d.view.matched
         d.view.stream_invite = d.stream.invited
     }
-    d.view.ready = d.view.matched && at_ease(state.host) && at_ease(state.guest) && state.transition.is_none() && clock.ready(d.now)
+    let both = if hosting { d.host.session.ready() && peer.at_ease() } else { state.host.at_ease() && state.guest.at_ease() }
+    d.view.ready = d.view.matched && both && state.transition.is_none() && clock.ready(d.now)
     if state.transition is .Some(transition) {
         d.view.preparing = transition.start_at_ms.is_none()
         d.view.scheduled = transition.start_at_ms.is_some()
@@ -94,6 +112,12 @@ pub fn Desk.refresh(mut d: Desk) {
     d.view.preparing = false
     d.view.scheduled = false
     d.view.peer_drift = .None
+    d.view.paused_name = .None
+    d.view.news.retain { each => d.now - each.at < NEWS_MS }
+    if d.view.role is .Local || d.snapshot.is_none() {
+        d.view.people.clear()
+        d.view.news.clear()
+    }
     let clock = if d.view.role is .Host { d.host.clock.clone() } else { d.guest.clock.clone() }
     d.view.rtt_ms = clock.rtt_ms
     if d.snapshot.clone() is .Some(state) { show_state(mut d, state, clock) }

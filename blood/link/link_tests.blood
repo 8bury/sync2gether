@@ -204,23 +204,23 @@ test "both sides connect, talk, resume and say goodbye" {
         joined(mut g, 10.0)
         let p = Pair { host: move h, guest: move g, id }
         exchange(mut p, 20.0)
-        assert p.host_events.len() == 1 && p.host_events[0] is .Connected(name) && name == "Firefox"
+        assert p.host_events.len() == 1 && p.host_events[0] is .Connected { who: 1, peer } && peer == "Firefox"
         assert p.guest_events.len() == 1 && p.guest_events[0] is .Connected(name) && name == "Navegador"
-        assert p.host.resume_key() == p.guest.key()
+        assert p.host.identity().keys == [p.guest.key() ?? [0; 32]]
 
         p.guest.send(.Ping { sent_ms: 1.5 })?
         p.guest.send(.Ping { sent_ms: 2.5 })?
         exchange(mut p, 30.0)
         assert p.host_events.len() == 3
-        assert p.host_events[2] is .Message { message: .Ping { sent_ms }, at } && sent_ms == 2.5 && at == 30.0
+        assert p.host_events[2] is .Message { who: 1, message: .Ping { sent_ms }, at } && sent_ms == 2.5 && at == 30.0
 
         assert p.guest.tick(30.0 + SILENCE_MS + 1.0) is .Some(.Lost)
         let lost = p.host.accept_closed(p.id)
-        assert lost is .Some(.Disconnected)
+        assert lost is .Some(.Disconnected(1))
         p.id = incoming(mut p.host, 2, 6000.0)
         joined(mut p.guest, 6000.0)
         exchange(mut p, 6010.0)
-        assert p.guest.is_open() && p.host.is_guest_connected()
+        assert p.guest.is_open() && p.host.members() == [1]
 
         p.host.leave()
         exchange(mut p, 6020.0)
@@ -242,7 +242,98 @@ test "a tampered message drops the connection" {
         let sent = p.guest.take_output()
         sent[9] ^= 1
         let events = p.host.accept_data(p.id, sent, 30.0)
-        assert events.len() == 1 && events[0] is .Disconnected
-        assert !p.host.is_guest_connected()
+        assert events.len() == 1 && events[0] is .Disconnected(1)
+        assert p.host.members().is_empty()
+    }
+}
+
+priv struct Crowd {
+    host: HostLink
+    guests: Vec<GuestLink> = []
+    ids: Vec<u64> = []
+    host_events: Vec<HostEvent> = []
+    guest_events: Vec<(u64, GuestEvent)> = []
+}
+
+priv fn crowd() -> Crowd needs { secure.Sodium } fails { secure.Error } {
+    let h = host(.None)?
+    let _ = hosting(mut h, 0.0)
+    Crowd { host: move h }
+}
+
+priv fn mingle(mut c: Crowd, now: f64) needs { secure.Sodium } {
+    for _ in 0..6 {
+        for i in 0..c.guests.len() {
+            let up = c.guests[i].take_output()
+            if !up.is_empty() { for event in move c.host.accept_data(c.ids[i], up, now) { c.host_events.push(move event) } }
+        }
+        for i in 0..c.guests.len() {
+            let down = c.host.take_accept_output(c.ids[i])
+            if !down.is_empty() { for event in move c.guests[i].receive(down, now) { c.guest_events.push((i, move event)) } }
+        }
+    }
+    let _ = c.host.take_commands()
+}
+
+priv fn enter(mut c: Crowd, now: f64) needs { secure.Sodium } {
+    let g = guest()
+    let ticket = c.guests.len() + 1
+    c.ids.push(incoming(mut c.host, ticket, now))
+    joined(mut g, now)
+    c.guests.push(move g)
+    mingle(mut c, now)
+}
+
+test "several guests share a room and each one gets only their messages" {
+    provide { secure.Sodium } {
+        let c = crowd()?
+        for i in 1..=3u64 { enter(mut c, i.to_f64() * 10.0) }
+        assert c.host.members() == [1, 2, 3]
+        c.guest_events.clear()
+        c.host_events.clear()
+        c.host.send(2, .Ping { sent_ms: 7.0 })?
+        c.guests[2].send(.Ping { sent_ms: 9.0 })?
+        mingle(mut c, 40.0)
+        assert c.guest_events.len() == 1 && c.guest_events[0].0 == 1
+        assert c.host_events.len() == 1 && c.host_events[0] is .Message { who: 3, .. }
+
+        c.guests[0].send(.Bye)?
+        mingle(mut c, 50.0)
+        assert c.host_events[1] is .PeerLeft(1) && c.host.members() == [2, 3]
+        c.host.drop_guest(2)
+        assert c.host.members() == [3]
+    }
+}
+
+test "a guest who returns takes their own seat even before the old connection dies" {
+    provide { secure.Sodium } {
+        let c = crowd()?
+        enter(mut c, 10.0)
+        enter(mut c, 20.0)
+        c.host_events.clear()
+        assert c.guests[0].closed(30.0) is .Some(.Lost)
+        c.ids[0] = incoming(mut c.host, 9, 40.0)
+        joined(mut c.guests[0], 40.0)
+        mingle(mut c, 50.0)
+        assert c.host_events.len() == 1 && c.host_events[0] is .Connected { who: 1, .. }
+        assert c.host.members().len() == 2 && c.host.conn_of(1) == .Some(c.ids[0])
+        assert c.guests[0].is_open() && c.guests[1].is_open()
+    }
+}
+
+test "a full room says so to whoever arrives next" {
+    provide { secure.Sodium } {
+        let c = crowd()?
+        for i in 1..=room.MAX_PEOPLE - 1 { enter(mut c, i.to_f64()) }
+        assert c.host.members().len() == room.MAX_PEOPLE - 1
+        c.guest_events.clear()
+        enter(mut c, 20.0)
+        assert c.host.members().len() == room.MAX_PEOPLE - 1
+        assert c.guest_events[c.guest_events.len() - 1].1 is .Fatal(.RoomFull)
+        assert c.guests[room.MAX_PEOPLE - 1].ended()
+        c.host.drop_guest(1)
+        let _ = c.host.take_commands()
+        enter(mut c, 30.0)
+        assert c.host.members().len() == room.MAX_PEOPLE - 1
     }
 }

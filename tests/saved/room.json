@@ -46,12 +46,26 @@
    "host_web_stream": true,
    "loaded": true,
    "matched": true,
+   "me": 0,
    "mismatch": false,
    "notice": null,
    "paused": true,
    "paused_by": null,
+   "paused_name": null,
    "peer": "Beto no Chrome",
    "peer_left": false,
+   "people": [
+    {
+     "id": 0,
+     "name": "Ana no Firefox",
+     "mood": "here"
+    },
+    {
+     "id": 1,
+     "name": "Beto no Chrome",
+     "mood": "here"
+    }
+   ],
    "playing": false,
    "position": "number",
    "preparing": false,
@@ -100,12 +114,26 @@
    "host_web_stream": true,
    "loaded": true,
    "matched": true,
+   "me": 1,
    "mismatch": false,
    "notice": null,
    "paused": true,
    "paused_by": null,
+   "paused_name": null,
    "peer": "Ana no Firefox",
    "peer_left": false,
+   "people": [
+    {
+     "id": 0,
+     "name": "Ana no Firefox",
+     "mood": "here"
+    },
+    {
+     "id": 1,
+     "name": "Beto no Chrome",
+     "mood": "here"
+    }
+   ],
    "player_paused": true,
    "playing": false,
    "position": "number",
@@ -161,12 +189,26 @@
    "host_web_stream": true,
    "loaded": true,
    "matched": true,
+   "me": 0,
    "mismatch": false,
    "notice": null,
    "paused": false,
    "paused_by": null,
+   "paused_name": null,
    "peer": "Beto no Chrome",
    "peer_left": false,
+   "people": [
+    {
+     "id": 0,
+     "name": "Ana no Firefox",
+     "mood": "here"
+    },
+    {
+     "id": 1,
+     "name": "Beto no Chrome",
+     "mood": "here"
+    }
+   ],
    "playing": true,
    "position": "number",
    "preparing": false,
@@ -215,12 +257,26 @@
    "host_web_stream": true,
    "loaded": true,
    "matched": true,
+   "me": 1,
    "mismatch": false,
    "notice": null,
    "paused": false,
    "paused_by": null,
+   "paused_name": null,
    "peer": "Ana no Firefox",
    "peer_left": false,
+   "people": [
+    {
+     "id": 0,
+     "name": "Ana no Firefox",
+     "mood": "here"
+    },
+    {
+     "id": 1,
+     "name": "Beto no Chrome",
+     "mood": "here"
+    }
+   ],
    "player_paused": false,
    "playing": true,
    "position": "number",
@@ -276,12 +332,26 @@
    "host_web_stream": true,
    "loaded": true,
    "matched": true,
+   "me": 0,
    "mismatch": false,
    "notice": null,
    "paused": true,
    "paused_by": "Guest",
+   "paused_name": "Beto no Chrome",
    "peer": "Beto no Chrome",
    "peer_left": false,
+   "people": [
+    {
+     "id": 0,
+     "name": "Ana no Firefox",
+     "mood": "here"
+    },
+    {
+     "id": 1,
+     "name": "Beto no Chrome",
+     "mood": "here"
+    }
+   ],
    "playing": false,
    "position": "number",
    "preparing": false,
@@ -330,12 +400,26 @@
    "host_web_stream": true,
    "loaded": true,
    "matched": true,
+   "me": 1,
    "mismatch": false,
    "notice": null,
    "paused": true,
    "paused_by": "Guest",
+   "paused_name": null,
    "peer": "Ana no Firefox",
    "peer_left": false,
+   "people": [
+    {
+     "id": 0,
+     "name": "Ana no Firefox",
+     "mood": "here"
+    },
+    {
+     "id": 1,
+     "name": "Beto no Chrome",
+     "mood": "here"
+    }
+   ],
    "player_paused": true,
    "playing": false,
    "position": "number",
@@ -391,12 +475,26 @@
    "host_web_stream": true,
    "loaded": true,
    "matched": true,
+   "me": 0,
    "mismatch": false,
    "notice": null,
    "paused": true,
    "paused_by": "Guest",
+   "paused_name": "Beto no Chrome",
    "peer": "Beto no Chrome",
    "peer_left": false,
+   "people": [
+    {
+     "id": 0,
+     "name": "Ana no Firefox",
+     "mood": "here"
+    },
+    {
+     "id": 1,
+     "name": "Beto no Chrome",
+     "mood": "here"
+    }
+   ],
    "playing": false,
    "position": "number",
    "preparing": false,
@@ -445,12 +543,26 @@
    "host_web_stream": true,
    "loaded": true,
    "matched": true,
+   "me": 1,
    "mismatch": false,
    "notice": null,
    "paused": true,
    "paused_by": "Guest",
+   "paused_name": null,
    "peer": "Ana no Firefox",
    "peer_left": false,
+   "people": [
+    {
+     "id": 0,
+     "name": "Ana no Firefox",
+     "mood": "here"
+    },
+    {
+     "id": 1,
+     "name": "Beto no Chrome",
+     "mood": "here"
+    }
+   ],
    "player_paused": true,
    "playing": false,
    "position": "number",
@@ -555,12 +667,26 @@
    "host_web_stream": true,
    "loaded": true,
    "matched": true,
+   "me": 0,
    "mismatch": false,
    "notice": null,
    "paused": true,
    "paused_by": "Guest",
+   "paused_name": "Beto no Chrome",
    "peer": "Beto no Chrome",
    "peer_left": false,
+   "people": [
+    {
+     "id": 0,
+     "name": "Ana no Firefox",
+     "mood": "here"
+    },
+    {
+     "id": 1,
+     "name": "Beto no Chrome",
+     "mood": "here"
+    }
+   ],
    "playing": false,
    "position": "number",
    "preparing": false,
@@ -609,12 +735,26 @@
    "host_web_stream": true,
    "loaded": true,
    "matched": true,
+   "me": 1,
    "mismatch": false,
    "notice": null,
    "paused": true,
    "paused_by": "Guest",
+   "paused_name": null,
    "peer": "Ana no Firefox",
    "peer_left": false,
+   "people": [
+    {
+     "id": 0,
+     "name": "Ana no Firefox",
+     "mood": "here"
+    },
+    {
+     "id": 1,
+     "name": "Beto no Chrome",
+     "mood": "here"
+    }
+   ],
    "player_paused": true,
    "playing": false,
    "position": "number",
@@ -670,12 +810,26 @@
    "host_web_stream": true,
    "loaded": true,
    "matched": true,
+   "me": 0,
    "mismatch": false,
    "notice": null,
    "paused": true,
-   "paused_by": null,
+   "paused_by": "Guest",
+   "paused_name": "Beto no Chrome",
    "peer": "Beto no Chrome",
    "peer_left": false,
+   "people": [
+    {
+     "id": 0,
+     "name": "Ana no Firefox",
+     "mood": "here"
+    },
+    {
+     "id": 1,
+     "name": "Beto no Chrome",
+     "mood": "here"
+    }
+   ],
    "playing": false,
    "position": "number",
    "preparing": false,
@@ -724,12 +878,26 @@
    "host_web_stream": true,
    "loaded": true,
    "matched": true,
+   "me": 1,
    "mismatch": false,
-   "notice": null,
+   "notice": "Conexão restabelecida. Aperte reproduzir para continuar.",
    "paused": true,
-   "paused_by": null,
+   "paused_by": "Guest",
+   "paused_name": null,
    "peer": "Ana no Firefox",
    "peer_left": false,
+   "people": [
+    {
+     "id": 0,
+     "name": "Ana no Firefox",
+     "mood": "here"
+    },
+    {
+     "id": 1,
+     "name": "Beto no Chrome",
+     "mood": "here"
+    }
+   ],
    "player_paused": true,
    "playing": false,
    "position": "number",
@@ -785,12 +953,26 @@
    "host_web_stream": true,
    "loaded": true,
    "matched": true,
+   "me": 0,
    "mismatch": false,
    "notice": null,
    "paused": false,
    "paused_by": null,
+   "paused_name": null,
    "peer": "Beto no Chrome",
    "peer_left": false,
+   "people": [
+    {
+     "id": 0,
+     "name": "Ana no Firefox",
+     "mood": "here"
+    },
+    {
+     "id": 1,
+     "name": "Beto no Chrome",
+     "mood": "here"
+    }
+   ],
    "playing": true,
    "position": "number",
    "preparing": false,
@@ -839,12 +1021,26 @@
    "host_web_stream": true,
    "loaded": true,
    "matched": true,
+   "me": 1,
    "mismatch": false,
    "notice": null,
    "paused": false,
    "paused_by": null,
+   "paused_name": null,
    "peer": "Ana no Firefox",
    "peer_left": false,
+   "people": [
+    {
+     "id": 0,
+     "name": "Ana no Firefox",
+     "mood": "here"
+    },
+    {
+     "id": 1,
+     "name": "Beto no Chrome",
+     "mood": "here"
+    }
+   ],
    "player_paused": false,
    "playing": true,
    "position": "number",
@@ -897,12 +1093,15 @@
    "host_web_stream": true,
    "loaded": true,
    "matched": false,
+   "me": 0,
    "mismatch": false,
    "notice": null,
-   "paused": true,
+   "paused": false,
    "paused_by": null,
-   "peer": "Beto no Chrome",
+   "paused_name": null,
+   "peer": null,
    "peer_left": false,
+   "people": [],
    "playing": false,
    "position": "number",
    "preparing": false,
@@ -948,12 +1147,15 @@
    "host_web_stream": false,
    "loaded": true,
    "matched": false,
+   "me": 0,
    "mismatch": false,
    "notice": "Ana no Firefox encerrou a sala.",
    "paused": true,
    "paused_by": null,
+   "paused_name": null,
    "peer": "Ana no Firefox",
    "peer_left": true,
+   "people": [],
    "player_paused": true,
    "playing": false,
    "position": "number",

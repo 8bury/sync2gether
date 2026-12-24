@@ -19,9 +19,9 @@ bash "$here/episodes-films.sh" "$root/.cache/episodes"
 [ -n "${SKIP_BUILD:-}" ] || bash "$root/scripts/build-web.sh" "$out/page"
 status=0
 port=47431
-for steps in web queue; do
+for steps in web group queue; do
   films=("$film")
-  [ "$steps" = web ] || films=("$root/.cache/episodes/Show E1.mkv" "$root/.cache/episodes/Show E2.mkv")
+  [ "$steps" != queue ] || films=("$root/.cache/episodes/Show E1.mkv" "$root/.cache/episodes/Show E2.mkv")
   pids=()
   for browser in firefox chrome; do
     timeout 100 bash "$root/scripts/headless.sh" python3 "$here/web.py" "$root" "${films[0]}" "$port" "$browser" "$steps" "${films[@]:1}" \

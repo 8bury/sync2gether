@@ -14,6 +14,7 @@ pub enum GuestFatal {
     HostUnreachable
     ConnectionNotAccepted
     RoomClosedByHost
+    RoomFull
 }
 
 pub fn GuestFatal.pt_br_web(f: GuestFatal) -> str {
@@ -25,6 +26,7 @@ pub fn GuestFatal.pt_br_web(f: GuestFatal) -> str {
         .HostUnreachable => "Não foi possível falar com o anfitrião. Confira a internet e se a sala continua aberta.",
         .ConnectionNotAccepted => "A sala não aceita mais esta conexão. Entre de novo com o link.",
         .RoomClosedByHost => "A sala foi encerrada pelo anfitrião.",
+        .RoomFull => "A sala já está cheia. Cabem até 8 pessoas.",
     }
 }
 
@@ -237,6 +239,10 @@ priv fn guest_advance(mut l: GuestLink, frame: [u8], now: f64) -> Option<GuestEv
             if message is .Bye {
                 l.leave()
                 return .Some(.PeerLeft)
+            }
+            if message is .Busy {
+                l.leave()
+                return .Some(.Fatal(.RoomFull))
             }
             l.step = .Open(move channel)
             .Some(.Message(move message))

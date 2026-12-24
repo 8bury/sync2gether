@@ -431,6 +431,7 @@ pub struct Errors {
     pub host_unreachable: str
     pub connection_not_accepted: str
     pub room_closed_by_host: str
+    pub room_full: str
     pub request_refused: str
     pub join_failed: str
     pub room_closed_or_busy: str

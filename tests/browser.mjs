@@ -4,7 +4,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { extname, join } from "node:path";
 import { spawn } from "node:child_process";
 
-const [name, site, relay, code, out] = process.argv.slice(2);
+const [name, site, relay, code, out, film] = process.argv.slice(2);
 export const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 const types = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".wasm": "application/wasm", ".ttf": "font/ttf" };
 const policy = readFileSync(new URL("../web/Caddyfile", import.meta.url), "utf8")
@@ -13,7 +13,7 @@ const policy = readFileSync(new URL("../web/Caddyfile", import.meta.url), "utf8"
 const server = createServer((request, response) => {
   const path = new URL(request.url, "http://x").pathname.replace(/^\/$/, "/index.html");
   try {
-    const body = path === "/config.js" ? `export const RELAY_URL = "${relay}";\n` : readFileSync(join(site, path));
+    const body = path === "/config.js" ? `export const RELAY_URL = "${relay}";\n` : readFileSync(path === "/film" ? film : join(site, path));
     response.writeHead(200, { "Content-Type": types[extname(path)] ?? "application/octet-stream", "Content-Security-Policy": policy });
     response.end(body);
   } catch {
@@ -21,7 +21,7 @@ const server = createServer((request, response) => {
   }
 });
 await new Promise((done) => server.listen(0, "127.0.0.1", done));
-const page = `http://127.0.0.1:${server.address().port}/#${code}`;
+const page = `http://127.0.0.1:${server.address().port}/`;
 
 const freePort = () => new Promise((done) => {
   const probe = listen().listen(0, "127.0.0.1", () => {
@@ -54,8 +54,7 @@ const child = firefox
 
 async function address() {
   if (firefox) return `ws://127.0.0.1:${port}/session`;
-  const targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
-  return targets.find((target) => target.type === "page").webSocketDebuggerUrl;
+  return (await (await fetch(`http://127.0.0.1:${port}/json/version`)).json()).webSocketDebuggerUrl;
 }
 
 async function connect() {
@@ -72,7 +71,6 @@ async function connect() {
 }
 
 let next = 0;
-let context = null;
 const waiting = new Map();
 const socket = await connect();
 socket.onmessage = (event) => {
@@ -81,56 +79,77 @@ socket.onmessage = (event) => {
   waiting.delete(value.id);
 };
 
-function call(method, params) {
+function call(method, params, sessionId) {
   const id = ++next;
-  socket.send(JSON.stringify({ id, method, params }));
+  socket.send(JSON.stringify({ id, method, params, sessionId }));
   return new Promise((done, fail) => waiting.set(id, (value) => (
     value.error ? fail(new Error(`${method}: ${JSON.stringify(value)}`)) : done(value.result)
   )));
 }
 
-export async function evaluate(expression) {
-  if (firefox) {
-    const result = await call("script.evaluate", { expression, target: { context }, awaitPromise: true });
-    if (result.type !== "success") throw new Error(JSON.stringify(result).slice(0, 600));
+class Tab {
+  constructor(id) { this.id = id; }
+
+  static async open(hash) {
+    const url = `${page}${hash ? `#${hash}` : ""}`;
+    if (firefox) {
+      const { context } = await call("browsingContext.create", { type: "window" });
+      await call("browsingContext.navigate", { context, url, wait: "complete" });
+      return new Tab(context);
+    }
+    const { targetId } = await call("Target.createTarget", { url, newWindow: true });
+    const { sessionId } = await call("Target.attachToTarget", { targetId, flatten: true });
+    return new Tab(sessionId);
+  }
+
+  async evaluate(expression) {
+    if (firefox) {
+      const result = await call("script.evaluate", { expression, target: { context: this.id }, awaitPromise: true });
+      if (result.type !== "success") throw new Error(JSON.stringify(result).slice(0, 600));
+      return result.result.value;
+    }
+    const result = await call("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true }, this.id);
+    if (result.exceptionDetails) throw new Error(JSON.stringify(result.exceptionDetails).slice(0, 600));
     return result.result.value;
   }
-  const result = await call("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
-  if (result.exceptionDetails) throw new Error(JSON.stringify(result.exceptionDetails).slice(0, 600));
-  return result.result.value;
+
+  text(id) { return this.evaluate(`document.getElementById('${id}').textContent`); }
+
+  run(script) { return this.evaluate(`${script}; true`); }
+
+  async until(what, expression, seconds = 20) {
+    const limit = Date.now() + seconds * 1000;
+    while ((await this.evaluate(expression)) !== true) {
+      if (Date.now() > limit) {
+        throw new Error(`${what}; status=${await this.text("status")} copy=${await this.text("copy-status")} notice=${await this.text("notice")}`);
+      }
+      await sleep(100);
+    }
+    console.log(`ok ${what}`);
+  }
+
+  seek(seconds) {
+    return this.run(`(() => { const bar = document.getElementById('seekbar'); const v = document.getElementById('video');
+      bar.value = String(Math.round(${seconds} / v.duration * Number(bar.max))); bar.dispatchEvent(new Event('input', { bubbles: true }));
+      bar.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+  }
 }
 
-export const text = (id) => evaluate(`document.getElementById('${id}').textContent`);
+export const open = (hash) => Tab.open(hash);
+let first = null;
+export const text = (id) => first.text(id);
+export const run = (script) => first.run(script);
+export const seek = (seconds) => first.seek(seconds);
+export const until = (what, expression, seconds) => first.until(what, expression, seconds);
 export const video = (test) => `(() => { const v = document.getElementById('video'); return Boolean(${test}); })()`;
 export const cue = (words) => video(`v.textTracks[0]?.activeCues?.[0]?.text.includes('${words}')`);
-
-export async function until(what, expression, seconds = 20) {
-  const limit = Date.now() + seconds * 1000;
-  while ((await evaluate(expression)) !== true) {
-    if (Date.now() > limit) {
-      throw new Error(`${what}; status=${await text("status")} copy=${await text("copy-status")} notice=${await text("notice")}`);
-    }
-    await sleep(100);
-  }
-  console.log(`ok ${what}`);
-}
-
-export const run = (script) => evaluate(`${script}; true`);
-export const seek = (seconds) => run(`(() => { const bar = document.getElementById('seekbar'); const v = document.getElementById('video');
-  bar.value = String(Math.round(${seconds} / v.duration * Number(bar.max))); bar.dispatchEvent(new Event('input', { bubbles: true }));
-  bar.dispatchEvent(new Event('change', { bubbles: true })); })()`);
 
 export async function visit(steps) {
   let status = 0;
   try {
-    if (firefox) {
-      await call("session.new", { capabilities: {} });
-      context = (await call("browsingContext.getTree", {})).contexts[0].context;
-      await call("browsingContext.navigate", { context, url: page, wait: "complete" });
-    } else {
-      await call("Page.navigate", { url: page });
-    }
-    await steps();
+    if (firefox) await call("session.new", { capabilities: {} });
+    first = await open(code);
+    await steps(first);
   } catch (error) {
     console.log(`FAILED ${error.message}`);
     status = 1;

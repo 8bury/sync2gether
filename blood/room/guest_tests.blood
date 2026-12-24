@@ -192,7 +192,7 @@ priv fn guest_has(outputs: Vec<GuestOutput>, notice: GuestNotice) -> bool {
     outputs.any { o => o is .Notice(n) && n == notice }
 }
 
-priv fn resumes_player(outputs: Vec<GuestOutput>) -> bool { outputs.any { o => o is .Player(.Pause(false)) } }
+priv fn resumes_player(outputs: Vec<GuestOutput>) -> bool { outputs.any { o => o is .Player(.Pause(false)) || o is .Player(.Schedule { .. }) } }
 
 priv fn tell(mut g: Guest, move state: Snapshot, now: f64) { g.receive_message(.State(move state), now, now) }
 
@@ -327,6 +327,8 @@ test "a start missed after the room started catches up without a cancel notice" 
         g.correct(now)
         let more = g.take_outputs()
         cancelled = cancelled || guest_has(more, .StartCancelled)
+        let boarding = prepare_token(more)
+        if boarding > 0 { g.player_prepared(boarding, now) }
         resumed = resumed || resumes_player(more)
         now += 20.0
     }

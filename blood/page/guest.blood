@@ -7,6 +7,8 @@ pub struct GuestView {
     pub reconnecting: bool
     pub ended: bool
     pub peer: Option<str>
+    pub people: Vec<room.Person> = []
+    pub me: u64 = 0
     pub error: Option<str>
     pub notice: Option<str>
     pub clock_ready: bool
@@ -28,6 +30,7 @@ pub struct GuestView {
     pub mismatch: bool = false
     pub paused: bool = true
     pub paused_by: Option<room.Side> = .None
+    pub paused_name: Option<str> = .None
     pub player_paused: bool = true
     pub playing: bool = false
     pub position: f64
@@ -58,6 +61,7 @@ pub struct Guest {
     priv core: room.Guest
     priv reconnecting: bool
     priv peer: Option<str>
+    priv people: Vec<room.Person>
     priv notice: Option<str>
     priv fatal_error: Option<str>
     priv player_error: Option<str>
@@ -81,6 +85,7 @@ pub fn Guest.new(code: str, name: str) -> Option<Guest> {
         core: room.Guest.new(true),
         reconnecting: false,
         peer: .None,
+        people: [],
         notice: .None,
         fatal_error: .None,
         player_error: .None,
@@ -148,6 +153,7 @@ pub fn Guest.tick(mut g: Guest, now: f64) needs { secure.Sodium } {
         g.core.correct(now)
         g.flush()
     }
+    meet(mut g.people, g.core.snapshot, mut g.orders)
 }
 
 pub fn Guest.leave(mut g: Guest, now: f64) needs { secure.Sodium } {
@@ -474,6 +480,10 @@ pub fn Guest.view(g: Guest) -> GuestView {
     view.mismatch = host.media.is_some() && presence.media.is_some() && host.media != presence.media
     view.paused = state.paused
     view.paused_by = state.paused_by
+    let company = company(state)
+    view.people = company.people.clone()
+    view.me = company.me
+    view.paused_name = company.pauser.clone()
     view.waiting_buffer = state.waiting_buffer
     let steps = moving(state)
     view.preparing = steps.preparing

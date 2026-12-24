@@ -6,7 +6,7 @@ A implementação do MVP, a integração com libmpv e os limites da sincronizaç
 
 ## Estado atual
 
-O MVP implementa reprodução local com libmpv, salas de duas pessoas pela
+O MVP implementa reprodução local com libmpv, salas de até 8 pessoas pela
 internet (via relay, com código e criptografia de ponta a ponta) ou por TCP direto na rede local,
 verificação do conteúdo dos arquivos, play/pause/seek coordenados pelo anfitrião,
 correção de desvio e reconexão automática do convidado. Volume e seleção de
@@ -15,7 +15,7 @@ com convidados do navegador e versões atuais do app; a presença anuncia essa
 capacidade para manter compatibilidade com versões antigas. Convidados do app
 podem abrir também um arquivo de legenda local.
 
-A sessão só permite play quando ambos carregaram arquivos com o mesmo hash
+A sessão só permite play quando quem está na sala tem o filme com o mesmo hash
 BLAKE3 e nenhum player está bloqueado. O hash cobre o arquivo inteiro e é
 calculado em segundo plano. Arquivos grandes podem levar algum tempo para
 ficarem prontos. Cópias com remux ou metadados diferentes são consideradas
@@ -23,7 +23,7 @@ arquivos diferentes, mesmo quando o conteúdo audiovisual parece igual.
 
 A perda de conexão, um erro de reprodução ou fim do filme pausa a sessão.
 Quando um player precisa aguardar cache (`paused-for-cache`), a sessão entra em
-espera de buffer (`waiting_buffer`) com indicador de carregamento nos dois PCs e
+espera de buffer (`waiting_buffer`) com indicador de carregamento em todos os PCs e
 retoma automaticamente após a estabilização do cache (ou permanece pausada se o
 usuário pausar manualmente). Após a reconexão de rede, os players mantêm o
 player aberto quando o filme não mudou e recuperam a posição do anfitrião. Se a
@@ -79,7 +79,7 @@ partes se ligam assim:
 
 ### Streaming P2P
 
-O vídeo vai direto entre os dois participantes por canais de dados WebRTC
+O vídeo vai direto de quem abriu a sala para cada pessoa por canais de dados WebRTC
 (libdatachannel no app, o próprio navegador na página), com descoberta por STUN; nenhum
 byte de vídeo passa pelo relay. As impressões digitais DTLS são trocadas pelo canal
 cifrado da sala.
@@ -88,6 +88,10 @@ cifrado da sala.
   ao saltar. No convidado, guarda blocos de 256 KiB conferidos por BLAKE3 num cache em
   disco e os entrega ao libmpv por um proxy HTTP em `127.0.0.1` com token aleatório. Em
   quedas curtas, o cache e o proxy continuam ativos enquanto o túnel reconecta.
+- Cada pessoa tem a própria transmissão, com início, fim e falhas independentes. Os
+  trechos convertidos ficam num cache comum (24 trechos no app, 64 MB na página), então
+  quem está no mesmo ponto recebe a mesma conversão. O envio de quem abriu a sala
+  cresce com o número de pessoas que assistem por streaming.
 - `kitchen` prepara filmes que o navegador não abre direto (MKV, áudio AC-3/E-AC-3/DTS,
   `.ts` ou várias faixas de áudio), chamando os programas `ffmpeg` e `ffprobe`: copia o
   vídeo, converte só o áudio incompatível para AAC e extrai legendas de texto (SRT, ASS,
@@ -142,6 +146,32 @@ equivalente, e uma legenda compartilhada é trocada pelo arquivo `.srt` ou `.vtt
 de mesmo nome do novo episódio. Para convidados do navegador, o índice do próximo
 episódio é preparado durante o atual.
 
+### Salas com várias pessoas
+
+Cabem 8 pessoas: quem abriu a sala e até 7 convidados. Cada convidado só conversa com
+quem abriu, que ordena os pedidos e repassa o estado. Qualquer pessoa pode reproduzir,
+pausar e saltar. Quem chega com a sala cheia recebe um aviso.
+
+- **Lugares** (`room/session.blood`): cada convidado ocupa um lugar com presença,
+  preparação e confirmação próprias. O início espera quem está acompanhando o filme.
+- **Quem chega depois** não interrompe os outros: carrega o filme, recebe o ponto atual
+  e entra tocando. Numa sala parada, espera-se por essa pessoa por até 4 s (8 s se ela é
+  a única convidada).
+- **Internet ruim com duas pessoas:** a sala pausa e espera o tempo que for preciso, como
+  sempre foi.
+- **Internet ruim com três ou mais:** a sala espera até 4 s e segue. Quem ficou para trás
+  alcança os outros sozinho. Se a mesma pessoa travar de novo em menos de 3 minutos, a
+  sala não para por ela. Se mais da metade travar ao mesmo tempo, a sala espera.
+- **Queda de conexão:** o lugar fica guardado por 60 s, e a pessoa volta para ele com uma
+  chave própria. Sair de propósito libera o lugar na hora.
+- **Fim da sala:** a sala é efêmera e termina quando quem abriu a encerra. O código deixa
+  de valer.
+
+O estado da sala leva `crowd`: a lista de pessoas (nome e situação), o número de quem
+recebe e quem pausou. Dela saem os avisos de quem entrou, saiu, caiu, voltou ou ficou para
+trás. O campo é opcional: aplicativos e páginas anteriores à 0.12.0 entram numa sala com
+várias pessoas e acompanham o filme, mas só mostram quem abriu.
+
 ### Salas pela internet
 
 As conexões com o relay usam TLS por padrão para nomes públicos (terminado pelo
@@ -165,7 +195,7 @@ player e das threads nativas do libmpv.
 A sincronização usa preparação confirmada e início agendado:
 
 1. O anfitrião ordena cada play ou seek e atribui um identificador à operação.
-2. Os dois players pausam, ajustam a posição e confirmam a preparação após
+2. Os players pausam, ajustam a posição e confirmam a preparação após
    o evento `playback-restart` do libmpv, com posição verificada.
 3. Para reproduzir, o anfitrião escolhe um instante futuro comum. A margem é
    calculada a partir do atraso e da incerteza da conexão, entre 350 ms e 5 s.
@@ -206,10 +236,11 @@ válidas são necessárias antes de iniciar. Uma medição vale por 10 s: relóg
 monotônicos divergem menos de 0,1 ms por segundo, então uma retenção curta da
 rede não invalida a estimativa nem pausa o filme. A conexão é considerada
 perdida após 5 s sem receber nada do parceiro, que envia algo a cada 200 ms;
-só então os dois lados pausam e o convidado tenta reconectar. Se a sala estava
+só então o convidado pausa e tenta reconectar, e a sala segue a regra da seção
+anterior. Se a sala estava
 tocando (ou retomando), a sessão do anfitrião guarda a intenção de retomar por
 60 s e mantém `waiting_buffer`; quando o convidado volta, o anfitrião não faz a
-busca de recuperação e, com os dois prontos por 1 s, inicia a retomada normal.
+busca de recuperação e, com todos prontos por 1 s, inicia a retomada normal.
 Um pedido de pause, de seek (que então permanece pausado), outro arquivo do
 convidado, a saída explícita (`Bye`) ou o fim do prazo cancelam essa retomada.
 Assimetria de

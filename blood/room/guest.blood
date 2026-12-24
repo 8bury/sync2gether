@@ -82,6 +82,8 @@ pub fn Guest.host_outdated(g: Guest) -> bool {
     }
 }
 
+pub fn Guest.in_group(g: Guest) -> bool { g.snapshot is .Some(state) && state.crowd is .Some(crowd) && crowd.people.len() > 2 }
+
 pub fn Guest.is_player_failed(g: Guest) -> bool { g.player_failed }
 
 pub fn Guest.is_connected(g: Guest) -> bool { g.connected }
@@ -243,13 +245,13 @@ pub fn Guest.player_missed(mut g: Guest, token: u64, now: f64) {
 
 pub fn Guest.player_error(mut g: Guest, now: f64) {
     g.player_failed = true
-    g.control(.Pause, now)
+    if !g.in_group() { g.control(.Pause, now) }
     g.progress(now)
 }
 
 pub fn Guest.player_unavailable(mut g: Guest, now: f64) {
     g.fatal_error = true
-    g.control(.Pause, now)
+    if !g.in_group() { g.control(.Pause, now) }
     g.progress(now)
 }
 

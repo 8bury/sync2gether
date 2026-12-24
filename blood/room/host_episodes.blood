@@ -104,10 +104,12 @@ priv fn control_episodes(mut h: Host, control: Control, now: f64) -> bool {
 
 priv fn episode_ended(h: Host, now: f64) -> bool {
     let state = h.session.state
-    h.session.connected
-        && state.transition.is_none()
-        && state.same_media()
-        && (state.host.ended || ended_near_end(state.guest.ended, h.session.position(now), state.host.duration))
+    if state.transition.is_some() || state.host.media.is_none() { return false }
+    if state.host.ended { return true }
+    let position = h.session.position(now)
+    h.session.seats.any { seat =>
+        seat.joined && seat.presence.media == state.host.media && ended_near_end(seat.presence.ended, position, state.host.duration)
+    }
 }
 
 priv fn on_current_episode(h: Host) -> bool {
@@ -122,16 +124,26 @@ priv fn advance_episodes(mut h: Host, now: f64) {
     let before = h.episodes.cursor()
     let target = h.episodes.tick(episode_ended(h, now), now)
     if h.episodes.is_switching() {
-        let on_target = h.session.ready() && on_current_episode(h)
-        let guest = h.session.state.guest
-        let checking = h.presence.loading || (guest.loading && guest.verification.is_some())
-        if h.episodes.autoplay(on_target, checking, now) { h.control(.Play, .Host, now) }
+        let host_there = h.session.has_film() && on_current_episode(h)
+        h.session.wait_for_film(host_there, now)
+        let on_target = h.session.ready() && host_there
+        let checking = h.presence.loading || h.session.seats.any { seat =>
+            seat.joined && seat.presence.loading && seat.presence.verification.is_some()
+        }
+        let overdue = host_there && !checking && h.episodes.is_overdue(now)
+        if h.episodes.autoplay(on_target, checking, now) || overdue {
+            h.session.switching = false
+            h.control(.Play, 0, now)
+        }
     }
     refresh_cursor(mut h, before, now)
     if target is .Some(id) { h.outputs.push(.LoadEpisode(id)) }
-    if !h.session.connected || !h.session.state.guest.episodes {
-        h.outbox = EpisodeOutbox {}
-    } else if next_page(mut h.outbox, h.episodes) is .Some(page) {
-        host_send(mut h, .Episodes(move page))
+    for i in 0..h.session.seats.len() {
+        let id = h.session.seats[i].id
+        if !h.session.seats[i].connected || !h.session.seats[i].presence.episodes {
+            h.session.seats[i].outbox = EpisodeOutbox {}
+        } else if next_page(mut h.session.seats[i].outbox, h.episodes) is .Some(page) {
+            host_send(mut h, id, .Episodes(move page))
+        }
     }
 }

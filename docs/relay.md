@@ -99,8 +99,8 @@ O segredo do anfitrião tem 128 bits aleatórios e trafega protegido pelo TLS
 entre cliente e relay. Sem ele, ninguém assume o número nem aceita entradas na
 sala. O handshake TLS tem prazo de 5 s para evitar esgotamento de vagas.
 
-Limites padrão: 4096 conexões, 32 por IP, 10 000 salas, 8 salas por IP, 4
-entradas pendentes e 2 conexões pareadas por sala, 256 KiB/s por sentido e
+Limites padrão: 4096 conexões, 32 por IP, 10 000 salas, 8 salas por IP, 8
+entradas pendentes e 10 conexões pareadas por sala, 256 KiB/s por sentido e
 30 s de silêncio numa conexão pareada. Os registros mostram apenas contadores
 agregados a cada hora, sem números de sala nem endereços.
 

@@ -121,8 +121,8 @@ pub fn run(work: Work, places: Places, cancelled: std.sync.Atomic<u64>, say: |de
         .ExtractSubtitle { track, id } => say(.NotExtracted { id, track }),
         .WriteSubtitle { id, text } => say(.Written { id, path: write_received(places.cache, id, text) }),
         .RemoveFile(path) => { let _ = try std.sys.Fs.remove(path) },
-        .SaveLanguage(language) => {
-            if places.config is .Some(dir) { let _ = try save_language(dir, language) }
+        .SavePreferences { language, name } => {
+            if places.config is .Some(dir) { let _ = try save_preferences(dir, language, name) }
         },
         .CancelIdentify | .Hash { .. } | .Warm(_) => {},
     }

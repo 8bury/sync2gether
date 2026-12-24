@@ -269,8 +269,4 @@ pub fn Host.pump(mut h: Host, now: f64, mut scratch: Vec<u8>, text: words.String
     .None
 }
 
-pub fn Host.id(h: Host) -> u64 { h.id }
-
-pub fn Host.is(h: Host, id: u64) -> bool { h.id == id }
-
 pub fn Host.take_cancel(mut h: Host) -> bool { std.mem.replace(mut h.cancelled, false) }

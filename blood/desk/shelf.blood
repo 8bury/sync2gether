@@ -126,7 +126,8 @@ priv fn hashing_pace(d: Desk) -> Pace {
     if !d.view.connected { return .Full }
     let .Some(state) = d.snapshot else { return .Full }
     let switching = state.episodes is .Some(cursor) && cursor.switching
-    if state.waiting_buffer || state.host.buffering || state.guest.buffering || state.transition.is_some() || switching { return .Paused }
+    let filling = state.host.buffering || (if d.view.role is .Host { d.host.session.any_buffering() } else { state.guest.buffering })
+    if state.waiting_buffer || filling || state.transition.is_some() || switching { return .Paused }
     if state.paused { .Full } else { .Gentle }
 }
 

@@ -259,7 +259,7 @@ priv fn add_copies(mut d: Desk, found: Vec<FoundFile>, wanted: Option<u64>) {
 }
 
 pub fn Desk.warm_next(mut d: Desk) {
-    if !(d.view.role is .Host) || !d.view.stream.active || !d.host.guest_is_web() { return }
+    if !(d.view.role is .Host) || !d.serving.any({ each => each.browser }) { return }
     let .Some(next) = d.host.episodes.next() else { return }
     let .Some(at) = d.shelf.at(next) else { return }
     let path = d.shelf.files[at].path.clone()

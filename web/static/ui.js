@@ -182,7 +182,9 @@ export function centerNoticeState(view, loading) {
   if (view.paused) {
     const selfSide = isHost ? "Host" : "Guest";
     const otherSide = isHost ? "Guest" : "Host";
-    const title = view.paused_by === selfSide
+    const title = view.paused_name
+      ? `${view.paused_name} pausou`
+      : view.paused_by === selfSide
       ? "Você pausou"
       : view.paused_by === otherSide
       ? `${peer} pausou`
@@ -214,6 +216,20 @@ export function videoBannerState(view, appNotice, transientNotice) {
     return { text, kind: warning ? "alert" : "info" };
   }
   return null;
+}
+
+const PERSON_NEWS = {
+  arrived: "entrou na sala.",
+  left: "saiu da sala.",
+  fell_behind: "ficou para trás e já alcança vocês.",
+  caught_up: "alcançou vocês.",
+  dropped: "perdeu a conexão. Tentando voltar…",
+  returned: "voltou.",
+};
+
+export function personNewsText({ name, change }) {
+  const what = PERSON_NEWS[change];
+  return what ? `${name} ${what}` : null;
 }
 
 export const RTC_LABEL = "sync2gether-stream";

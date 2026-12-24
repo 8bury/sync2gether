@@ -507,6 +507,157 @@ test "two pages enter a room and play together" {
     }
 }
 
+priv struct Watcher {
+    guest: Guest
+    player: FakePlayer = FakePlayer {}
+    conn: u64
+    seen: Seen = Seen {}
+    news: Vec<str> = []
+}
+
+priv struct Group {
+    host: Host
+    player: FakePlayer = FakePlayer {}
+    seen: Seen = Seen {}
+    news: Vec<str> = []
+    watchers: Vec<Watcher> = []
+    tickets: u64 = 10
+    now: f64 = 1000.0
+}
+
+priv fn note(mut news: Vec<str>, order: Order) { if order is .PersonNews { name, change } { news.push("$name $change") } }
+
+priv fn act(mut p: FakePlayer, now: f64) -> (Option<u64>, Option<(u64, f64)>) {
+    hold(mut p, now)
+    let prepared = p.prepared
+    p.prepared = .None
+    (prepared, started(mut p, now))
+}
+
+priv fn turn(mut g: Group, times: u64) needs { secure.Sodium } {
+    for _ in 0..times {
+        g.now += 10.0
+        let now = g.now
+        let (ready, began) = act(mut g.player, now)
+        g.host.player_status(status(g.player, g.host.generation(), now), now)
+        if ready is .Some(token) { g.host.player_prepared(token, now) }
+        if began is .Some((token, at)) { g.host.player_started(token, at, now) }
+        g.host.tick(now)
+        for i in 0..g.watchers.len() {
+            let (ready, began) = act(mut g.watchers[i].player, now)
+            g.watchers[i].guest.player_status(status(g.watchers[i].player, g.watchers[i].guest.generation(), now), now)
+            if ready is .Some(token) { g.watchers[i].guest.player_prepared(token, now) }
+            if began is .Some((token, at)) { g.watchers[i].guest.player_started(token, at, now) }
+            g.watchers[i].guest.tick(now)
+            let up = g.watchers[i].guest.take_output()
+            if !up.is_empty() { g.host.accept_data(g.watchers[i].conn, up, now) }
+            let down = g.host.take_accept_output(g.watchers[i].conn)
+            if !down.is_empty() { g.watchers[i].guest.socket_data(down, now) }
+            for order in g.watchers[i].guest.take_orders() {
+                note(mut g.watchers[i].news, order)
+                obey(mut g.watchers[i].player, mut g.watchers[i].seen, order, now)
+            }
+        }
+        for order in g.host.take_orders() {
+            note(mut g.news, order)
+            obey(mut g.player, mut g.seen, order, now)
+        }
+    }
+}
+
+priv fn comes(mut g: Group, name: str) needs { secure.Sodium } fails { std.NotFound } {
+    let guest = Guest.new(g.host.code() ?? "", name) ?? fail std.NotFound {}
+    guest.start(g.now)
+    guest.socket_open(g.now)
+    let _ = guest.take_output()
+    g.tickets += 1
+    g.host.control_data(relay_says(.Incoming { ticket: g.tickets }), g.now)
+    let conn: u64 = 0
+    for order in g.host.take_orders() { if order is .OpenAccept(id) { conn = id } else { obey(mut g.player, mut g.seen, order, g.now) } }
+    g.host.accept_open(conn, g.now)
+    let _ = g.host.take_accept_output(conn)
+    g.host.accept_data(conn, relay_says(.Paired), g.now)
+    guest.socket_data(relay_says(.Paired), g.now)
+    let film = room.Media { hash: std.text.repeat("ab", 32), bytes: 4096 }
+    let _ = guest.set_media(.Some(film), .Some("filme.mkv"))
+    g.watchers.push(Watcher { guest: move guest, conn })
+}
+
+priv fn group(names: Vec<str>) -> Group needs { secure.Sodium } fails { secure.Error, std.NotFound } {
+    let host = Host.new("Pedro", link.Identity { secret: std.text.repeat("a", 32), words: [5, 6] })?
+    host.start(0.0)
+    host.control_open(0.0)
+    let _ = host.take_control_output()
+    host.control_data(relay_says(.Hosting { room: "4821" }), 1.0)
+    let _ = host.take_orders()
+    let film = room.Media { hash: std.text.repeat("ab", 32), bytes: 4096 }
+    let _ = host.set_media(.Some(film), .Some("filme.mkv"), 1.0)
+    let g = Group { host: move host }
+    for name in names { comes(mut g, name)? }
+    turn(mut g, 300)
+    g
+}
+
+priv fn drift(g: Group, i: u64) -> f64 { (g.player.position_at(g.now) - g.watchers[i].player.position_at(g.now)).abs() }
+
+priv fn FakePlayer.position_at(p: FakePlayer, now: f64) -> f64 { if p.paused { p.position } else { p.position + (now - p.at) / 1000.0 } }
+
+test "four pages play together, see each other and welcome a latecomer" {
+    provide { secure.Sodium } {
+        let g = group(["Ana", "Bia"])?
+        let view = g.watchers[1].guest.view()
+        assert view.people.map({ p => p.name.clone() }) == ["Pedro", "Ana", "Bia"] && view.me == 2
+        assert g.host.view().peer == .Some("Ana, Bia") && g.host.view().ready
+        g.watchers[1].guest.control(.Play, g.now)
+        turn(mut g, 500)
+        assert g.host.view().playing && drift(g, 0) < 0.05 && drift(g, 1) < 0.05
+        comes(mut g, "Caio")?
+        turn(mut g, 40)
+        assert g.host.view().playing && !g.player.paused
+        turn(mut g, 800)
+        assert g.host.view().playing && !g.watchers[2].player.paused
+        assert drift(g, 2) < 0.1
+        assert g.news == ["Ana Change.Arrived", "Bia Change.Arrived", "Caio Change.Arrived"]
+        assert g.watchers[0].news == ["Bia Change.Arrived", "Caio Change.Arrived"]
+        g.watchers[0].guest.control(.Pause, g.now)
+        turn(mut g, 30)
+        assert g.player.paused && g.watchers[2].player.paused
+        assert g.watchers[2].guest.view().paused_name == .Some("Ana") && g.host.view().paused_name == .Some("Ana")
+        assert g.watchers[0].guest.view().paused_name.is_none()
+        g.watchers[1].guest.leave(g.now)
+        turn(mut g, 30)
+        assert g.host.view().people.len() == 3 && g.watchers[0].news.contains("Bia Change.Left")
+    }
+}
+
+test "each page that streams from the host is served on its own" {
+    provide { secure.Sodium } {
+        let g = group(["Ana", "Bia"])?
+        g.host.set_stream_capability(true, true, g.now)
+        turn(mut g, 30)
+        assert g.watchers[0].guest.stream_offer(11, SDP, g.now) && g.watchers[1].guest.stream_offer(12, SDP, g.now)
+        turn(mut g, 5)
+        assert g.seen.offers == [11, 12] && g.seen.stops.is_empty()
+        let answer = room.WebStreamAnswer {
+            id: 12,
+            sdp: SDP,
+            media: room.Media { hash: std.text.repeat("ab", 32), bytes: 4096 },
+            file_name: "filme.mkv",
+            duration: 5400.0,
+            chunk_size: 262144,
+            hash_table_digest: std.text.repeat("cd", 32),
+        }
+        assert g.host.stream_answer(answer, g.now)
+        turn(mut g, 5)
+        assert g.watchers[0].seen.answers == 0 && g.watchers[1].seen.answers == 1
+        g.watchers[0].guest.stop_stream(g.now)
+        turn(mut g, 5)
+        assert g.seen.stops == [11] && g.host.view().streaming
+        g.host.end_stream(g.now)
+        assert !g.host.view().streaming
+    }
+}
+
 test "a stream is offered, answered and stopped" {
     provide { secure.Sodium } {
         let p = party()?

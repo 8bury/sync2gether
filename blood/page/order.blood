@@ -31,6 +31,7 @@ pub enum Order {
     SubtitleFailed { track: u8 }
     WebStreamOffer { id: u64, sdp: str }
     StreamStop { id: u64 }
+    PersonNews { name: str, change: room.Change }
 }
 
 priv fn player_order(command: room.PlayerCommand) -> Order {

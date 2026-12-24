@@ -14,6 +14,11 @@ pub struct LocalMedia {
     pub hashes: Vec<[u8; 32]>
 }
 
+pub struct Parcel {
+    pub to: u64
+    pub message: room.Message
+}
+
 @derive(Eq)
 pub enum Opening { Nothing, Approval, Direct, Internet }
 
@@ -37,6 +42,9 @@ pub struct Desk {
     priv leftover: bool
     priv next_id: u64
     priv stream: StreamDesk
+    priv serving: Vec<Serving>
+    pub name: str
+    priv serial: u64
     priv subtitle_id: u64
     priv subtitle_generation: u64
     priv extraction_id: u64
@@ -45,12 +53,12 @@ pub struct Desk {
     priv embedded: Vec<Embedded>
     priv caption: GuestCaption
     priv shelf: Shelf
-    priv pages: Vec<room.Message>
+    priv pages: Vec<Parcel>
     priv warmed: Option<str>
     pub pace: Pace
     priv has_embedded: bool
     priv can_remux: bool
-    priv outbox: Vec<room.Message>
+    priv outbox: Vec<Parcel>
 }
 
 pub fn Desk.new(language: words.Language, seed: u64) -> Desk {
@@ -74,6 +82,9 @@ pub fn Desk.new(language: words.Language, seed: u64) -> Desk {
         leftover: false,
         next_id: seed | 1,
         stream: StreamDesk {},
+        serving: [],
+        name: "",
+        serial: 0,
         subtitle_id: 0,
         subtitle_generation: 0,
         extraction_id: 0,
@@ -122,7 +133,11 @@ pub fn Desk.set_watching(mut d: Desk, watching: bool, media: Option<room.Media>)
 }
 
 pub fn Desk.send(mut d: Desk, move message: room.Message) {
-    if d.view.connected { d.lines.push(RoomOrder.Send(message)) }
+    if d.view.connected { d.lines.push(RoomOrder.Send { to: net.HOST, message }) }
+}
+
+pub fn Desk.send_to(mut d: Desk, who: u64, move message: room.Message) {
+    if d.host.is_here(who) { d.lines.push(RoomOrder.Send { to: who, message }) }
 }
 
 pub fn Desk.reset_operation(mut d: Desk) {
@@ -145,17 +160,16 @@ pub fn Desk.reset_operation(mut d: Desk) {
 }
 
 pub fn Desk.disconnected(mut d: Desk) {
-    d.control_lost()
-    d.outbox.clear()
-    d.pages.clear()
     d.view.connected = false
     match d.view.role {
         .Host => {
-            d.feed_host()
-            d.host.on_disconnected(d.now)
+            d.outbox.clear()
+            d.pages.clear()
+            d.host.close(d.now)
             d.flush_host()
         },
         .Guest => {
+            d.control_lost()
             d.feed_guest()
             d.guest.on_disconnected(d.now)
             d.flush_guest()
@@ -164,6 +178,28 @@ pub fn Desk.disconnected(mut d: Desk) {
     }
     d.snapshot = .None
 }
+
+pub fn Desk.guest_gone(mut d: Desk, who: u64, for_good: bool) {
+    d.outbox.retain { parcel => parcel.to != who }
+    d.pages.retain { parcel => parcel.to != who }
+    if for_good { let _ = d.release(who) } else { d.guest_away(who) }
+    d.feed_host()
+    if for_good { d.host.on_peer_left(who, d.now) } else { d.host.on_disconnected(who, d.now) }
+    d.view.connected = d.host.is_connected()
+    d.flush_host()
+}
+
+pub fn Desk.use_name(mut d: Desk, name: str) {
+    d.name = room.person_name(name)
+    d.view.my_name = d.name.clone()
+    d.host.session.name = d.name.clone()
+    if d.view.role is .Host {
+        d.host.publish(d.now)
+        d.flush_host()
+    }
+}
+
+priv fn Desk.keep_preferences(mut d: Desk) { d.files.push(FileJob.SavePreferences { language: d.view.language, name: d.name.clone() }) }
 
 pub fn Desk.command(mut d: Desk, command: Command) {
     match command {
@@ -214,19 +250,23 @@ pub fn Desk.command(mut d: Desk, command: Command) {
         },
         .SetLanguage(language) => {
             d.view.language = language
-            d.files.push(FileJob.SaveLanguage(language))
+            d.keep_preferences()
             d.refresh()
+        },
+        .SetName(name) => {
+            d.use_name(name)
+            d.keep_preferences()
         },
     }
 }
 
-pub fn Desk.tick(mut d: Desk, roomy: bool) {
-    if roomy { d.drain_outbox() }
+pub fn Desk.tick(mut d: Desk, roomy: Vec<u64>) {
+    for who in roomy { d.drain_outbox(who) }
     d.follow_host()
     d.find_given()
     match d.view.role {
         .Host => {
-            d.check_stream()
+            d.check_serving()
             d.feed_host()
             d.host.progress(d.now)
             d.host.correct(d.now)

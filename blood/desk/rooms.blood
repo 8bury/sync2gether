@@ -63,13 +63,6 @@ pub fn Desk.leave(mut d: Desk) {
 }
 
 priv fn peer_left(mut d: Desk) {
-    if !(d.view.role is .Guest) {
-        d.stream.invited = false
-        d.disconnected()
-        d.feed_host()
-        d.host.on_peer_left(d.now)
-        return d.flush_host()
-    }
     let text = d.text().room
     let notice = match d.view.peer_name {
         .Some(name) => words.fill(text.closed_by, name),
@@ -82,10 +75,6 @@ priv fn peer_left(mut d: Desk) {
 
 pub fn Desk.approve(mut d: Desk, id: u64, accept: bool) {
     let .Some(decision) = d.host.approve(id, accept) else { return }
-    if decision.accepted {
-        d.view.peer_name = .Some(decision.name.clone())
-        d.view.watching = false
-    }
     d.lines.push(RoomOrder.Approve { id: decision.id, accept: decision.accepted })
 }
 
@@ -93,6 +82,7 @@ pub fn Desk.begin_host(mut d: Desk) {
     drop_leftover(mut d)
     d.view.role = .Host
     d.host = room.Host.new(d.view.player.status.position, d.now)
+    d.host.session.name = d.name.clone()
     d.feed_host()
     if d.view.player.status.loaded {
         d.host.player_status(d.view.player.status, d.now)
@@ -174,7 +164,7 @@ pub fn Desk.request_join(mut d: Desk, input: str) {
     d.view.role = .Guest
     d.view.room_address = .Some(address)
     for each in d.view.rooms { if each.address == address { d.view.peer_name = .Some(each.name.clone()) } }
-    d.lines.push(RoomOrder.Start(net.Start.Request { address }))
+    d.lines.push(RoomOrder.Start(net.Start.Request { address, name: "" }))
 }
 
 pub fn Desk.join_direct(mut d: Desk, input: str, key: str) {
@@ -217,6 +207,7 @@ pub fn refusal(why: net.Refusal, move text: words.Errors) -> str {
             .HostUnreachable => text.host_unreachable,
             .ConnectionNotAccepted => text.connection_not_accepted,
             .RoomClosedByHost => text.room_closed_by_host,
+            .RoomFull => text.room_full,
         },
         .Host(fatal) => match fatal {
             .Outdated => text.outdated,
@@ -230,19 +221,24 @@ pub fn refusal(why: net.Refusal, move text: words.Errors) -> str {
     }
 }
 
-priv fn connected(mut d: Desk) {
-    d.view.waiting_approval = false
-    let hosting = d.view.role is .Host
-    if !hosting { drop_leftover(mut d) }
-    d.control_lost()
-    d.outbox.clear()
+priv fn guest_came(mut d: Desk, who: u64, name: str) {
+    d.outbox.retain { parcel => parcel.to != who }
+    d.pages.retain { parcel => parcel.to != who }
+    d.guest_away(who)
     d.view.connected = true
     d.view.error = .None
-    if hosting {
-        d.feed_host()
-        d.host.on_connected(d.now)
-        return d.flush_host()
-    }
+    d.feed_host()
+    d.host.on_connected(who, name, d.now)
+    d.flush_host()
+}
+
+priv fn connected(mut d: Desk, name: str) {
+    if !name.is_empty() { d.view.peer_name = .Some(name.clone()) }
+    d.view.waiting_approval = false
+    drop_leftover(mut d)
+    d.control_lost()
+    d.view.connected = true
+    d.view.error = .None
     d.control_back()
     d.shelf.reconsider()
     d.feed_guest()
@@ -268,20 +264,19 @@ pub fn Desk.heard(mut d: Desk, move news: net.News) {
         },
         .RelayOffline => d.view.relay_offline = true,
         .WrongCode => d.view.notice = .Some(text.wrong_code_attempt),
-        .PeerName(name) => d.view.peer_name = .Some(name),
         .Rejected(why) => {
             d.return_home()
             d.view.error = .Some(refusal(why, text))
         },
-        .Connected => connected(mut d),
-        .Disconnected => d.disconnected(),
-        .PeerLeft => peer_left(mut d),
+        .Connected { who, name } => if d.view.role is .Host { guest_came(mut d, who, name) } else { connected(mut d, name) },
+        .Disconnected { who } => if d.view.role is .Host { d.guest_gone(who, false) } else { d.disconnected() },
+        .PeerLeft { who } => if d.view.role is .Host { d.guest_gone(who, true) } else { peer_left(mut d) },
         .Error(why) => d.view.error = .Some(refusal(why, text)),
         .DiscoveryUnavailable => d.view.discovery_error = .Some(text.discovery_unavailable),
-        .Message { message, at } => match d.view.role {
+        .Message { who, message, at } => match d.view.role {
             .Host => {
                 d.feed_host()
-                d.host.receive_message(move message, at, d.now)
+                d.host.receive_message(who, move message, at, d.now)
                 d.flush_host()
             },
             .Guest => {

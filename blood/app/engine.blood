@@ -35,7 +35,7 @@ priv fn named(start: net.Start, name: str) -> net.Start {
         .Code { relay, code, .. } => .Code { relay: relay.clone(), code: code.clone(), name: name.clone() },
         .Approval { address, .. } => .Approval { address, name: name.clone() },
         .Direct { address, key } => .Direct { address, key: key.clone() },
-        .Request { address } => .Request { address },
+        .Request { address, .. } => .Request { address, name: name.clone() },
         .Join { address, key } => .Join { address, key: key.clone() },
     }
 }
@@ -66,7 +66,7 @@ priv fn hang_up(mut e: Engine) needs { secure.Sodium, std.sys.Net, std.sys.Poll,
 
 priv fn dial(mut e: Engine, start: net.Start) needs { net.LanSys, secure.Sodium, std.sys.Net, std.sys.Poll, std.sys.Clock } {
     hang_up(mut e)
-    match (try net.Room.start(named(start, e.name), e.origin)) {
+    match (try net.Room.start(named(start, if e.d.name.is_empty() { e.name.clone() } else { e.d.name.clone() }), e.origin)) {
         .Ok(talk) => {
             let port = talk.port() ?? 0
             e.next_line += 1
@@ -116,7 +116,8 @@ priv fn talk_line(mut e: Engine, order: desk.RoomOrder) needs { secure.Sodium, s
         .Off => {},
         .On { id, talk } => {
             match order {
-                .Send(message) => talk.send(message),
+                .Send { to, message } => talk.send(to, message),
+                .HangUp { who } => talk.hang_up(who),
                 .Approve { id: visitor, accept } => talk.approve(visitor, accept),
                 _ => {},
             }
@@ -131,7 +132,7 @@ priv fn obey_line(mut e: Engine, order: desk.RoomOrder) needs { net.LanSys, secu
         .Leave => hang_up(mut e),
         .Search => start_search(mut e),
         .StopSearch => stop_search(mut e),
-        .Send(_) | .Approve { .. } => talk_line(mut e, order),
+        .Send { .. } | .HangUp { .. } | .Approve { .. } => talk_line(mut e, order),
     }
 }
 
@@ -236,7 +237,7 @@ priv fn send_view(w: Wires, mut e: Engine) {
     let _ = w.views.try_send(view)
 }
 
-pub fn engine(w: Wires, language: words.Language, origin: u64) needs { net.LanSys, secure.Sodium, peer.PeerName, dialog.Portal, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Clock, std.sys.TlsRoots } {
+pub fn engine(w: Wires, language: words.Language, name: str, origin: u64) needs { net.LanSys, secure.Sodium, peer.PeerName, dialog.Portal, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Clock, std.sys.TlsRoots } {
     let e = Engine {
         d: desk.Desk.new(language, std.sys.Clock.now()),
         line: Line.Off,
@@ -249,6 +250,7 @@ pub fn engine(w: Wires, language: words.Language, origin: u64) needs { net.LanSy
         show: true,
         shown: .None,
     }
+    e.d.use_name(name)
     let (step_at, beat_at): (f64, f64) = (0.0, 0.0)
     while !w.is_stopped() {
         w.pulse.beat(.Engine)
@@ -260,7 +262,8 @@ pub fn engine(w: Wires, language: words.Language, origin: u64) needs { net.LanSy
         e.d.now = now
         if now >= step_at {
             step_at = now + STEP_MS
-            let roomy = if e.line is .On { talk, .. } { talk.is_roomy() } else { false }
+            let roomy: Vec<u64> = []
+            if e.line is .On { talk, .. } { for who in talk.people() { if talk.is_roomy(who) { roomy.push(who) } } }
             e.d.tick(roomy)
         }
         if now >= beat_at {

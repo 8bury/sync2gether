@@ -1,0 +1,20 @@
+namespace page
+
+priv fn meet(mut known: Vec<room.Person>, snapshot: Option<room.Snapshot>, mut orders: Vec<Order>) {
+    let .Some(state) = snapshot else { return }
+    let .Some(crowd) = state.crowd else { return }
+    for each in room.people_news(known, crowd.people, crowd.you) { orders.push(.PersonNews { name: each.name.clone(), change: each.change }) }
+    known.clear()
+    for person in crowd.people { known.push(person.clone()) }
+}
+
+priv struct Company {
+    people: Vec<room.Person> = []
+    me: u64 = 0
+    pauser: Option<str> = .None
+}
+
+priv fn company(state: room.Snapshot) -> Company {
+    let .Some(crowd) = state.crowd else { return Company {} }
+    Company { people: crowd.people.clone(), me: crowd.you, pauser: if state.paused { crowd.pauser() } else { .None } }
+}

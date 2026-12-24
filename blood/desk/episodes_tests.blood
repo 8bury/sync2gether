@@ -12,7 +12,7 @@ priv fn host_with_queue() -> Desk {
     let d = Desk.new(.En, 7)
     d.view.role = .Host
     d.view.connected = true
-    d.host.on_connected(0.0)
+    d.host.on_connected(1, "Ana", 0.0)
     d.find_episodes(.Folder)
     d.filed(.Found { scan: 1, wanted: .None, files: [file_of_bytes("E1.mkv", 10), file_of_bytes("E2.mkv", 20), file_of_bytes("E3.mkv", 30)] })
     d
@@ -163,7 +163,7 @@ priv fn told(mut d: Desk, media: room.Media, name: str, revision: u64, switching
     state.host.duration = 60.0
     state.host.episodes = true
     if switching { state.episodes = .Some(room.EpisodeCursor { revision: 1, total: 1, current: .Some(1), previous: .None, next: .None, switching }) }
-    d.heard(.Message { message: room.Message.State(state), at: d.now })
+    d.heard(.Message { who: net.HOST, message: room.Message.State(state), at: d.now })
 }
 
 priv fn guest_of(media: room.Media, name: str) -> Desk {
@@ -236,9 +236,8 @@ test "the host announces the new film before ending the old stream" {
     let d = Desk.new(.En, 7)
     d.view.role = .Host
     d.view.connected = true
-    d.host.on_connected(0.0)
-    d.view.stream.active = true
-    let id = d.stream.id
+    d.host.on_connected(1, "Ana", 0.0)
+    d.serving.push(Serving { who: 1, id: 9, browser: false, running: true, telemetry: Telemetry { active: true } })
     d.lines.clear()
     d.activate(verified("b", "E2.mkv", 20), "E2.mkv")
     let announced: Option<u64> = .None
@@ -246,8 +245,8 @@ test "the host announces the new film before ending the old stream" {
     let at: u64 = 0
     for line in d.lines {
         at += 1
-        if line is .Send(.State(state)) && state.host.media == .Some(media_of("b", 20)) && announced.is_none() { announced = .Some(at) }
-        if line is .Send(.StreamStop { id: ended, .. }) && ended == id { stopped = .Some(at) }
+        if line is .Send { to: 1, message: .State(state) } && state.host.media == .Some(media_of("b", 20)) && announced.is_none() { announced = .Some(at) }
+        if line is .Send { to: 1, message: .StreamStop { id: 9, .. } } { stopped = .Some(at) }
     }
     assert announced.is_some() && stopped.is_some()
     assert (announced ?? 0) < (stopped ?? 0)

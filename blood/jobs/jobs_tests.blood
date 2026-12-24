@@ -73,15 +73,24 @@ test "shared names omit folders and hidden characters" {
     assert display_name(long, "?").len() == 1024
 }
 
-test "the language survives a restart and broken files fall back" {
+test "preferences survive a restart and broken files fall back" {
     provide { std.sys.Host } {
         let dir = scratch("preferences")
-        assert load_language(dir).is_none()
-        save_language(dir, words.Language.PtBr)?
-        assert load_language(dir) == .Some(words.Language.PtBr)
-        assert language_of("{ broken").is_none()
-        assert language_of("{\"language\":\"xx\",\"future\":1}").is_none()
+        assert load_preferences(dir) == Preferences {}
+        save_preferences(dir, words.Language.PtBr, "Ana \"Bia\"")?
+        assert load_preferences(dir) == Preferences { language: .Some(words.Language.PtBr), name: .Some("Ana \"Bia\"") }
+        assert preferences_of("{ broken") == Preferences {}
+        assert preferences_of("{\"language\":\"xx\",\"future\":1}") == Preferences {}
+        assert preferences_of("{\"language\":\"en\"}") == Preferences { language: .Some(words.Language.En) }
     }
+}
+
+test "the name shown to others starts as the one the computer knows" {
+    let passwd = "root:x:0:0::/root:/bin/sh\npedro:x:1000:1000:pedro Henrique,,,:/home/pedro:/bin/sh\nana:x:1001:1001::/home/ana:/bin/sh\n"
+    assert name_in(passwd, "pedro") == "Pedro Henrique"
+    assert name_in(passwd, "ana") == "Ana"
+    assert name_in("", "bia") == "Bia"
+    assert name_in(passwd, "") == ""
 }
 
 test "subtitles are read, named and refused when they are not subtitles" {

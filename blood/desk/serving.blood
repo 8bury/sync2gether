@@ -1,0 +1,148 @@
+namespace desk
+
+pub struct Serving {
+    pub who: u64
+    pub id: u64
+    pub browser: bool
+    pub running: bool = false
+    pub since: Option<f64> = .None
+    pub offered_at: f64 = 0.0
+    pub telemetry: Telemetry = Telemetry {}
+}
+
+priv fn serving_of(d: Desk, who: u64) -> Option<u64> { d.serving.find_index { each => each.who == who } }
+
+priv fn serving_id(d: Desk, id: u64) -> Option<u64> { d.serving.find_index { each => each.id == id } }
+
+pub fn Desk.release(mut d: Desk, who: u64) -> Option<u64> {
+    let gone = d.serving.try_remove(serving_of(d, who)?)?
+    d.streams.push(StreamOrder.Release { id: gone.id })
+    show_serving(mut d)
+    .Some(gone.id)
+}
+
+pub fn Desk.release_all(mut d: Desk) -> Vec<(u64, u64)> {
+    let gone: Vec<(u64, u64)> = []
+    for each in d.serving {
+        d.streams.push(StreamOrder.Release { id: each.id })
+        gone.push((each.who, each.id))
+    }
+    d.serving.clear()
+    d.stream.invited = false
+    d.view.stream = Telemetry {}
+    d.presence.streaming = false
+    gone
+}
+
+pub fn Desk.announce_release(mut d: Desk, gone: Vec<(u64, u64)>) {
+    for each in gone { d.send_to(each.0, .StreamStop { id: each.1, ended: true }) }
+}
+
+pub fn Desk.show_serving(mut d: Desk) {
+    d.presence.streaming = !d.serving.is_empty()
+    if d.serving.is_empty() {
+        d.view.stream = Telemetry {}
+        return
+    }
+    let shown = d.serving[0].telemetry.clone()
+    for i in 1..d.serving.len() {
+        let each = d.serving[i].telemetry.clone()
+        shown.transfer_bps += each.transfer_bps
+        if shown.phase is .Complete && !(each.phase is .Complete) { shown.phase = each.phase.clone() }
+        if each.cached_bytes < shown.cached_bytes {
+            shown.cached_bytes = each.cached_bytes
+            shown.chunks_cached = each.chunks_cached
+        }
+        shown.direct = .None
+    }
+    d.view.stream = shown
+}
+
+pub fn Desk.stream_offered(mut d: Desk, who: u64, offer: room.WebStreamOffer) {
+    if !(d.view.role is .Host) || !offer.valid() { return }
+    let busy = serving_of(d, who) is .Some(at) && d.now - d.serving[at].offered_at < COOLDOWN_MS
+    if d.local_media is .Some(local) && d.presence.media is .Some(media) && d.presence.file_name is .Some(name) && !busy {
+        let order = StreamOrder.Answer {
+            offer: offer.clone(),
+            path: local.path.clone(),
+            hashes: local.hashes.clone(),
+            media: media.clone(),
+            name: name.clone(),
+            duration: d.presence.duration,
+            stun: d.view.internet,
+            for_browser: d.host.guest_is_web(who),
+        }
+        let telemetry = Telemetry { active: true, is_sender: true, phase: .Offering, total_bytes: media.bytes, chunks_total: local.hashes.len() }
+        d.stream.invited = false
+        let _ = d.release(who)
+        d.serving.push(Serving { who, id: offer.id, browser: d.host.guest_is_web(who), since: .Some(d.now), offered_at: d.now, telemetry })
+        show_serving(mut d)
+        d.streams.push(order)
+        return
+    }
+    d.send_to(who, .StreamStop { id: offer.id, ended: false })
+}
+
+pub fn Desk.guest_stopped(mut d: Desk, who: u64, id: u64, ended: bool) {
+    let .Some(at) = serving_of(d, who) else { return }
+    if ended || d.serving[at].id == id { let _ = d.release(who) }
+}
+
+pub fn Desk.guest_away(mut d: Desk, who: u64) {
+    if serving_of(d, who) is .Some(at) && !d.serving[at].running { let _ = d.release(who) }
+}
+
+pub fn Desk.release_switched(mut d: Desk) {
+    let gone: Vec<u64> = []
+    for each in d.serving {
+        let media = d.host.guest(each.who).media
+        if each.telemetry.phase is .Complete && media.is_some() && media != d.presence.media { gone.push(each.who) }
+    }
+    for who in gone { let _ = d.release(who) }
+}
+
+pub fn Desk.check_serving(mut d: Desk) {
+    let late: Vec<u64> = []
+    for each in d.serving { if each.since is .Some(since) && d.now - since >= NEGOTIATION_MS { late.push(each.who) } }
+    for who in late {
+        let _ = d.release(who)
+        d.view.notice = .Some(d.text().stream_errors.negotiation_timeout)
+    }
+}
+
+priv fn guest_has_everything(d: Desk, who: u64) -> bool { d.host.guest(who).stream_progress is .Some(progress) && progress.complete }
+
+pub fn Desk.served(mut d: Desk, news: StreamNews) {
+    match news {
+        .Answered { id, answer, has_subtitles } => {
+            let .Some(at) = serving_id(d, id) else { return }
+            d.serving[at].since = .None
+            d.serving[at].running = true
+            d.serving[at].telemetry.phase = .Connecting
+            if d.serving[at].browser { d.has_embedded = has_subtitles }
+            d.send_to(d.serving[at].who, .WebStreamAnswer(answer.clone()))
+        },
+        .Telemetry { id, telemetry } => if serving_id(d, id) is .Some(at) { d.serving[at].telemetry = telemetry.clone() },
+        .Ended { id } => {
+            let .Some(at) = serving_id(d, id) else { return }
+            if guest_has_everything(d, d.serving[at].who) {
+                d.serving[at].running = false
+                d.serving[at].telemetry.phase = .Complete
+                d.serving[at].telemetry.transfer_bps = 0
+                d.serving[at].telemetry.cached_bytes = d.serving[at].telemetry.total_bytes
+                d.serving[at].telemetry.chunks_cached = d.serving[at].telemetry.chunks_total
+            } else {
+                let _ = d.release(d.serving[at].who)
+            }
+        },
+        .Failed { id, error } => {
+            let .Some(at) = serving_id(d, id) else { return }
+            let who = d.serving[at].who
+            let _ = d.release(who)
+            d.send_to(who, .StreamStop { id, ended: false })
+            d.view.notice = .Some(error.clone())
+        },
+        _ => {},
+    }
+    show_serving(mut d)
+}

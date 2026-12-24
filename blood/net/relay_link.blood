@@ -53,7 +53,7 @@ pub fn RelayHost.drive(mut h: RelayHost, mut b: Base, now: f64) needs { std.sys.
         }
     }
     if h.control is .Some(sock) { b.socks.send(sock, h.link.take_control_output(), now) }
-    if h.link.active_id() is .Some(conn) { h.flush(mut b, conn, now) }
+    for each in h.accepts.clone() { h.flush(mut b, each.conn, now) }
     if h.connect_at is .Some(at) && now >= at {
         h.connect_at = .None
         h.control = .Some(b.socks.reach(h.to, now))
@@ -66,13 +66,10 @@ pub fn RelayHost.tell(mut h: RelayHost, mut b: Base, move events: Vec<link.HostE
             .RoomCode(code) => b.news.push(News.RoomCode(code)),
             .RelayOffline => b.news.push(News.RelayOffline),
             .WrongCode => b.news.push(News.WrongCode),
-            .Connected { peer } => {
-                b.news.push(News.PeerName(peer))
-                b.news.push(News.Connected)
-            },
-            .Message { message, at } => b.news.push(News.Message { message, at }),
-            .Disconnected => b.news.push(News.Disconnected),
-            .PeerLeft => b.news.push(News.PeerLeft),
+            .Connected { who, peer } => b.news.push(News.Connected { who, name: peer }),
+            .Message { who, message, at } => b.news.push(News.Message { who, message, at }),
+            .Disconnected { who } => b.news.push(News.Disconnected { who }),
+            .PeerLeft { who } => b.news.push(News.PeerLeft { who }),
             .Fatal(why) => b.refuse(.Host(why), now),
         }
     }
@@ -143,24 +140,23 @@ pub fn RelayGuest.tell(mut g: RelayGuest, mut b: Base, move event: link.GuestEve
     match move event {
         .Connected { peer } => {
             g.met = true
-            b.news.push(News.PeerName(peer))
-            b.news.push(News.Connected)
+            b.news.push(News.Connected { who: HOST, name: peer })
         },
-        .Message(message) => b.news.push(News.Message { message, at: now }),
+        .Message(message) => b.news.push(News.Message { who: HOST, message, at: now }),
         .Lost => {
             g.drop_socket(mut b)
             g.met = false
-            b.news.push(News.Disconnected)
+            b.news.push(News.Disconnected(HOST))
             g.connect_at = .Some(now + link.RETRY_MS)
         },
         .Retry { at } => {
             g.drop_socket(mut b)
-            if g.met || g.link.key().is_some() { b.news.push(News.Disconnected) }
+            if g.met || g.link.key().is_some() { b.news.push(News.Disconnected(HOST)) }
             g.met = false
             g.connect_at = .Some(at)
         },
         .PeerLeft => {
-            b.news.push(News.PeerLeft)
+            b.news.push(News.PeerLeft(HOST))
             b.over = true
         },
         .Fatal(why) => b.refuse(.Guest(why), now),

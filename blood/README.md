@@ -73,7 +73,8 @@ de `tests/` usam mídia sintética e, quando há janela, uma sessão oculta. Com
 | Script | O que verifica |
 | --- | --- |
 | `app.sh` | dois apps com janela, com cópia própria e por streaming, num filme e numa fila de episódios |
-| `web.sh` | app como anfitrião de Firefox e Chrome reais, num filme e numa fila de episódios |
+| `web.sh` | app como anfitrião de Firefox e Chrome reais, num filme, com três pessoas recebendo o filme e numa fila de episódios |
+| `group.sh` | uma página abre um MKV e transmite para outras três, em Firefox e Chrome reais: início, pausa, salto e entrada com o filme em andamento |
 | `player.sh` | libmpv real sem janela, com desenho na placa e no processador |
 | `page.sh` | respostas gravadas da página e duas páginas numa sala pelo relay |
 | `films.sh [SEMENTE]` | partes de cada filme conferidas com o próprio filme, e filmes danificados |
@@ -84,7 +85,8 @@ de `tests/` usam mídia sintética e, quando há janela, uma sessão oculta. Com
 legendas, planejamento do download, protocolo do canal de dados e as telas de uma sala
 inteira. Elas mantêm a compatibilidade com quem ainda usa essa versão. Foram
 regravadas só onde a fila de episódios acrescentou campos e a troca da faixa de áudio
-passou a recomeçar a medição do download.
+passou a recomeçar a medição do download, e onde as salas com várias pessoas
+acrescentaram a lista de quem está presente.
 
 ## Limites
 

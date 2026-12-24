@@ -1,7 +1,7 @@
 namespace desk
 
-priv const NEGOTIATION_MS: f64 = 15_000.0
-priv const COOLDOWN_MS: f64 = 400.0
+pub const NEGOTIATION_MS: f64 = 15_000.0
+pub const COOLDOWN_MS: f64 = 400.0
 priv const MAX_RECONNECTS: u64 = 5
 priv const BACKOFF_MS: [f64; 5] = [1000.0, 2000.0, 4000.0, 6000.0, 8000.0]
 
@@ -20,7 +20,6 @@ pub struct StreamDesk {
     pub reconnect_at: Option<f64> = .None
     pub attempts: u64 = 0
     pub invited: bool = false
-    pub last_offer: Option<f64> = .None
     pub session: Option<Holding> = .None
 }
 
@@ -37,6 +36,11 @@ pub fn Desk.halt_stream(mut d: Desk) -> bool {
 }
 
 pub fn Desk.stop_stream(mut d: Desk, notify: bool) {
+    if d.view.role is .Host {
+        let gone = d.release_all()
+        if notify { d.announce_release(gone) }
+        return
+    }
     let stopped = d.end_stream()
     if notify { d.announce_stream_end(stopped) }
 }
@@ -86,7 +90,7 @@ priv fn show_failure(mut d: Desk, error: str) {
 priv fn fail_stream(mut d: Desk, error: str) {
     let id = d.stream.id
     d.stop_stream(false)
-    d.send(.StreamStop { id, ended: d.view.role is .Guest })
+    d.send(.StreamStop { id, ended: true })
     show_failure(mut d, error)
 }
 
@@ -176,7 +180,6 @@ priv fn schedule_reconnect(mut d: Desk, reason: str) {
 pub fn Desk.ask_for_stream(mut d: Desk) {
     if d.view.role is .Host {
         if d.view.can_stream {
-            d.view.stream = Telemetry {}
             d.stream.invited = true
         }
         return
@@ -195,36 +198,6 @@ pub fn Desk.start_guest_stream(mut d: Desk) {
     d.stop_stream(false)
     d.view.stream = Telemetry { active: true, phase: .Connecting }
     offer(mut d, false)
-}
-
-pub fn Desk.stream_offered(mut d: Desk, offer: room.WebStreamOffer) {
-    if !(d.view.role is .Host) || !offer.valid() { return }
-    let cooling = d.stream.last_offer is .Some(at) && d.now - at < COOLDOWN_MS
-    let busy = (d.stream.running || d.stream.preparing) && cooling
-    if d.local_media is .Some(local) && d.presence.media is .Some(media) && d.presence.file_name is .Some(name) && !busy {
-        let order = StreamOrder.Answer {
-            offer: offer.clone(),
-            path: local.path.clone(),
-            hashes: local.hashes.clone(),
-            media: media.clone(),
-            name: name.clone(),
-            duration: d.presence.duration,
-            stun: d.view.internet,
-            for_browser: d.host.guest_is_web(),
-        }
-        let telemetry = Telemetry { active: true, is_sender: true, phase: .Offering, total_bytes: media.bytes, chunks_total: local.hashes.len() }
-        d.stream.invited = false
-        d.stream.last_offer = .Some(d.now)
-        let _ = d.halt_stream()
-        d.stream.id = offer.id
-        d.stream.waiting_since = .Some(d.now)
-        d.stream.preparing = true
-        d.view.stream = telemetry
-        d.presence.streaming = true
-        d.streams.push(order)
-        return
-    }
-    d.send(.StreamStop { id: offer.id, ended: false })
 }
 
 pub fn Desk.stream_answered(mut d: Desk, answer: room.WebStreamAnswer) {
@@ -254,9 +227,9 @@ pub fn Desk.streaming_the_host_movie(d: Desk) -> bool {
 }
 
 pub fn Desk.stream_stopped(mut d: Desk, id: u64, ended: bool) {
-    if d.view.role is .Guest && d.follow_after_stop(id, ended) { return }
+    if d.follow_after_stop(id, ended) { return }
     if !ended && id != d.stream.id { return }
-    if d.view.role is .Guest && d.stream.session is .Some(session) && session.stats.complete {
+    if d.stream.session is .Some(session) && session.stats.complete {
         let _ = d.halt_stream()
         return show_phase(mut d, .Complete)
     }
@@ -271,8 +244,8 @@ pub fn Desk.check_stream(mut d: Desk) {
     }
     if d.stream.waiting_since is .Some(since) && d.now - since >= NEGOTIATION_MS {
         let error = d.text().stream_errors.negotiation_timeout
-        if d.view.role is .Guest && d.stream.session.is_some() { return schedule_reconnect(mut d, error) }
-        d.stop_stream(d.view.role is .Guest)
+        if d.stream.session.is_some() { return schedule_reconnect(mut d, error) }
+        d.stop_stream(true)
         show_failure(mut d, error)
     }
 }
@@ -302,25 +275,12 @@ priv fn stream_ready(mut d: Desk, url: str, media: room.Media, name: str, digest
 
 priv fn stream_ended(mut d: Desk) {
     d.stream.running = false
-    let complete = d.snapshot is .Some(state) && state.guest.stream_progress is .Some(progress) && progress.complete
-    if !(d.view.role is .Host) || !complete { return d.stop_stream(false) }
-    d.view.stream.phase = .Complete
-    d.view.stream.transfer_bps = 0
-    d.view.stream.cached_bytes = d.view.stream.total_bytes
-    d.view.stream.chunks_cached = d.view.stream.chunks_total
+    d.stop_stream(false)
 }
 
 pub fn Desk.streamed(mut d: Desk, news: StreamNews) {
+    if d.view.role is .Host { return d.served(news) }
     match news {
-        .Answered { id, answer, has_subtitles } if id == d.stream.id => {
-            d.stream.preparing = false
-            d.stream.waiting_since = .None
-            d.stream.running = true
-            d.view.stream.phase = .Connecting
-            d.embedded.clear()
-            d.has_embedded = has_subtitles
-            d.send(.WebStreamAnswer(answer.clone()))
-        },
         .Offered { offer } if offer.id == d.stream.id => {
             d.stream.preparing = false
             d.stream.pending = .Some(offer.id)
@@ -345,7 +305,7 @@ pub fn Desk.streamed(mut d: Desk, news: StreamNews) {
         .Ended { id } if id == d.stream.id => stream_ended(mut d),
         .Failed { id, error } if id == d.stream.id => {
             let alive = d.stream.session is .Some(session) && !session.stats.closed
-            if d.view.role is .Guest && alive { return schedule_reconnect(mut d, error) }
+            if alive { return schedule_reconnect(mut d, error) }
             fail_stream(mut d, error)
         },
         _ => {},

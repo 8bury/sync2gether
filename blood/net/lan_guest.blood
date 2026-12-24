@@ -8,6 +8,7 @@ pub enum Entry { Resting, Dialing, Asked, Waiting, Talking }
 
 pub struct LanGuest {
     priv address: std.sys.SocketAddr
+    priv name: str
     priv direct: bool
     priv key: Option<str>
     priv entry: Entry
@@ -41,7 +42,7 @@ pub fn LanGuest.give_up(mut g: LanGuest, mut b: Base, why: Refusal, now: f64) ne
 pub fn LanGuest.unanswered(mut g: LanGuest, mut b: Base, now: f64) needs { std.sys.Net, std.sys.Poll } {
     if !g.direct && g.key is .None { return g.give_up(mut b, .JoinFailed, now) }
     let reached = !(g.entry is .Dialing)
-    b.news.push(if g.direct && reached { News.Error(.RoomRefused) } else { News.Disconnected })
+    b.news.push(if g.direct && reached { News.Error(.RoomRefused) } else { News.Disconnected(HOST) })
     g.rest(mut b, now)
 }
 
@@ -56,7 +57,7 @@ pub fn LanGuest.enter(mut g: LanGuest, mut b: Base, now: f64) {
     g.entry = .Talking
     g.refusals = 0
     let reader = std.mem.replace(mut g.reader, room.frame.Reader.new())
-    g.talk = .Some(Talk.start(mut b, g.sock, move reader, now))
+    g.talk = .Some(Talk.start(mut b, g.sock, HOST, "", move reader, now))
 }
 
 pub fn LanGuest.answered(mut g: LanGuest, mut b: Base, message: Option<room.Message>, now: f64) needs { std.sys.Net, std.sys.Poll } {
@@ -93,13 +94,13 @@ pub fn LanGuest.converse(mut g: LanGuest, mut b: Base, now: f64) needs { std.sys
     match (if talk.is_silent(b, now) { Outcome.Lost } else { talk.listen(mut b, now) }) {
         .Going => g.talk = .Some(move talk),
         .Lost => {
-            b.news.push(News.Disconnected)
+            b.news.push(News.Disconnected(HOST))
             g.rest(mut b, now)
         },
         .Left => {
             g.rest(mut b, now)
             g.until = std.f64.MAX
-            b.news.push(News.PeerLeft)
+            b.news.push(News.PeerLeft(HOST))
             b.over = true
         },
     }
@@ -110,7 +111,7 @@ pub fn LanGuest.on(mut g: LanGuest, mut b: Base, event: Event, now: f64) needs {
         .Open { id } if id == g.sock => {
             let hello: room.Message = match g.key {
                 .Some(key) => .Hello { version: room.VERSION, key: key.clone() },
-                .None => .JoinRequest { version: room.VERSION, name: "" },
+                .None => .JoinRequest { version: room.VERSION, name: g.name.clone() },
             }
             g.entry = .Asked
             g.until = now + REPLY_MS
@@ -127,7 +128,7 @@ pub fn LanGuest.on(mut g: LanGuest, mut b: Base, event: Event, now: f64) needs {
         },
         .Closed { id } | .Failed { id } | .Untrusted { id } if id == g.sock => {
             if g.entry is .Talking {
-                b.news.push(News.Disconnected)
+                b.news.push(News.Disconnected(HOST))
                 return g.rest(mut b, now)
             }
             if g.direct && g.entry is .Asked { return g.refused(mut b, now) }

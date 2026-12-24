@@ -314,6 +314,10 @@ pub fn EpisodeQueue.autoplay(mut q: EpisodeQueue, ready_on_target: bool, host_lo
     ready_on_target && !expired && sw.autoplay
 }
 
+pub fn EpisodeQueue.is_overdue(q: EpisodeQueue, now: f64) -> bool {
+    q.switching is .Some(sw) && sw.autoplay && finite_ms(now) >= sw.deadline_ms
+}
+
 pub fn EpisodeQueue.abort_switch(mut q: EpisodeQueue) -> Option<u64> {
     let sw = q.switching?
     q.switching = .None

@@ -416,6 +416,8 @@ pub fn Presence.can_negotiate_stream(p: Presence) -> bool { p.webrtc_stream || p
 
 pub fn Presence.accepts_subtitles(p: Presence) -> bool { p.web_guest || p.subtitles }
 
+pub fn Presence.at_ease(p: Presence) -> bool { p.ready && p.clock_ready && !p.blocked && !p.buffering }
+
 pub fn Presence.valid(p: Presence) -> bool {
     if p.file_name is .Some(name) && !valid_file_name(name) { return false }
     if p.verification is .Some(v) && !v.valid() { return false }
@@ -475,11 +477,13 @@ pub struct Snapshot {
     pub host: Presence
     pub guest: Presence
     @std.Json(omit_empty: true) pub episodes: Option<EpisodeCursor> = .None
+    @std.Json(omit_empty: true) pub crowd: Option<Crowd> = .None
 }
 
 pub fn Snapshot.valid(s: Snapshot) -> bool {
     if s.transition is .Some(t) && !t.valid() { return false }
     if s.episodes is .Some(cursor) && !cursor.valid() { return false }
+    if s.crowd is .Some(crowd) && !crowd.valid() { return false }
     at_least_zero(s.position) && at_least_zero(s.host_ms) && s.host.valid() && s.guest.valid()
 }
 

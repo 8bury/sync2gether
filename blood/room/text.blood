@@ -60,6 +60,8 @@ pub fn is_hex(s: str, len: u64) -> bool {
     true
 }
 
+pub fn person_name(typed: str) -> str { if typed.trim().is_empty() { "" } else { device_name(typed.trim()) } }
+
 pub fn device_name(name: str) -> str {
     let out = ""
     let kept: u64 = 0

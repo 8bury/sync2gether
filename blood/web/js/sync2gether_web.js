@@ -187,7 +187,6 @@ class Room extends Held {
   player_error(error, now) { this.ask("player_error", { error: String(error), now }); }
   take_commands() { return this.text("take_commands"); }
   view() { return this.text("view"); }
-  resume_key() { return this.bytes("resume_key"); }
 }
 
 export class WebGuest extends Room {
@@ -206,6 +205,7 @@ export class WebGuest extends Room {
     this.ask("set_loading", { file_name: text(fileName), done: whole(done), total: whole(total) });
   }
 
+  resume_key() { return this.bytes("resume_key"); }
   take_output() { return this.bytes("take_output"); }
   stream_offer(id, sdp, now) { return this.flag("stream_offer", { id, sdp, now }); }
   stream_started(hash, bytes, fileName) {
@@ -234,12 +234,12 @@ export class WebHost extends Room {
       secret: text(saved.secret),
       words: saved.words ?? [],
       room: text(saved.room),
-      resume_key: saved.key ? Array.from(saved.key) : null,
+      resume_keys: Array.from(saved.keys ?? []),
     }));
   }
 
-  static restore(name, secret, word0, word1, room, key) {
-    return new WebHost(name, { secret, words: [word0, word1], room, key });
+  static restore(name, secret, word0, word1, room, keys) {
+    return new WebHost(name, { secret, words: [word0, word1], room, keys });
   }
 
   control_open(now) { this.ask("control_open", { now }); }
@@ -261,12 +261,13 @@ export class WebHost extends Room {
   room() { return this.text("room"); }
   secret() { return this.text("secret"); }
   words() { return this.bytes("words"); }
+  resume_keys() { return this.bytes("resume_keys"); }
   set_stream_capability(webStream, webRemux, now) {
     this.ask("set_stream_capability", { web_stream: Boolean(webStream), web_remux: Boolean(webRemux), now });
   }
 
   stream_answer(answer, now) { return this.flag("stream_answer", { now }, encoder.encode(answer)); }
-  set_stream_active(active, now) { this.ask("set_stream_active", { active: Boolean(active), now }); }
+  stream_over(id, now) { this.ask("stream_over", { id: whole(id), now }); }
   stop_stream(id, now) { this.ask("stop_stream", { id: whole(id), now }); }
   end_stream(now) { this.ask("end_stream", { now }); }
   invite_stream(invited, now) { this.ask("invite_stream", { invited: Boolean(invited), now }); }

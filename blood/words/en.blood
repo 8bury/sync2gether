@@ -400,6 +400,7 @@ pub const EN: Strings = Strings {
         host_unreachable: "Couldn't reach the host. Check the internet and whether the room is still open.",
         connection_not_accepted: "The room no longer accepts this connection. Join again with the code.",
         room_closed_by_host: "The host ended the room.",
+        room_full: "This room is full. It fits up to 8 people.",
         request_refused: "The request was declined, expired or the room is busy.",
         join_failed: "Couldn't join. Check the address, the connection and the app versions.",
         room_closed_or_busy: "The room was closed or is busy. Request to join again.",

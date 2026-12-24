@@ -380,7 +380,7 @@ test "a film crosses, plays by range and outlives the host" {
         assert p.last.cached_bytes == film.len()
         assert p.last.cached_ranges.len() == 1
         assert p.last.direct.is_some()
-        p.host.obey(.Halt, EN, p.now())
+        p.host.obey(.Release { id: 7 }, EN, p.now())
         let whole = Browser.ask(p.url, "GET", "")
         while !whole.is_done() { p.turn(false) }
         let (_, all) = whole.close()
@@ -442,7 +442,7 @@ test "a new connection carries on with the same cache and address" {
             if p.url != "" || p.failure != "" { break }
             p.turn(false)
         }
-        p.host.obey(.Halt, EN, p.now())
+        p.host.obey(.Release { id: 21 }, EN, p.now())
         for _ in 0..20000u64 {
             if p.lost || p.failure != "" { break }
             p.turn(false)
@@ -472,5 +472,75 @@ test "a description that is not one is refused" {
         assert news.len() == 1
         assert news[0] is .Failed { id: 5, .. }
         p.close()
+    }
+}
+
+priv struct Viewer {
+    carrier: Carrier
+    id: u64
+    readies: u64 = 0
+    phase: desk.StreamPhase = .Idle
+}
+
+test "several people receive the film at once and one leaving disturbs nobody" {
+    provide { std.sys.Host, rtc.Native } {
+        let film = pattern(room.CHUNK_SIZE.to_u64() * 30 + 99)
+        let dir = folder("crowd")
+        let path = "$dir/film.mkv"
+        let (media, hashes) = identity(film, room.CHUNK_SIZE)
+        assert (try std.sys.Fs.write_atomic(path, film)).is_ok()
+        let host = Carrier.new("$dir/host", EN)
+        let viewers: Vec<Viewer> = []
+        for id in 31..34u64 {
+            let carrier = Carrier.new("$dir/guest$id", EN)
+            carrier.obey(.Offer { id, stun: false, reuse: false }, EN, 0.0)
+            viewers.push(Viewer { carrier, id })
+        }
+        let begin = std.sys.Clock.now()
+        let failure = ""
+        let left = false
+        for _ in 0..20000u64 {
+            let now = (std.sys.Clock.now() - begin).to_f64() / 1_000_000.0
+            for i in 0..viewers.len() {
+                for news in viewers[i].carrier.pump(now) {
+                    match news {
+                        .Offered { offer } => host.obey(.Answer {
+                            offer: offer.clone(),
+                            path: path.clone(),
+                            hashes: hashes.clone(),
+                            media: media.clone(),
+                            name: "Filme.mkv",
+                            duration: 60.0,
+                            stun: false,
+                            for_browser: false,
+                        }, EN, now),
+                        .Ready { .. } => viewers[i].readies += 1,
+                        .Telemetry { telemetry, .. } => viewers[i].phase = telemetry.phase.clone(),
+                        .Failed { error, .. } => failure = error.clone(),
+                        _ => {},
+                    }
+                }
+            }
+            for news in host.pump(now) {
+                if news is .Answered { id, answer, .. } { viewers[id - 31].carrier.obey(.Connect { answer: answer.clone(), reuse: false }, EN, now) }
+                if news is .Failed { error, .. } { failure = error.clone() }
+            }
+            if !left && viewers.all({ v => v.readies == 1 }) {
+                left = true
+                host.obey(.Release { id: 32 }, EN, now)
+                viewers[1].carrier.obey(.Halt, EN, now)
+                viewers[1].carrier.obey(.Forget, EN, now)
+            }
+            let done = viewers[0].phase is .Complete && viewers[2].phase is .Complete
+            if (left && done) || failure != "" { break }
+            std.sys.Clock.sleep(std.time.millis(1))
+        }
+        assert failure == ""
+        assert left && viewers[0].phase is .Complete && viewers[2].phase is .Complete
+        host.close()
+        for viewer in move viewers {
+            let Viewer { carrier, .. } = viewer
+            carrier.close()
+        }
     }
 }

@@ -11,14 +11,13 @@ priv fn name_of(news: News) -> str {
         .RoomCode(_) => "code",
         .RelayOffline => "offline",
         .WrongCode => "wrong",
-        .PeerName(name) => name.clone(),
-        .Connected => "connected",
+        .Connected { who, .. } => if who > 1 { "connected $who" } else { "connected" },
         .Message { message, .. } => match message {
             .Pong { sent_ms, sent_host_ms, .. } => if sent_host_ms > 0.0 { "pong ${sent_ms}" } else { "unstamped" },
             _ => "message",
         },
-        .Disconnected => "lost",
-        .PeerLeft => "left",
+        .Disconnected { .. } => "lost",
+        .PeerLeft { .. } => "left",
         .Error(_) => "error",
         .DiscoveryUnavailable => "undiscoverable",
     }
@@ -80,7 +79,7 @@ priv fn lan_table(key: Option<str>, given: Option<str>) -> Table needs { LanSys,
     let address = std.sys.SocketAddr.from_ip(std.sys.IpAddr.V4(std.sys.Ipv4Addr.from_octets([127, 0, 0, 1])), host.port() ?? 1)
     let joining: Start = match given {
         .Some(key) => .Join { address, key: key.clone() },
-        .None => .Request { address },
+        .None => .Request { address, name: "Ana" },
     }
     let guest = Room.start(joining, origin)?
     Table { host, guest, heard: [], told: [], request: .None }
@@ -93,9 +92,9 @@ test "an approved guest talks, reconnects with the token and says goodbye" {
         assert t.until("asked", "waiting")
         t.host.approve(t.request ?? 0, true)
         assert t.until("decided,connected", "connected")
-        t.host.send(.Pong { sent_ms: 7.0, received_ms: 1.0, sent_host_ms: 0.0 })
+        t.host.send(1, .Pong { sent_ms: 7.0, received_ms: 1.0, sent_host_ms: 0.0 })
         assert t.until("", "pong 7.0")
-        assert t.guest.is_roomy()
+        assert t.guest.is_roomy(HOST)
         t.host.leave()
         for _ in 0..200 {
             t.turn()
@@ -114,7 +113,7 @@ test "a dropped guest comes back without asking again" {
         assert t.until("asked", "waiting")
         t.host.approve(t.request ?? 0, true)
         assert t.until("decided,connected", "connected")
-        let sock = t.host.talking() ?? 0
+        let sock = t.host.sock_of(1) ?? 0
         let now = clock_ms(t.host.origin)
         t.host.mode.on(mut t.host.base, Event.Closed { id: sock }, now)
         assert t.until("lost,connected", "lost,connected")
@@ -138,8 +137,26 @@ test "a direct room checks the key and gives up after three refusals" {
         let t = lan_table(.Some(key.clone()), .Some(key))?
         defer t.close()
         assert t.until("connected", "connected")
-        t.guest.send(.Ping { sent_ms: 1.0 })
+        t.guest.send(HOST, .Ping { sent_ms: 1.0 })
         assert t.until("message", "")
+        let address = std.sys.SocketAddr.from_ip(std.sys.IpAddr.V4(std.sys.Ipv4Addr.from_octets([127, 0, 0, 1])), t.host.port() ?? 1)
+        let second = Room.start(.Join { address, key: "a".repeat(32) }, t.host.origin)?
+        defer second.close()
+        for _ in 0..1500 {
+            t.turn()
+            let _ = second.pump(1)
+            if t.host.people().len() == 2 { break }
+        }
+        assert t.host.people() == [1, 2] && t.heard == ["connected 2"]
+        second.send(HOST, .Ping { sent_ms: 3.0 })
+        t.host.send(2, .Ping { sent_ms: 4.0 })
+        let got = false
+        for _ in 0..1500 {
+            t.turn()
+            for news in second.pump(1) { got = got || news is .Message { .. } }
+            if got && t.heard.len() == 2 { break }
+        }
+        assert got && t.told.is_empty() && t.host.is_roomy(2)
         let other = lan_table(.Some("a".repeat(32)), .Some("b".repeat(32)))?
         defer other.close()
         assert other.until("", "error,error,room refused")

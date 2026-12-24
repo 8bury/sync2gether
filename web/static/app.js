@@ -29,6 +29,7 @@ import {
   centerNoticeState,
   formatTime,
   hex,
+  personNewsText,
   isInSync,
   mediaTitle,
   peerPresence,
@@ -143,15 +144,13 @@ const hostStream = new HostStreamController({
     });
     return ok;
   },
-  onStop: (id) => {
+  onFail: (id) => {
     hostCtrl.call((h) => h.stop_stream(id, now()));
   },
-  onStateChange: () => {
-    if (hostCtrl.active()) {
-      hostCtrl.call((h) => h.set_stream_active(hostStream.active(), now()));
-    }
-    render(true);
+  onOver: (id) => {
+    hostCtrl.call((h) => h.stream_over(id, now()));
   },
+  onStateChange: () => render(true),
 });
 
 const hostCtrl = new HostController({
@@ -160,6 +159,7 @@ const hostCtrl = new HostController({
   onView: (view) => renderHostView(view, false),
   onStreamOffer: (id, sdp) => hostStream.handleOffer(id, sdp),
   onStreamStop: (id) => hostStream.handleRemoteStop(id),
+  onPersonNews: showPersonNews,
   onTick: () => {
     hostStream.pump();
     app.hostLocalMse?.pump();
@@ -659,6 +659,11 @@ function setToast(message) {
   app.toastUntil = now() + TOAST_MS;
 }
 
+function showPersonNews(news) {
+  const text = personNewsText(news);
+  if (text) setToast(text);
+}
+
 function setNotice(message, durationMs) {
   app.notice = message || null;
   app.noticeUntil = message && durationMs ? now() + durationMs : 0;
@@ -784,6 +789,8 @@ function pump() {
           setToast(`Legenda compartilhada por ${peer}.`);
         }
       }
+    } else if (command.kind === "person_news") {
+      showPersonNews(command);
     } else if (command.kind === "subtitle_cleared") {
       subtitles.clearHost();
     } else if (command.kind === "subtitle_failed") {
@@ -1276,8 +1283,8 @@ function guestStreamLive() {
 function stopStreaming() {
   if (app.role === "host") {
     hostCtrl.call((h) => h.end_stream(now()));
-    hostStream.stopSession(false);
-    hostStream.onStateChange();
+    hostStream.stopAll();
+    render(true);
     return;
   }
   app.wantStream = false;
@@ -1450,13 +1457,13 @@ function localVideoPaused(view) {
 function trackRoomEvents(view) {
   const isHost = view.role === "host";
   const peer = view.peer || (isHost ? "O convidado" : "O anfitrião");
-  if (view.connected && !app.prevConnected) {
+  if (!isHost && view.connected && !app.prevConnected) {
     if (app.prevPeer !== null) {
-      setToast(isHost ? `${peer} reconectou.` : `Reconectado à sala de ${peer}.`);
+      setToast(`Reconectado à sala de ${peer}.`);
     } else if (view.peer) {
-      setToast(isHost ? `${view.peer} entrou na sala.` : `Você entrou na sala de ${view.peer}.`);
+      setToast(`Você entrou na sala de ${view.peer}.`);
     }
-  } else if (!view.connected && app.prevConnected && !view.peer_left) {
+  } else if (!isHost && !view.connected && app.prevConnected && !view.peer_left) {
     setToast(`Conexão com ${peer} perdida. Reconectando…`);
   }
   const inSync = isInSync(view, localVideoPaused(view));

@@ -7,6 +7,8 @@ pub const INITIAL_BACKOFF_MS: f64 = 1_000.0
 pub const MAX_BACKOFF_MS: f64 = 10_000.0
 
 priv const MAX_PENDING_ACCEPTS: u64 = 8
+priv const MAX_GUESTS: u64 = room.MAX_PEOPLE - 1
+priv const MAX_PASSES: u64 = 32
 
 @derive(Copy, Eq, Show)
 pub enum HostFatal {
@@ -34,10 +36,10 @@ pub enum HostEvent {
     RoomCode(str)
     RelayOffline
     WrongCode
-    Connected { peer: str }
-    Message { message: room.Message, at: f64 }
-    Disconnected
-    PeerLeft
+    Connected { who: u64, peer: str }
+    Message { who: u64, message: room.Message, at: f64 }
+    Disconnected { who: u64 }
+    PeerLeft { who: u64 }
     Fatal(HostFatal)
 }
 
@@ -49,9 +51,9 @@ priv enum ControlState {
 }
 
 @derive(Copy)
-priv struct Agreed {
-    psk: [u8; 32]
-    pake: bool
+priv enum Agreed {
+    Resume
+    Pake([u8; 32])
 }
 
 priv enum ConnState {
@@ -70,6 +72,7 @@ priv struct Conn {
     reader: room.frame.Reader
     out: Vec<u8>
     since: f64
+    member: Option<u64> = .None
 }
 
 priv struct Farewell {
@@ -77,12 +80,19 @@ priv struct Farewell {
     bytes: Vec<u8>
 }
 
+@derive(Copy)
+priv struct Pass {
+    member: u64
+    key: [u8; 32]
+}
+
 pub struct HostLink {
     priv name: str
     priv secret: str
     priv words: [u8; 2]
     priv room: Option<str>
-    priv resume_key: Option<[u8; 32]>
+    priv passes: Vec<Pass>
+    priv next_member: u64
     priv wrong: u32
     priv control: ControlState
     priv control_reader: room.frame.Reader
@@ -94,7 +104,6 @@ pub struct HostLink {
     priv next_conn: u64
     priv conns: Vec<Conn>
     priv farewells: Vec<Farewell>
-    priv active: Option<u64>
     priv commands: Vec<SocketCommand>
     priv ended: bool
 }
@@ -103,7 +112,7 @@ pub struct Identity {
     pub secret: str
     pub words: [u8; 2]
     pub room: Option<str> = .None
-    pub resume_key: Option<[u8; 32]> = .None
+    pub keys: Vec<[u8; 32]> = []
 }
 
 priv fn random_secret() -> str needs { secure.Sodium } {
@@ -125,12 +134,16 @@ pub fn HostLink.new(name: str, move identity: Identity) -> HostLink needs { secu
         .Some(number) if room.relay.valid_room(number) => .Some(number.clone()),
         _ => .None,
     }
+    let passes: Vec<Pass> = []
+    for key in identity.keys { if passes.len() < MAX_PASSES { passes.push(Pass { member: passes.len() + 1, key }) } }
+    let next_member = passes.len() + 1
     HostLink {
         name: room.device_name(name),
         secret: if room.relay.valid_secret(identity.secret) { identity.secret.clone() } else { random_secret() },
         words: identity.words,
         room: known,
-        resume_key: identity.resume_key,
+        passes,
+        next_member,
         wrong: 0,
         control: .Closed,
         control_reader: room.frame.Reader.new(),
@@ -142,7 +155,6 @@ pub fn HostLink.new(name: str, move identity: Identity) -> HostLink needs { secu
         next_conn: 1,
         conns: [],
         farewells: [],
-        active: .None,
         commands: [],
         ended: false,
     }
@@ -162,16 +174,21 @@ pub fn HostLink.code(l: HostLink) -> Option<str> {
 }
 
 pub fn HostLink.identity(l: HostLink) -> Identity {
-    Identity { secret: l.secret.clone(), words: l.words, room: l.room.clone(), resume_key: l.resume_key }
+    Identity { secret: l.secret.clone(), words: l.words, room: l.room.clone(), keys: l.passes.map { p => p.key } }
 }
-
-pub fn HostLink.resume_key(l: HostLink) -> Option<[u8; 32]> { l.resume_key }
 
 pub fn HostLink.ended(l: HostLink) -> bool { l.ended }
 
-pub fn HostLink.active_id(l: HostLink) -> Option<u64> { l.active }
+pub fn HostLink.members(l: HostLink) -> Vec<u64> {
+    let ids: Vec<u64> = []
+    for c in l.conns { if c.member is .Some(who) { ids.push(who) } }
+    ids
+}
 
-pub fn HostLink.is_guest_connected(l: HostLink) -> bool { l.active.is_some() }
+pub fn HostLink.conn_of(l: HostLink, who: u64) -> Option<u64> {
+    for c in l.conns { if c.member == .Some(who) { return .Some(c.id) } }
+    .None
+}
 
 pub fn HostLink.take_commands(mut l: HostLink) -> Vec<SocketCommand> { std.mem.take(mut l.commands) }
 
@@ -314,15 +331,11 @@ pub fn HostLink.accept_data(mut l: HostLink, id: u64, bytes: [u8], now: f64) -> 
 }
 
 pub fn HostLink.accept_closed(mut l: HostLink, id: u64) -> Option<HostEvent> {
-    let _ = l.conns.try_remove(conn_index(l, id)?)?
-    if l.active != .Some(id) { return .None }
-    l.active = .None
-    .Some(.Disconnected)
+    let gone = l.conns.try_remove(conn_index(l, id)?)?
+    .Some(.Disconnected(gone.member?))
 }
 
-pub fn HostLink.send(mut l: HostLink, message: room.Message) needs { secure.Sodium } fails { Error } {
-    let .Some(id) = l.active else { fail .NotConnected }
-    let .Some(i) = conn_index(l, id) else { fail .NotConnected }
+priv fn seal(mut l: HostLink, i: u64, message: room.Message) needs { secure.Sodium } fails { Error } {
     let sealed: Vec<u8> = []
     if !(l.conns[i].state is .Open(_)) { fail .NotConnected }
     let .Open(channel) = std.mem.replace(mut l.conns[i].state, .Connecting) else { fail .NotConnected }
@@ -332,16 +345,18 @@ pub fn HostLink.send(mut l: HostLink, message: room.Message) needs { secure.Sodi
     l.conns[i].out.push_bytes(sealed)
 }
 
-pub fn HostLink.drop_guest(mut l: HostLink) {
-    let .Some(id) = l.active else { return }
-    l.active = .None
-    close_conn(mut l, id)
+pub fn HostLink.send(mut l: HostLink, to: u64, message: room.Message) needs { secure.Sodium } fails { Error } {
+    let .Some(id) = l.conn_of(to) else { fail .NotConnected }
+    let .Some(i) = conn_index(l, id) else { fail .NotConnected }
+    seal(mut l, i, message)?
 }
 
+pub fn HostLink.drop_guest(mut l: HostLink, who: u64) { if l.conn_of(who) is .Some(id) { close_conn(mut l, id) } }
+
 pub fn HostLink.leave(mut l: HostLink) needs { secure.Sodium } {
-    if l.active.is_some() {
-        l.send(.Bye) catch { Error.NotConnected | Error.TooLarge | Error.Unavailable => {} }
-        l.drop_guest()
+    for who in l.members() {
+        l.send(who, .Bye) catch { Error.NotConnected | Error.TooLarge | Error.Unavailable => {} }
+        l.drop_guest(who)
     }
     end_all(mut l)
 }
@@ -378,7 +393,7 @@ pub fn HostLink.tick(mut l: HostLink, now: f64) -> Vec<HostEvent> {
 }
 
 priv fn spawn_accept(mut l: HostLink, ticket: u64, now: f64) {
-    if l.ended || l.wrong >= MAX_WRONG_CODES || l.conns.len() >= MAX_PENDING_ACCEPTS { return }
+    if l.ended || l.wrong >= MAX_WRONG_CODES || l.conns.len() - l.members().len() >= MAX_PENDING_ACCEPTS { return }
     let .Some(number) = l.room else { return }
     let id = l.next_conn
     l.next_conn += 1
@@ -401,18 +416,35 @@ priv fn host_frame(mut l: HostLink, i: u64, bytes: [u8]) fails { Dropped } {
 }
 
 priv fn host_intro(mut l: HostLink, i: u64, frame: [u8]) -> Agreed needs { secure.Sodium } fails { Dropped } {
-    if frame.len() == 1 && frame[0] == INTRO_RESUME {
-        let unknown: [u8; 32] = [0; 32]
-        secure.Sodium.random(mut unknown)
-        return Agreed { psk: l.resume_key ?? unknown, pake: false }
-    }
+    if frame.len() == 1 && frame[0] == INTRO_RESUME { return .Resume }
     if frame.len() == 0 || frame[0] != INTRO_PAKE || l.wrong >= MAX_WRONG_CODES { fail Dropped {} }
     let number = l.conns[i].room.clone()
     let code = room.Code.from_indices(number, l.words).text()
     let (state, message) = secure.Pake.start(number, code) catch { _ => fail Dropped {} }
     let psk = secure.Pake.finish(move state, frame[1..]) catch { _ => fail Dropped {} }
     host_frame(mut l, i, pake_intro(message))?
-    Agreed { psk, pake: true }
+    .Pake(psk)
+}
+
+priv struct Answered {
+    responded: secure.Responded
+    member: u64
+}
+
+priv fn answer(mut l: HostLink, agreed: Agreed, frame: [u8]) -> Answered needs { secure.Sodium } fails { secure.Error } {
+    if agreed is .Pake(key) {
+        let responded = secure.respond(key, l.name, frame)?
+        let member = l.next_member
+        l.next_member += 1
+        if l.passes.len() >= MAX_PASSES { let _ = l.passes.try_remove(0) }
+        l.passes.push(Pass { member, key })
+        return Answered { responded: move responded, member }
+    }
+    for pass in l.passes {
+        let tried = (try secure.respond(pass.key, l.name, frame)).ok()
+        if move tried is .Some(responded) { return Answered { responded: move responded, member: pass.member } }
+    }
+    fail .Rejected
 }
 
 priv fn host_noise(
@@ -424,23 +456,23 @@ priv fn host_noise(
     mut events: Vec<HostEvent>,
 ) needs { secure.Sodium } fails { Dropped } {
     let id = l.conns[i].id
-    match (try secure.respond(agreed.psk, l.name, frame)) {
-        .Ok(responded) => {
-            if l.active.is_some() { fail Dropped {} }
-            host_frame(mut l, i, responded.answer)?
-            if agreed.pake {
-                l.resume_key = .Some(agreed.psk)
-                l.wrong = 0
-            }
-            l.conns[i].state = .Open(Channel.new(responded.cipher.clone()))
+    match (try answer(mut l, agreed, frame)) {
+        .Ok(answered) => {
+            if agreed is .Pake(_) { l.wrong = 0 }
+            host_frame(mut l, i, answered.responded.answer)?
+            l.conns[i].state = .Open(Channel.new(answered.responded.cipher.clone()))
             l.conns[i].since = now
-            l.active = .Some(id)
-            events.push(.Connected(room.device_name(responded.peer)))
+            let who = answered.member
+            l.drop_guest(who)
+            if l.members().len() >= MAX_GUESTS { return turn_away(mut l, id, who) }
+            let .Some(here) = conn_index(l, id) else { return }
+            l.conns[here].member = .Some(who)
+            events.push(.Connected { who, peer: room.device_name(answered.responded.peer) })
         }
         .Err(secure.Error.Rejected) => {
             host_frame(mut l, i, [secure.WRONG_KEY])?
             drop_conn(mut l, id, mut events)
-            if !agreed.pake { return }
+            if agreed is .Resume { return }
             l.wrong += 1
             if l.wrong >= MAX_WRONG_CODES {
                 end_all(mut l)
@@ -453,19 +485,28 @@ priv fn host_noise(
     }
 }
 
+priv fn turn_away(mut l: HostLink, id: u64, who: u64) needs { secure.Sodium } {
+    l.passes.retain { p => p.member != who }
+    if conn_index(l, id) is .Some(i) { seal(mut l, i, .Busy) catch { Error.NotConnected | Error.TooLarge | Error.Unavailable => {} } }
+    close_conn(mut l, id)
+}
+
 priv fn host_open(mut l: HostLink, i: u64, move channel: Channel, frame: [u8], now: f64, mut events: Vec<HostEvent>) needs { secure.Sodium } fails { Dropped } {
     let .Some(message) = channel.open(frame) else { fail Dropped {} }
     if message is .Bye {
-        let id = l.conns[i].id
-        let _ = l.conns.try_remove(i)
-        if l.active == .Some(id) { l.active = .None }
-        l.commands.push(.CloseAccept(id))
-        events.push(.PeerLeft)
+        let gone = l.conns.try_remove(i)
+        if move gone is .Some(conn) {
+            l.commands.push(.CloseAccept(conn.id))
+            if conn.member is .Some(who) {
+                l.passes.retain { p => p.member != who }
+                events.push(.PeerLeft(who))
+            }
+        }
         return
     }
     l.conns[i].state = .Open(move channel)
     l.conns[i].since = now
-    events.push(.Message { message: move message, at: now })
+    if l.conns[i].member is .Some(who) { events.push(.Message { who, message: move message, at: now }) }
 }
 
 priv fn host_advance(mut l: HostLink, i: u64, frame: [u8], now: f64, mut events: Vec<HostEvent>) needs { secure.Sodium } fails { Dropped } {
@@ -473,7 +514,7 @@ priv fn host_advance(mut l: HostLink, i: u64, frame: [u8], now: f64, mut events:
         .Connecting => fail Dropped {},
         .Accept => {
             let paired = (try std.json.decode_bytes<room.relay.Reply>(frame)) is .Ok(.Paired)
-            if !paired || l.active.is_some() { fail Dropped {} }
+            if !paired { fail Dropped {} }
             l.conns[i].state = .Intro
             l.conns[i].since = now
         }
@@ -495,11 +536,9 @@ priv fn close_conn(mut l: HostLink, id: u64) {
 }
 
 priv fn drop_conn(mut l: HostLink, id: u64, mut events: Vec<HostEvent>) {
+    let member: Option<u64> = if conn_index(l, id) is .Some(i) { l.conns[i].member } else { .None }
     close_conn(mut l, id)
-    if l.active == .Some(id) {
-        l.active = .None
-        events.push(.Disconnected)
-    }
+    if member is .Some(who) { events.push(.Disconnected(who)) }
 }
 
 priv fn control_lost(mut l: HostLink, now: f64) {
@@ -518,5 +557,4 @@ priv fn end_all(mut l: HostLink) {
     l.control_out.clear()
     l.commands.push(.CloseControl)
     while !l.conns.is_empty() { close_conn(mut l, l.conns[0].id) }
-    l.active = .None
 }

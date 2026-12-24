@@ -22,14 +22,14 @@ export function clearSavedHost() {
 
 function saveHost(host) {
   try {
-    const key = host.resume_key();
+    const keys = host.resume_keys();
     sessionStorage.setItem(
       HOST_STORE,
       JSON.stringify({
         room: host.room() || null,
         secret: host.secret(),
         words: Array.from(host.words()),
-        key: key ? hex(key) : null,
+        keys: hex(keys),
       }),
     );
   } catch {}
@@ -77,12 +77,13 @@ export function copyWithFeedback(value, button) {
 }
 
 export class HostController {
-  constructor({ player, relayUrl, onView, onStreamOffer, onStreamStop, onTick }) {
+  constructor({ player, relayUrl, onView, onStreamOffer, onStreamStop, onPersonNews, onTick }) {
     this.player = player;
     this.relayUrl = relayUrl;
     this.onView = onView;
     this.onStreamOffer = onStreamOffer;
     this.onStreamStop = onStreamStop;
+    this.onPersonNews = onPersonNews;
     this.onTick = onTick;
     this.host = null;
     this.controlSocket = null;
@@ -99,7 +100,7 @@ export class HostController {
         saved.words[0],
         saved.words[1],
         saved.room || undefined,
-        saved.key ? unhex(saved.key) : undefined,
+        saved.keys ? unhex(saved.keys) : undefined,
       );
     } else {
       this.host = new WebHost(name);
@@ -163,6 +164,8 @@ export class HostController {
         this.onStreamOffer?.(command.id, command.sdp);
       } else if (command.kind === "stream_stop") {
         this.onStreamStop?.(command.id);
+      } else if (command.kind === "person_news") {
+        this.onPersonNews?.(command);
       } else {
         this.player.run(command);
       }

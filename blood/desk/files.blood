@@ -70,8 +70,8 @@ pub fn Desk.activate(mut d: Desk, file: Identified, name: str) {
     let hosting = d.view.role is .Host
     d.kept = .None
     d.leftover = false
-    let stopped = d.end_stream()
-    if !hosting { d.announce_stream_end(stopped) }
+    let released: Vec<(u64, u64)> = if hosting { d.release_all() } else { [] }
+    if !hosting { d.announce_stream_end(d.end_stream()) }
     d.clear_shared_subtitle(hosting)
     d.caption.forget_local()
     d.clear_embedded()
@@ -90,10 +90,10 @@ pub fn Desk.activate(mut d: Desk, file: Identified, name: str) {
         d.presence.streaming = false
     }
     if watching { d.set_watching(true, .Some(file.media.clone())) }
-    if hosting && stopped.is_some() {
+    if !released.is_empty() {
         d.host.publish(d.now)
         d.flush_host()
-        d.announce_stream_end(stopped)
+        d.announce_release(released)
     }
     d.view.file = .Some(name.clone())
     d.view.player = Playing {}

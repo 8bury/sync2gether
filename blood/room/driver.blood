@@ -17,6 +17,10 @@ pub const RECONCILE_MS: f64 = 1500.0
 pub const RECONCILE_INTERVAL_MS: f64 = 2000.0
 pub const RECONCILE_SEEK_SECS: f64 = 0.25
 pub const REQUEST_PENDING_MS: f64 = 2500.0
+pub const BOARDING_AFTER_MS: f64 = 700.0
+pub const BOARDING_LEAD_MS: f64 = 1500.0
+pub const MAX_BOARDING_LEAD_MS: f64 = 12_000.0
+pub const BOARDING_DRIFT_SECS: f64 = 2.0
 pub const WEB_SPEED_STEP: f64 = 0.005
 pub const WEB_SPEED_HOLD_MS: f64 = 500.0
 
@@ -206,6 +210,14 @@ priv struct PlayerOperation {
     wire: u64
 }
 
+@derive(Copy)
+priv struct Boarding {
+    token: u64
+    start_host_ms: f64
+    prepared: bool
+    scheduled: bool
+}
+
 pub struct PlayerDriver {
     priv controller: Controller = Controller {}
     priv web: bool = false
@@ -227,9 +239,14 @@ pub struct PlayerDriver {
     priv request_until: f64 = 0.0
     priv disagree_since: Option<f64> = .None
     priv last_reconcile: Option<f64> = .None
+    priv leads: bool = false
+    priv boarding: Option<Boarding> = .None
+    priv boarding_lead: f64 = BOARDING_LEAD_MS
 }
 
 pub fn PlayerDriver.new(web: bool) -> PlayerDriver { PlayerDriver { web, controller: Controller.new(web) } }
+
+pub fn PlayerDriver.leader() -> PlayerDriver { PlayerDriver { leads: true } }
 
 pub fn PlayerDriver.note_request(mut d: PlayerDriver, now: f64) { d.request_until = now + REQUEST_PENDING_MS }
 
@@ -243,6 +260,7 @@ pub fn PlayerDriver.reset_operation(mut d: PlayerDriver, now: f64, mut out: Vec<
     d.start_deadline_ms = .None
     d.last_pause = .None
     d.disagree_since = .None
+    d.boarding = .None
     d.controller.reset(now)
     out.push(.Pause(true))
     set_speed(mut d, 1.0, now, mut out)
@@ -260,6 +278,7 @@ pub fn PlayerDriver.on_disconnected(mut d: PlayerDriver, now: f64, mut out: Vec<
     d.last_start_ms = .None
     d.last_start_id = .None
     d.failed = .None
+    d.boarding_lead = BOARDING_LEAD_MS
 }
 
 pub fn PlayerDriver.begin_prepare(mut d: PlayerDriver, id: u64, position: f64, now: f64, mut out: Vec<PlayerCommand>) -> bool {
@@ -297,6 +316,10 @@ priv fn wire_of(d: PlayerDriver, token: u64) -> Option<u64> {
 }
 
 pub fn PlayerDriver.player_prepared(mut d: PlayerDriver, token: u64) -> Option<u64> {
+    if d.boarding is .Some(b) && b.token == token {
+        d.boarding = .Some(Boarding { prepared: true, ..b })
+        return .None
+    }
     let wire = wire_of(d, token)?
     if d.requested != .Some(wire) { return .None }
     d.prepared = .Some(wire)
@@ -304,6 +327,14 @@ pub fn PlayerDriver.player_prepared(mut d: PlayerDriver, token: u64) -> Option<u
 }
 
 pub fn PlayerDriver.player_started(mut d: PlayerDriver, token: u64, at_ms: f64, clock: Clock, now: f64) -> bool {
+    if d.boarding is .Some(b) && b.token == token {
+        d.boarding = .None
+        d.boarding_lead = BOARDING_LEAD_MS
+        d.disagree_since = .None
+        d.controller.reset(now.max(at_ms))
+        d.settle_until = now.max(at_ms) + POST_START_MS
+        return true
+    }
     let .Some(wire) = wire_of(d, token) else { return false }
     if d.scheduled != .Some(wire) { return false }
     d.last_start_ms = clock.host_now(at_ms)
@@ -314,7 +345,53 @@ pub fn PlayerDriver.player_started(mut d: PlayerDriver, token: u64, at_ms: f64, 
     true
 }
 
-pub fn PlayerDriver.player_missed(d: PlayerDriver, token: u64) -> Option<u64> { wire_of(d, token) }
+pub fn PlayerDriver.player_missed(mut d: PlayerDriver, token: u64) -> Option<u64> {
+    if d.boarding is .Some(b) && b.token == token {
+        miss_boarding(mut d)
+        return .None
+    }
+    wire_of(d, token)
+}
+
+priv fn miss_boarding(mut d: PlayerDriver) {
+    d.boarding = .None
+    d.boarding_lead = (d.boarding_lead * 2.0).min(MAX_BOARDING_LEAD_MS)
+}
+
+priv fn board(mut d: PlayerDriver, state: Snapshot, duration: f64, host_now: f64, now: f64, mut out: Vec<PlayerCommand>) {
+    let start = host_now + d.boarding_lead
+    let position = state.position_at(start)
+    if position >= duration { return }
+    set_speed(mut d, 1.0, now, mut out)
+    d.player_operation = .None
+    d.player_token += 1
+    d.boarding = .Some(Boarding { token: d.player_token, start_host_ms: start, prepared: false, scheduled: false })
+    out.push(.Prepare { token: d.player_token, position })
+}
+
+priv fn keep_boarding(mut d: PlayerDriver, b: Boarding, host_now: f64, now: f64, mut out: Vec<PlayerCommand>) {
+    let left = b.start_host_ms - host_now
+    if b.scheduled {
+        if left < -START_GRACE_MS { miss_boarding(mut d) }
+        return
+    }
+    if left < MIN_SCHEDULE_LEAD_MS { return miss_boarding(mut d) }
+    if !b.prepared { return }
+    d.boarding = .Some(Boarding { scheduled: true, ..b })
+    out.push(.Schedule { token: b.token, at_ms: now + left })
+}
+
+priv fn should_board(mut d: PlayerDriver, state: Snapshot, player: PlayerStatus, target: f64, now: f64) -> bool {
+    if d.leads || state.paused || !player.loaded || player.ended || player.buffering || d.starting.is_some() || now < d.settle_until { return false }
+    let far = (target - player.position_at(now)).abs() > BOARDING_DRIFT_SECS
+    if !player.paused && !far {
+        d.disagree_since = .None
+        return false
+    }
+    let since = d.disagree_since ?? now
+    d.disagree_since = .Some(since)
+    now - since >= BOARDING_AFTER_MS && now >= d.request_until
+}
 
 pub fn PlayerDriver.fail_operation(mut d: PlayerDriver, id: u64, now: f64, mut out: Vec<PlayerCommand>) -> bool {
     if d.requested != .Some(id) && d.scheduled != .Some(id) { return false }
@@ -357,14 +434,22 @@ priv fn correction(
         d.disagree_since = .None
         return 1.0
     }
+    if d.boarding is .Some(b) {
+        keep_boarding(mut d, b, host_now, now, mut out)
+        return 1.0
+    }
     if player.seeking || now - player.measured_ms > CORRECT_FRESH_MS { return 1.0 }
     let actual = player.position_at(now)
     let target = state.position_at(host_now)
-    if !presence.blocked && disagrees(d, state, player) {
+    if should_board(mut d, state, player, target, now) {
+        if !presence.blocked { board(mut d, state, player.duration, host_now, now, mut out) }
+        return 1.0
+    }
+    if !presence.blocked && (d.leads || state.paused) && disagrees(d, state, player) {
         reconcile(mut d, state.paused, player.duration, target, actual, now, mut out)
         return 1.0
     }
-    d.disagree_since = .None
+    if d.leads || state.paused { d.disagree_since = .None }
     match d.controller.update(actual, target, state.paused, now) {
         .Seek(position) => {
             out.push(.Seek(position.min(player.duration)))

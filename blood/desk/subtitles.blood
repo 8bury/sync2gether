@@ -9,6 +9,7 @@ pub struct Embedded {
 pub struct Extraction {
     pub track: u8
     pub id: u64
+    pub who: u64
 }
 
 pub fn Desk.share_subtitle(mut d: Desk, path: Option<str>) { if d.view.role is .Host { load_outside(mut d, path) } }
@@ -37,13 +38,14 @@ priv fn share_loaded(mut d: Desk, file: SubtitleFile) {
     d.view.shared_subtitle = .Some(file.name.clone())
     d.shared = file.chunks.clone()
     d.player.push(PlayerOrder.AddSubtitle { path: file.path.clone(), title: .Some(file.name.clone()), select: true })
-    d.queue_shared()
+    for who in d.host.guests() { d.queue_shared(who) }
 }
 
-priv fn take_extraction(mut d: Desk, id: u64) -> bool {
-    let had = d.extracting.any { each => each.id == id }
+priv fn take_extraction(mut d: Desk, id: u64) -> Vec<u64> {
+    let waiting: Vec<u64> = []
+    for each in d.extracting { if each.id == id && serves_web(d, each.who) { waiting.push(each.who) } }
     d.extracting.retain { each => each.id != id }
-    had && serves_web(d)
+    waiting
 }
 
 pub fn Desk.subtitled(mut d: Desk, news: FileNews) {
@@ -57,33 +59,41 @@ pub fn Desk.subtitled(mut d: Desk, news: FileNews) {
             }
         },
         .BadSubtitle { id, fault } if is_wanted(d, id) => d.view.error = .Some(subtitle_fault(fault, d.text().errors.clone())),
-        .Extracted { id, track, chunks } => if take_extraction(mut d, id) {
+        .Extracted { id, track, chunks } => {
+            let waiting = take_extraction(mut d, id)
+            if waiting.is_empty() { return }
             d.embedded.push(Embedded { track, chunks: chunks.clone() })
-            queue_embedded(mut d, track, chunks)
+            for who in waiting { queue_embedded(mut d, who, track, chunks) }
         },
-        .NotExtracted { id, track } => if take_extraction(mut d, id) { d.outbox.push(room.Message.SubtitleFailed(track)) },
+        .NotExtracted { id, track } => for who in take_extraction(mut d, id) { d.outbox.push(Parcel { to: who, message: .SubtitleFailed(track) }) },
         _ => {},
     }
 }
 
-priv fn serves_web(d: Desk) -> bool { d.view.role is .Host && d.view.connected && d.host.guest_is_web() }
+priv fn serves_web(d: Desk, who: u64) -> bool { d.view.role is .Host && d.host.is_here(who) && d.host.guest_is_web(who) }
 
-pub fn Desk.wants_embedded(mut d: Desk, track: u8) {
-    if !serves_web(d) || d.view.loading { return }
-    for each in d.embedded.clone() { if each.track == track { return queue_embedded(mut d, track, each.chunks) } }
-    if d.extracting.any({ each => each.track == track }) { return }
+pub fn Desk.wants_embedded(mut d: Desk, who: u64, track: u8) {
+    if !serves_web(d, who) || d.view.loading { return }
+    for each in d.embedded.clone() { if each.track == track { return queue_embedded(mut d, who, track, each.chunks) } }
+    if d.extracting.any({ each => each.track == track && each.who == who }) { return }
     if !d.has_embedded {
-        d.outbox.push(room.Message.SubtitleFailed(track))
+        d.outbox.push(Parcel { to: who, message: .SubtitleFailed(track) })
         return
     }
+    for each in d.extracting.clone() {
+        if each.track == track {
+            d.extracting.push(Extraction { track, id: each.id, who })
+            return
+        }
+    }
     d.extraction_id += 1
-    d.extracting.push(Extraction { track, id: d.extraction_id })
+    d.extracting.push(Extraction { track, id: d.extraction_id, who })
     d.files.push(FileJob.ExtractSubtitle { track, id: d.extraction_id })
 }
 
-priv fn queue_embedded(mut d: Desk, track: u8, chunks: Vec<room.SubtitleChunk>) {
-    d.outbox.retain { m => !(m is .SubtitleChunk(chunk) && chunk.track == .Some(track)) }
-    for chunk in chunks { d.outbox.push(room.Message.SubtitleChunk(chunk.clone())) }
+priv fn queue_embedded(mut d: Desk, who: u64, track: u8, chunks: Vec<room.SubtitleChunk>) {
+    d.outbox.retain { parcel => parcel.to != who || !(parcel.message is .SubtitleChunk(chunk) && chunk.track == .Some(track)) }
+    for chunk in chunks { d.outbox.push(Parcel { to: who, message: .SubtitleChunk(chunk.clone()) }) }
 }
 
 pub fn Desk.clear_embedded(mut d: Desk) {
@@ -92,33 +102,28 @@ pub fn Desk.clear_embedded(mut d: Desk) {
     d.extracting.clear()
 }
 
-priv fn drop_shared_chunks(mut d: Desk) { d.outbox.retain { m => !(m is .SubtitleChunk(chunk) && chunk.track.is_none()) } }
+priv fn is_shared(message: room.Message) -> bool { message is .SubtitleChunk(chunk) && chunk.track.is_none() }
 
 pub fn Desk.clear_shared_subtitle(mut d: Desk, notify: bool) {
     d.subtitle_id += 1
     let had = !d.shared.is_empty()
     d.shared.clear()
     d.view.shared_subtitle = .None
-    drop_shared_chunks(mut d)
-    if notify && had && d.host.can_send(room.Message.SubtitleClear) { d.outbox.push(room.Message.SubtitleClear) }
+    d.outbox.retain { parcel => !is_shared(parcel.message) }
+    if !notify || !had { return }
+    for who in d.host.guests() { d.queue_shared(who) }
 }
 
-pub fn Desk.queue_shared(mut d: Desk) {
-    drop_shared_chunks(mut d)
-    if !d.host.can_send(room.Message.SubtitleClear) { return }
-    if d.shared.is_empty() { d.outbox.push(room.Message.SubtitleClear) }
-    for chunk in d.shared { d.outbox.push(room.Message.SubtitleChunk(chunk.clone())) }
+pub fn Desk.queue_shared(mut d: Desk, who: u64) {
+    d.outbox.retain { parcel => parcel.to != who || !is_shared(parcel.message) }
+    if !d.host.can_send(who, room.Message.SubtitleClear) { return }
+    if d.shared.is_empty() { d.outbox.push(Parcel { to: who, message: .SubtitleClear }) }
+    for chunk in d.shared { d.outbox.push(Parcel { to: who, message: .SubtitleChunk(chunk.clone()) }) }
 }
 
-pub fn Desk.drain_outbox(mut d: Desk) {
-    if !d.pages.is_empty() {
-        let page = d.pages[0].clone()
-        d.pages.drop_front(1)
-        return d.send(page)
+pub fn Desk.drain_outbox(mut d: Desk, who: u64) {
+    if d.pages.find_index({ parcel => parcel.to == who }) is .Some(at) && d.pages.try_remove(at) is .Some(page) { return d.send_to(who, page.message) }
+    if d.outbox.find_index({ parcel => parcel.to == who }) is .Some(at) && d.outbox.try_remove(at) is .Some(next) {
+        if d.host.can_send(who, next.message) { d.send_to(who, next.message) }
     }
-    if d.outbox.is_empty() { return }
-    if !d.host.can_send(room.Message.SubtitleClear) { return d.outbox.clear() }
-    let next = d.outbox[0].clone()
-    d.outbox.drop_front(1)
-    d.send(next)
 }

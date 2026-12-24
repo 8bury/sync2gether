@@ -1,0 +1,95 @@
+namespace room
+
+pub const MAX_PEOPLE: u64 = 8
+
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum Mood {
+    Here
+    Awaited
+    Behind
+    Arriving
+    Away
+    Idle
+}
+
+@derive(std.Json, Eq)
+pub struct Person {
+    pub id: u64
+    pub name: str
+    pub mood: Mood
+}
+
+pub fn Person.valid(p: Person) -> bool { p.name.len() <= 256 && !has_control(p.name) }
+
+@std.Json(rename_all: "snake_case")
+@derive(std.Json, Copy, Eq, Show)
+pub enum Change {
+    Arrived
+    Left
+    FellBehind
+    CaughtUp
+    Dropped
+    Returned
+}
+
+@derive(std.Json, Eq)
+pub struct PersonNews {
+    pub name: str
+    pub change: Change
+}
+
+@derive(std.Json)
+pub struct Crowd {
+    pub people: Vec<Person>
+    pub you: u64
+    @std.Json(omit_empty: true) pub paused_who: Option<u64> = .None
+}
+
+pub fn Crowd.valid(c: Crowd) -> bool { c.people.len() <= MAX_PEOPLE * 2 && c.people.all({ p => p.valid() }) }
+
+pub fn person(people: Vec<Person>, id: u64) -> Option<Person> {
+    for p in people { if p.id == id { return .Some(p.clone()) } }
+    .None
+}
+
+pub fn Crowd.pauser(c: Crowd) -> Option<str> {
+    let who = c.paused_who?
+    if who == c.you { return .None }
+    .Some(person(c.people, who)?.name.clone())
+}
+
+pub fn Crowd.others(c: Crowd) -> Vec<str> {
+    let names: Vec<str> = []
+    for p in c.people { if p.id != c.you { names.push(p.name.clone()) } }
+    names
+}
+
+pub fn awaited(people: Vec<Person>, me: u64) -> Vec<str> {
+    let names: Vec<str> = []
+    for p in people { if p.id != me && (p.mood == .Awaited || p.mood == .Away) { names.push(p.name.clone()) } }
+    names
+}
+
+priv fn change(old: Mood, new: Mood) -> Option<Change> {
+    if new == .Away && old != .Away { return .Some(.Dropped) }
+    if old == .Away && new != .Away { return .Some(.Returned) }
+    if new == .Behind && old != .Behind { return .Some(.FellBehind) }
+    if new == .Here && old == .Behind { return .Some(.CaughtUp) }
+    .None
+}
+
+pub fn people_news(old: Vec<Person>, new: Vec<Person>, me: u64) -> Vec<PersonNews> {
+    let out: Vec<PersonNews> = []
+    if old.is_empty() || new.is_empty() { return out }
+    for p in new {
+        if p.id == me { continue }
+        let found: Option<Change> = match person(old, p.id) {
+            .None => .Some(.Arrived),
+            .Some(before) => change(before.mood, p.mood),
+        }
+        if found is .Some(change) { out.push(PersonNews { name: p.name.clone(), change }) }
+    }
+    for p in old { if p.id != me && person(new, p.id).is_none() { out.push(PersonNews { name: p.name.clone(), change: .Left }) } }
+    out
+}

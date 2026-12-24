@@ -6,12 +6,59 @@ const GATHER_MS = 4000;
 const HIGH_WATER = 1024 * 1024;
 const LOW_WATER = 256 * 1024;
 const THROUGHPUT_MS = 500;
+const SEGMENT_CACHE_BYTES = 64 * 1024 * 1024;
+
+class SegmentCache {
+  constructor(limit) {
+    this.limit = limit;
+    this.size = 0;
+    this.kept = new Map();
+  }
+
+  async get(key, make) {
+    const known = this.kept.get(key);
+    if (known) {
+      this.kept.delete(key);
+      this.kept.set(key, known);
+      return known.bytes;
+    }
+    const entry = { bytes: make(), size: 0 };
+    this.kept.set(key, entry);
+    try {
+      const bytes = await entry.bytes;
+      if (this.kept.get(key) === entry) {
+        entry.size = bytes.byteLength;
+        this.size += entry.size;
+        this.trim(key);
+      }
+      return bytes;
+    } catch (error) {
+      if (this.kept.get(key) === entry) this.kept.delete(key);
+      throw error;
+    }
+  }
+
+  trim(newest) {
+    for (const [key, entry] of this.kept) {
+      if (this.size <= this.limit) return;
+      if (key === newest || !entry.size) continue;
+      this.kept.delete(key);
+      this.size -= entry.size;
+    }
+  }
+
+  clear() {
+    this.kept.clear();
+    this.size = 0;
+  }
+}
 
 export class RemuxBridge {
   constructor() {
     this.worker = null;
     this.nextId = 1;
     this.pending = new Map();
+    this.segments = new SegmentCache(SEGMENT_CACHE_BYTES);
     this.mse = null;
     this.skippedAudio = [];
     this.error = null;
@@ -51,6 +98,7 @@ export class RemuxBridge {
 
   async open(file) {
     this.mse = null;
+    this.segments.clear();
     this.skippedAudio = [];
     this.error = null;
     try {
@@ -74,14 +122,17 @@ export class RemuxBridge {
     return res.bytes;
   }
 
-  async segment(track, segment) {
-    const res = await this.request({ type: "segment", track, segment });
-    return res.bytes;
+  segment(track, segment) {
+    return this.segments.get(`${track}:${segment}`, async () => {
+      const res = await this.request({ type: "segment", track, segment });
+      return res.bytes;
+    });
   }
 
   close() {
     for (const entry of this.pending.values()) entry.reject("Remux encerrado.");
     this.pending.clear();
+    this.segments.clear();
     if (this.worker) {
       try { this.worker.postMessage({ type: "close" }); } catch {}
       this.worker.terminate();
@@ -194,12 +245,168 @@ export class HostLocalMse {
   }
 }
 
+class HostStreamSession {
+  constructor(owner, id) {
+    this.owner = owner;
+    this.id = id;
+    this.pc = null;
+    this.dc = null;
+    this.busy = false;
+    this.closed = false;
+    this.phase = "connecting";
+    this.lastBpsAt = owner.now();
+    this.lastSentBytes = 0;
+    this.bps = 0;
+    this.server = new WebStreamServer(
+      owner.media.bytes,
+      owner.chunkSize,
+      owner.hashTable,
+      Boolean(owner.remux && owner.remux.mse),
+    );
+  }
+
+  attach(dc) {
+    dc.binaryType = "arraybuffer";
+    dc.bufferedAmountLowThreshold = LOW_WATER;
+    this.dc = dc;
+    dc.onopen = () => {
+      if (this.closed) return;
+      this.phase = "streaming";
+      this.owner.onStateChange?.();
+      this.pump();
+    };
+    dc.onbufferedamountlow = () => this.pump();
+    dc.onmessage = (msg) => {
+      if (this.closed || !(msg.data instanceof ArrayBuffer)) return;
+      try {
+        this.server.on_request(new Uint8Array(msg.data));
+      } catch {
+        this.owner.fail(this, "O convidado enviou um pedido de streaming inválido.");
+        return;
+      }
+      this.pump();
+    };
+    dc.onclose = () => {
+      if (!this.closed) this.owner.finish(this);
+    };
+  }
+
+  async answer(sdp) {
+    const { owner } = this;
+    const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
+    this.pc = pc;
+    pc.ondatachannel = (event) => {
+      if (!this.closed && event.channel.label === RTC_LABEL) this.attach(event.channel);
+    };
+    pc.onconnectionstatechange = () => {
+      if (this.closed) return;
+      if (pc.connectionState === "failed") {
+        owner.fail(this, "Não foi possível conectar diretamente ao convidado.");
+      } else if (pc.connectionState === "closed") {
+        owner.finish(this);
+      }
+    };
+    try {
+      await pc.setRemoteDescription({ type: "offer", sdp });
+      await pc.setLocalDescription(await pc.createAnswer());
+      await waitIceGathered(pc, GATHER_MS);
+      if (this.closed || !pc.localDescription) return;
+      if (!owner.onAnswer?.(owner.describeFilm(this.id, pc.localDescription.sdp))) owner.finish(this);
+      else owner.onStateChange?.();
+    } catch {
+      if (!this.closed) owner.fail(this, "Não foi possível preparar a conexão de streaming.");
+    }
+  }
+
+  pump() {
+    if (this.closed || !this.dc || this.dc.readyState !== "open") return;
+    while (this.dc.bufferedAmount < HIGH_WATER && this.server.has_outgoing()) {
+      const frag = this.server.take_fragment();
+      if (!frag) break;
+      try {
+        this.dc.send(frag);
+      } catch {
+        this.owner.fail(this, "A conexão direta de streaming caiu.");
+        return;
+      }
+    }
+    this.measure();
+    if (this.busy) return;
+    const action = JSON.parse(this.server.next_action());
+    if (!action) {
+      if (this.server.has_outgoing() && this.dc.bufferedAmount < HIGH_WATER) this.pump();
+      return;
+    }
+    this.busy = true;
+    this.run(action).finally(() => {
+      this.busy = false;
+      this.pump();
+    });
+  }
+
+  measure() {
+    const time = this.owner.now();
+    if (time - this.lastBpsAt < THROUGHPUT_MS) return;
+    const sent = this.server.sent_bytes();
+    const elapsed = Math.max(1, time - this.lastBpsAt);
+    this.bps = Math.round((sent - this.lastSentBytes) * 8000 / elapsed);
+    this.lastSentBytes = sent;
+    this.lastBpsAt = time;
+  }
+
+  async run(action) {
+    const { owner } = this;
+    const { file, remux } = owner;
+    try {
+      if (action.kind === "read_chunk") {
+        const end = Math.min(file.size, action.offset + action.length);
+        const bytes = new Uint8Array(await file.slice(action.offset, end).arrayBuffer());
+        if (!this.closed) this.server.provide_chunk(action.index, bytes);
+      } else if (action.kind === "remux_index") {
+        const bytes = await remux.index();
+        if (!this.closed) this.server.provide_mse_index(bytes);
+      } else if (action.kind === "remux_init") {
+        const bytes = await remux.init(action.track);
+        if (!this.closed) this.server.provide_mse_init(action.track, bytes);
+      } else if (action.kind === "remux_segment") {
+        const bytes = await remux.segment(action.track, action.segment);
+        if (!this.closed) this.server.provide_mse_segment(action.track, action.segment, bytes);
+      }
+    } catch {
+      if (this.closed) return;
+      if (action.kind === "read_chunk") this.server.fail_chunk(action.index);
+      else if (action.kind === "remux_index") this.server.fail_mse_index();
+      else if (action.kind === "remux_init") this.server.fail_mse_init(action.track);
+      else if (action.kind === "remux_segment") this.server.fail_mse_segment(action.track, action.segment);
+    }
+  }
+
+  close() {
+    if (this.closed) return;
+    this.closed = true;
+    if (this.dc) {
+      this.dc.onopen = null;
+      this.dc.onmessage = null;
+      this.dc.onbufferedamountlow = null;
+      this.dc.onclose = null;
+      try { this.dc.close(); } catch {}
+    }
+    if (this.pc) {
+      this.pc.ondatachannel = null;
+      this.pc.onconnectionstatechange = null;
+      try { this.pc.close(); } catch {}
+    }
+    try { this.server.free(); } catch {}
+  }
+}
+
 export class HostStreamController {
-  constructor({ now, getDuration, onAnswer, onStop, onStateChange }) {
+  constructor({ now, getDuration, onAnswer, onFail, onOver, onStateChange }) {
     this.now = now;
     this.getDuration = getDuration;
     this.onAnswer = onAnswer;
-    this.onStop = onStop;
+    this.onFail = onFail;
+    this.onOver = onOver;
     this.onStateChange = onStateChange;
 
     this.file = null;
@@ -209,34 +416,25 @@ export class HostStreamController {
     this.hashTable = null;
     this.remux = null;
 
-    this.sessionId = 0;
-    this.pc = null;
-    this.dc = null;
-    this.server = null;
-    this.busy = false;
-    this.phase = "idle";
+    this.sessions = new Map();
     this.error = null;
-    this.lastBpsAt = 0;
-    this.lastSentBytes = 0;
-    this.bps = 0;
     this.hiddenWhileStreaming = false;
   }
 
   setFile({ file, media, chunkSize, digest, hashTable, remux }) {
-    this.stopSession(false);
+    this.stopAll();
     this.file = file || null;
     this.media = media || null;
     this.chunkSize = chunkSize || 256 * 1024;
     this.digest = digest || "";
     this.hashTable = hashTable || null;
     this.remux = remux || null;
-    this.phase = "idle";
     this.error = null;
     this.hiddenWhileStreaming = false;
   }
 
   active() {
-    return this.phase === "connecting" || this.phase === "streaming";
+    return this.sessions.size > 0;
   }
 
   noteHidden() {
@@ -246,259 +444,81 @@ export class HostStreamController {
     }
   }
 
-  clearHiddenNotice() {
-    this.hiddenWhileStreaming = false;
+  describeFilm(id, sdp) {
+    const duration = this.remux?.mse?.duration || this.getDuration() || 0;
+    return {
+      id,
+      sdp,
+      media: this.media,
+      file_name: this.file.name,
+      duration: Number.isFinite(duration) && duration >= 0 ? duration : 0,
+      chunk_size: this.chunkSize,
+      hash_table_digest: this.digest,
+      mse: this.remux?.mse || null,
+      subtitle_tracks: [],
+    };
   }
 
   async handleOffer(id, sdp) {
-    this.stopSession(false);
+    this.handleRemoteStop(id);
     if (!this.file || !this.media || !this.hashTable) {
-      this.onStop?.(id);
+      this.onFail?.(id);
       return;
     }
-    const sessionId = id;
-    this.sessionId = sessionId;
-    this.phase = "connecting";
     this.error = null;
-    this.bps = 0;
-    this.lastSentBytes = 0;
-    this.lastBpsAt = this.now();
-    this.hiddenWhileStreaming = false;
+    if (!this.active()) this.hiddenWhileStreaming = false;
+    const session = new HostStreamSession(this, id);
+    this.sessions.set(id, session);
     this.onStateChange?.();
-
-    const remuxEnabled = Boolean(this.remux && this.remux.mse);
-    const server = new WebStreamServer(
-      this.media.bytes,
-      this.chunkSize,
-      this.hashTable,
-      remuxEnabled,
-    );
-    this.server = server;
-
-    const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
-    this.pc = pc;
-
-    pc.ondatachannel = (event) => {
-      if (this.sessionId !== sessionId || event.channel.label !== RTC_LABEL) return;
-      const dc = event.channel;
-      dc.binaryType = "arraybuffer";
-      dc.bufferedAmountLowThreshold = LOW_WATER;
-      this.dc = dc;
-      dc.onopen = () => {
-        if (this.sessionId !== sessionId) return;
-        this.phase = "streaming";
-        this.onStateChange?.();
-        this.pump();
-      };
-      dc.onbufferedamountlow = () => {
-        if (this.sessionId !== sessionId) return;
-        this.pump();
-      };
-      dc.onmessage = (msg) => {
-        if (this.sessionId !== sessionId || !(msg.data instanceof ArrayBuffer) || !this.server) return;
-        try {
-          this.server.on_request(new Uint8Array(msg.data));
-        } catch {
-          this.failSession("O convidado enviou um pedido de streaming inválido.");
-          return;
-        }
-        this.pump();
-      };
-      dc.onclose = () => {
-        if (this.sessionId !== sessionId) return;
-        this.stopSession(false);
-        this.onStateChange?.();
-      };
-    };
-
-    pc.onconnectionstatechange = () => {
-      if (this.sessionId !== sessionId) return;
-      if (pc.connectionState === "failed") {
-        this.failSession("Não foi possível conectar diretamente ao convidado.");
-      } else if (pc.connectionState === "closed") {
-        this.stopSession(false);
-        this.onStateChange?.();
-      }
-    };
-
-    try {
-      await pc.setRemoteDescription({ type: "offer", sdp });
-      await pc.setLocalDescription(await pc.createAnswer());
-      await waitIceGathered(pc, GATHER_MS);
-      if (this.sessionId !== sessionId || !pc.localDescription) return;
-      const duration = this.remux?.mse?.duration || this.getDuration() || 0;
-      const answer = {
-        id: sessionId,
-        sdp: pc.localDescription.sdp,
-        media: this.media,
-        file_name: this.file.name,
-        duration: Number.isFinite(duration) && duration >= 0 ? duration : 0,
-        chunk_size: this.chunkSize,
-        hash_table_digest: this.digest,
-        mse: this.remux?.mse || null,
-        subtitle_tracks: [],
-      };
-      const sent = this.onAnswer?.(answer);
-      if (!sent) {
-        this.stopSession(false);
-      }
-      this.onStateChange?.();
-    } catch {
-      if (this.sessionId === sessionId) {
-        this.failSession("Não foi possível preparar a conexão de streaming.");
-      }
-    }
+    await session.answer(sdp);
   }
 
   handleRemoteStop(id) {
-    if (this.sessionId === id) {
-      this.stopSession(false);
-      this.phase = "idle";
-      this.error = null;
-      this.onStateChange?.();
-    }
+    const session = this.sessions.get(id);
+    if (!session) return;
+    this.sessions.delete(id);
+    session.close();
+    this.onStateChange?.();
   }
 
   pump() {
-    if (!this.server || !this.dc || this.dc.readyState !== "open") return;
-    while (this.dc.bufferedAmount < HIGH_WATER && this.server.has_outgoing()) {
-      const frag = this.server.take_fragment();
-      if (!frag) break;
-      try {
-        this.dc.send(frag);
-      } catch {
-        this.failSession("A conexão direta de streaming caiu.");
-        return;
-      }
-    }
-    const time = this.now();
-    if (time - this.lastBpsAt >= THROUGHPUT_MS) {
-      const sent = this.server.sent_bytes();
-      const elapsed = Math.max(1, time - this.lastBpsAt);
-      this.bps = Math.round((sent - this.lastSentBytes) * 8000 / elapsed);
-      this.lastSentBytes = sent;
-      this.lastBpsAt = time;
-    }
-    if (this.busy) return;
-    const action = JSON.parse(this.server.next_action());
-    if (!action) {
-      if (this.server.has_outgoing() && this.dc.bufferedAmount < HIGH_WATER) this.pump();
-      return;
-    }
-    const sessionId = this.sessionId;
-    this.busy = true;
-    this.runAction(sessionId, action).finally(() => {
-      if (this.sessionId === sessionId) {
-        this.busy = false;
-        this.pump();
-      }
-    });
+    for (const session of Array.from(this.sessions.values())) session.pump();
   }
 
-  async runAction(sessionId, action) {
-    if (this.sessionId !== sessionId || !this.server) return;
-    try {
-      if (action.kind === "read_chunk") {
-        const end = Math.min(this.file.size, action.offset + action.length);
-        const bytes = new Uint8Array(await this.file.slice(action.offset, end).arrayBuffer());
-        if (this.sessionId === sessionId && this.server) {
-          this.server.provide_chunk(action.index, bytes);
-        }
-      } else if (action.kind === "remux_index") {
-        const bytes = await this.remux.index();
-        if (this.sessionId === sessionId && this.server) {
-          this.server.provide_mse_index(bytes);
-        }
-      } else if (action.kind === "remux_init") {
-        const bytes = await this.remux.init(action.track);
-        if (this.sessionId === sessionId && this.server) {
-          this.server.provide_mse_init(action.track, bytes);
-        }
-      } else if (action.kind === "remux_segment") {
-        const bytes = await this.remux.segment(action.track, action.segment);
-        if (this.sessionId === sessionId && this.server) {
-          this.server.provide_mse_segment(action.track, action.segment, bytes);
-        }
-      }
-    } catch {
-      if (this.sessionId !== sessionId || !this.server) return;
-      if (action.kind === "read_chunk") this.server.fail_chunk(action.index);
-      else if (action.kind === "remux_index") this.server.fail_mse_index();
-      else if (action.kind === "remux_init") this.server.fail_mse_init(action.track);
-      else if (action.kind === "remux_segment") {
-        this.server.fail_mse_segment(action.track, action.segment);
-      }
-    }
+  finish(session) {
+    if (this.sessions.get(session.id) === session) this.sessions.delete(session.id);
+    session.close();
+    this.onOver?.(session.id);
+    this.onStateChange?.();
+  }
+
+  fail(session, message) {
+    if (this.sessions.get(session.id) === session) this.sessions.delete(session.id);
+    session.close();
+    this.error = message;
+    this.onFail?.(session.id);
+    this.onStateChange?.();
+  }
+
+  stopAll() {
+    for (const session of this.sessions.values()) session.close();
+    this.sessions.clear();
   }
 
   metrics() {
-    const total = this.server ? this.server.total_chunks() : 0;
-    const unique = this.server ? this.server.unique_chunks() : 0;
+    const sessions = Array.from(this.sessions.values());
+    const streaming = sessions.filter((session) => session.phase === "streaming");
+    const slowest = Math.min(...sessions.map((session) => session.server.unique_chunks()));
+    const phase = streaming.length ? "streaming" : sessions.length ? "connecting" : this.error ? "failed" : "idle";
     return {
-      phase: this.phase,
-      bps: this.bps,
-      sentBytes: this.server ? this.server.sent_bytes() : 0,
-      uniqueChunks: unique,
-      totalChunks: total,
+      phase,
+      viewers: sessions.length,
+      bps: streaming.reduce((sum, session) => sum + session.bps, 0),
+      uniqueChunks: sessions.length ? slowest : 0,
+      totalChunks: sessions.length ? sessions[0].server.total_chunks() : 0,
       remux: Boolean(this.remux && this.remux.mse),
       hiddenWarning: this.hiddenWhileStreaming,
       error: this.error,
     };
-  }
-
-  describe(guestProgress) {
-    if (this.phase === "connecting") {
-      return "Conectando streaming P2P…";
-    }
-    if (this.phase === "failed") {
-      return this.error || "Streaming interrompido.";
-    }
-    const bps = guestProgress?.transfer_bps || this.bps || 0;
-    const mbps = (bps / 1e6).toFixed(1);
-    const label = this.remux?.mse ? "Streaming adaptado" : "Enviando streaming P2P";
-    if (guestProgress && guestProgress.total_bytes > 0) {
-      const pct = Math.min(100, Math.round((guestProgress.cached_bytes / guestProgress.total_bytes) * 100));
-      return `${label} (${pct}% · ${mbps} Mbit/s)`;
-    }
-    return `${label} (${mbps} Mbit/s)`;
-  }
-
-  failSession(message) {
-    const id = this.sessionId;
-    this.stopSession(false);
-    this.phase = "failed";
-    this.error = message;
-    if (id) this.onStop?.(id);
-    this.onStateChange?.();
-  }
-
-  stopSession(notify) {
-    const id = this.sessionId;
-    this.sessionId = 0;
-    this.busy = false;
-    if (this.dc) {
-      this.dc.onopen = null;
-      this.dc.onmessage = null;
-      this.dc.onbufferedamountlow = null;
-      this.dc.onclose = null;
-      try { this.dc.close(); } catch {}
-      this.dc = null;
-    }
-    if (this.pc) {
-      this.pc.ondatachannel = null;
-      this.pc.onconnectionstatechange = null;
-      try { this.pc.close(); } catch {}
-      this.pc = null;
-    }
-    if (this.server) {
-      try { this.server.free(); } catch {}
-      this.server = null;
-    }
-    if (this.phase !== "failed") {
-      this.phase = "idle";
-    }
-    if (notify && id) {
-      this.onStop?.(id);
-    }
   }
 }

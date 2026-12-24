@@ -2,8 +2,9 @@
 
 ## Produto
 
-O sync2gether é um aplicativo de desktop para duas pessoas assistirem ao mesmo
-filme, com uma cópia local em cada PC. Arch Linux e Ubuntu 24.04 (x86-64) são as
+O sync2gether é um aplicativo de desktop para um grupo de até 8 pessoas assistir ao
+mesmo filme, cada uma no seu PC, com cópia própria ou recebendo o filme de quem abriu
+a sala. Arch Linux e Ubuntu 24.04 (x86-64) são as
 plataformas do app; em outros sistemas, a pessoa entra pelo navegador. Um dos PCs
 coordena a sala. O fluxo principal é pela internet: os dois apps se encontram no
 relay com um código e cifram as mensagens de ponta a ponta. Nas opções avançadas,

@@ -62,7 +62,7 @@ priv fn show_people(mut d: Desk, state: room.Snapshot) {
 priv fn show_state(mut d: Desk, state: room.Snapshot, clock: room.Clock) {
     let hosting = d.view.role is .Host
     let peer = if hosting { d.host.closest_guest() } else { state.host.clone() }
-    if d.view.connected { show_peer(mut d.view, peer) }
+    if d.view.in_room() { show_peer(mut d.view, peer) }
     d.view.waiting_buffer = state.waiting_buffer
     d.view.paused_by = if state.paused { state.paused_by } else { .None }
     show_people(mut d, state)
@@ -71,7 +71,7 @@ priv fn show_state(mut d: Desk, state: room.Snapshot, clock: room.Clock) {
     d.view.can_stream = !hosting && d.view.connected && !d.view.stream.active && can_send_film(state.host)
     d.view.peer_ready = peer.ready
     let mine = state.guest.media.clone()
-    d.view.matched = if hosting { d.host.session.has_film() } else { d.view.connected && state.host.media.is_some() && state.host.media == mine }
+    d.view.matched = if hosting { d.host.session.has_film() } else { d.view.in_room() && state.host.media.is_some() && state.host.media == mine }
     let both = if hosting { d.host.session.can_play() } else { state.host.at_ease() && state.guest.at_ease() }
     d.view.ready = d.view.matched && both && state.transition.is_none() && clock.ready(d.now)
     if state.transition is .Some(transition) {
@@ -112,6 +112,7 @@ pub fn Desk.refresh(mut d: Desk) {
         d.view.player.status.loaded = false
     }
     d.view.ready = false
+    d.view.blinking = d.view.role is .Guest && d.guest.is_alone()
     d.view.matched = false
     d.view.peer_ready = false
     d.view.verified = d.presence.media.is_some() && !d.view.loading

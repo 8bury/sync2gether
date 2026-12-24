@@ -239,19 +239,19 @@ pub fn App.follow(mut a: App) {
         a.fullscreen = false
     }
     a.last_role = role
-    if a.view.connected || role == desk.Role.Host { a.joining = false }
+    if a.view.in_room() || role == desk.Role.Host { a.joining = false }
     if local && !a.view.loading && a.view.file.is_none() && a.place == Place.Lobby { a.place = .Home }
     if local && a.place == Place.Watching && !a.view.watching && !a.view.loading {
         a.fullscreen = false
         a.place = .Home
     }
-    if !local && !(a.joining && !a.view.connected) {
+    if !local && !(a.joining && !a.view.in_room()) {
         if a.place == Place.Watching && !a.view.watching { a.fullscreen = false }
         a.place = if a.view.watching { .Watching } else { .Lobby }
     } else if a.view.loading || a.view.watching {
         a.place = if a.view.player.status.loaded && !a.view.loading { .Watching } else { .Lobby }
     }
-    if local || !a.view.connected { a.confirm = false }
+    if local || !a.view.in_room() { a.confirm = false }
     if a.last_generation != a.view.player.status.generation {
         a.last_generation = a.view.player.status.generation
         a.seek = .None
@@ -260,7 +260,7 @@ pub fn App.follow(mut a: App) {
     if !a.can_seek() { a.seek = .None }
 }
 
-pub fn App.connecting_by_code(a: App) -> bool { a.joining && a.view.role == desk.Role.Guest && !a.view.connected }
+pub fn App.connecting_by_code(a: App) -> bool { a.joining && a.view.role == desk.Role.Guest && !a.view.in_room() }
 
 pub fn App.watching(a: App) -> bool { a.fullscreen || a.place == Place.Watching }
 
@@ -268,7 +268,7 @@ pub fn App.body(a: App) -> Body {
     if a.connecting_by_code() || a.place == Place.Join { return .Join }
     if a.place == Place.Home { return .Home }
     if a.place == Place.Browse { return .Browse }
-    if !a.view.connected && a.view.role == desk.Role.Guest { return .Connecting }
+    if !a.view.in_room() && a.view.role == desk.Role.Guest { return .Connecting }
     .Lobby
 }
 
@@ -293,7 +293,7 @@ pub fn App.must_show_controls(a: App) -> bool {
 priv fn App.do(mut a: App, move order: desk.Command) { if a.scenario.is_none() { a.orders.push(order) } }
 
 priv fn App.request_leave(mut a: App) {
-    if a.view.role != desk.Role.Local && a.view.connected && !others(a.view).is_empty() {
+    if a.view.role != desk.Role.Local && a.view.in_room() && !others(a.view).is_empty() {
         a.confirm = true
         return
     }

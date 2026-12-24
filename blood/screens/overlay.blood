@@ -11,7 +11,7 @@ pub fn over(v: desk.View) -> bool {
 priv fn stopped_at_the_end(v: desk.View) -> bool {
     let p = v.player.status
     let moving = v.preparing || v.scheduled || v.waiting_buffer
-    v.connected && v.paused_by.is_none() && !moving && p.duration > 0.0 && p.position + room.END_SLACK >= p.duration
+    v.in_room() && v.paused_by.is_none() && !moving && p.duration > 0.0 && p.position + room.END_SLACK >= p.duration
 }
 
 priv fn holding(v: desk.View) -> Centre {
@@ -25,7 +25,7 @@ pub fn centre(v: desk.View) -> Centre {
     let p = v.player.status
     let guest = v.role == desk.Role.Guest
     if v.error.is_some() || hard_blocked(v) { return .Nothing }
-    if guest && !v.connected { return .Lost }
+    if guest && !v.in_room() { return .Lost }
     if guest && v.stream.phase is .Error(_) && (p.paused || !p.loaded) { return .Stopped }
     if switching(v) || !p.loaded { return .Loading }
     if over(v) { return .Ended }

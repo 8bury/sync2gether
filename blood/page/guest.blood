@@ -4,6 +4,7 @@ namespace page
 pub struct GuestView {
     pub code: str
     pub connected: bool
+    pub blinking: bool
     pub reconnecting: bool
     pub ended: bool
     pub peer: Option<str>
@@ -360,13 +361,13 @@ fn Guest.on_event(mut g: Guest, move event: link.GuestEvent) needs { secure.Sodi
             g.reconcile_episodes()
         },
         .Lost => {
-            g.disconnected()
+            g.lost()
             g.reconnecting = true
             g.orders.push(.Close)
             g.orders.push(.Connect { at: g.link.retry_at(g.now) })
         },
         .Retry { at } => {
-            if g.core.is_connected() { g.disconnected() }
+            if g.core.is_connected() { g.lost() }
             g.orders.push(.Close)
             g.orders.push(.Connect { at })
         },
@@ -428,6 +429,12 @@ priv fn Guest.send(mut g: Guest, move message: room.Message) needs { secure.Sodi
     if g.core.is_connected() && (try g.link.send(message)).is_err() { g.on_event(.Lost) }
 }
 
+priv fn Guest.lost(mut g: Guest) needs { secure.Sodium } {
+    g.subtitles.clear()
+    g.core.on_lost(g.now)
+    g.flush()
+}
+
 priv fn Guest.disconnected(mut g: Guest) needs { secure.Sodium } {
     g.subtitles.clear()
     g.core.on_disconnected(g.now)
@@ -443,6 +450,7 @@ pub fn Guest.view(g: Guest) -> GuestView {
     let view = GuestView {
         code: code.text(),
         connected: g.core.is_connected(),
+        blinking: g.core.is_alone(),
         reconnecting: g.reconnecting,
         ended: g.link.ended(),
         peer: g.peer.clone(),

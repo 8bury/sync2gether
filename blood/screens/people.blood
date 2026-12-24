@@ -71,7 +71,7 @@ pub fn joined(t: words.Strings, names: Vec<str>) -> str {
 pub fn others(v: desk.View) -> Vec<str> {
     let out: Vec<str> = []
     for person in v.people { if person.id != v.me { out.push(person.name.clone()) } }
-    if out.is_empty() && v.connected && v.peer_name is .Some(name) { out.push(name.clone()) }
+    if out.is_empty() && v.in_room() && v.peer_name is .Some(name) { out.push(name.clone()) }
     out
 }
 

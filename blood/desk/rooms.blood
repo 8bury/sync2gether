@@ -251,6 +251,15 @@ priv fn connected(mut d: Desk, name: str) {
     d.flush_guest()
 }
 
+priv fn lost(mut d: Desk) {
+    d.view.connected = false
+    d.control_lost()
+    d.feed_guest()
+    d.guest.on_lost(d.now)
+    d.flush_guest()
+    d.view.blinking = d.guest.is_alone()
+}
+
 pub fn Desk.heard(mut d: Desk, move news: net.News) {
     let text = d.text().errors
     match move news {
@@ -274,7 +283,7 @@ pub fn Desk.heard(mut d: Desk, move news: net.News) {
             d.view.error = .Some(refusal(why, text))
         },
         .Connected { who, name } => if d.view.role is .Host { guest_came(mut d, who, name) } else { connected(mut d, name) },
-        .Disconnected { who } => if d.view.role is .Host { d.guest_gone(who, false) } else { d.disconnected() },
+        .Disconnected { who } => if d.view.role is .Host { d.guest_gone(who, false) } else { lost(mut d) },
         .PeerLeft { who } => if d.view.role is .Host { d.guest_gone(who, true) } else { peer_left(mut d) },
         .Error(why) => d.view.error = .Some(refusal(why, text)),
         .DiscoveryUnavailable => d.view.discovery_error = .Some(text.discovery_unavailable),

@@ -368,7 +368,10 @@ test "a short drop while playing resumes after reconnect without a press" {
     let first = schedule(mut h, 100.0)
     h.player_started(first.token, first.at, first.at)
     h.player_status(playing(first.at + 10.0, 0.01, false), first.at + 10.0)
-    h.on_disconnected(1, first.at + 1000.0)
+    h.on_disconnected(1, first.at + 1000.0 - BLINK_MS)
+    h.player_status(playing(first.at + 1000.0, 1.0, false), first.at + 1000.0)
+    let still = first.at + 1000.0 + BUFFER_DEBOUNCE_MS
+    h.player_status(playing(still, 1.0, false), still)
     let _ = h.take_outputs()
     h.on_connected(1, "Ana", first.at + 4000.0)
     let outputs = h.take_outputs()
@@ -385,7 +388,7 @@ test "a short drop while playing resumes after reconnect without a press" {
     let token = host_token(mut h)
     let wire = wire_id(h)
     assert token != 0 && is_resuming(h)
-    assert h.snapshot is .Some(s) && (s.position - 1.0).abs() < 0.01
+    assert h.snapshot is .Some(s) && (s.position - 1.0 - BUFFER_DEBOUNCE_MS / 1000.0).abs() < 0.01
     h.player_prepared(token, resume + 10.0)
     h.receive_message(1, .Prepared(wire), resume + 20.0, resume + 20.0)
     h.receive_message(1, .Armed(wire), resume + 30.0, resume + 30.0)
@@ -395,11 +398,30 @@ test "a short drop while playing resumes after reconnect without a press" {
     assert !is_paused(h)
 }
 
+test "the film goes on while the connection of a guest blinks" {
+    let h = ready_host(0.0, false)
+    let first = schedule(mut h, 100.0)
+    h.player_started(first.token, first.at, first.at)
+    h.player_status(playing(first.at + 10.0, 0.01, false), first.at + 10.0)
+    let _ = h.take_outputs()
+    let gone = first.at + 1000.0
+    h.on_disconnected(1, gone)
+    h.on_connected(1, "Ana", gone + 4000.0)
+    h.player_status(playing(gone + 4000.0, 5.0, false), gone + 4000.0)
+    h.receive_message(1, .Presence(guest_presence(false)), gone + 4100.0, gone + 4100.0)
+    h.player_status(playing(gone + 4500.0, 5.5, false), gone + 4500.0)
+    assert !is_paused(h) && !is_waiting(h) && !is_resuming(h)
+    assert !h.take_outputs().any { o => o is .Player(.Pause(true)) }
+}
+
 test "leaving after a drop ends the wait" {
     let h = ready_host(0.0, false)
     let started = schedule(mut h, 100.0)
     h.player_status(playing(started.at + 10.0, 0.01, false), started.at + 10.0)
-    h.on_disconnected(1, started.at + 1000.0)
+    h.on_disconnected(1, started.at + 1000.0 - BLINK_MS)
+    h.player_status(playing(started.at + 1000.0, 1.0, false), started.at + 1000.0)
+    let still = started.at + 1000.0 + BUFFER_DEBOUNCE_MS
+    h.player_status(playing(still, 1.0, false), still)
     assert h.session.state.waiting_buffer
     h.on_peer_left(1, started.at + 1500.0)
     assert !h.session.state.waiting_buffer && h.peer_left()

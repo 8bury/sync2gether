@@ -155,6 +155,7 @@ pub struct View {
     pub paused_name: Option<str> = .None
     pub watching: bool = false
     pub connected: bool = false
+    pub blinking: bool = false
     pub peer_left: bool = false
     pub status: str = ""
     pub error: Option<str> = .None
@@ -206,6 +207,8 @@ pub struct View {
     pub resumed_from: Option<f64> = .None
     pub language: words.Language = .En
 }
+
+pub fn View.in_room(v: View) -> bool { v.connected || v.blinking }
 
 pub enum Command {
     ChooseFilm(str)

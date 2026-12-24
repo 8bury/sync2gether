@@ -13,6 +13,8 @@ pub const GROUP_WAIT_MS: f64 = 4_000.0
 pub const NEWCOMER_WAIT_MS: f64 = 8_000.0
 pub const WAIT_AGAIN_MS: f64 = 180_000.0
 pub const TOGETHER_SECS: f64 = 1.0
+pub const BLINK_MS: f64 = 15_000.0
+pub const WELCOME_MS: f64 = 5_000.0
 pub const KEY_NUDGE: f64 = 0.05
 pub const KEY_REACH: f64 = 8.0
 priv const KEY_SHARE: f64 = 0.25
@@ -28,6 +30,7 @@ pub struct Seat {
     priv prepared: bool = false
     priv armed: bool = false
     priv away_since: Option<f64> = .None
+    priv trusted_until: Option<f64> = .None
     priv quiet_since: Option<f64> = .None
     priv slow_since: Option<f64> = .None
     priv sent_revision: u64 = 0
@@ -82,6 +85,11 @@ pub fn Session.has_film(s: Session) -> bool { s.state.host.ready && s.state.host
 priv fn host_fine(s: Session) -> bool { s.has_film() && !s.state.host.blocked && !s.state.host.buffering }
 
 priv fn standing(s: Session, seat: Seat) -> Standing {
+    if seat.trusted_until.is_some() && !(seat.announced && seat.presence.buffering) { return .Fine }
+    heard_standing(s, seat)
+}
+
+priv fn heard_standing(s: Session, seat: Seat) -> Standing {
     if !seat.connected || !seat.announced { return .Stuck }
     let p = seat.presence
     let same = p.media.is_some() && p.media == s.state.host.media
@@ -199,6 +207,7 @@ pub fn Session.apply(mut s: Session, command: Control, now: f64) -> bool {
     for i in 0..s.seats.len() {
         s.seats[i].prepared = false
         s.seats[i].armed = false
+        s.seats[i].trusted_until = .None
     }
     if !(command is .Pause) { gather(mut s, false) }
     true
@@ -474,6 +483,16 @@ priv fn advance_playing(mut s: Session, now: f64) {
     if s.ready() { s.buffering_since = .None } else { hold(mut s, now) }
 }
 
+priv fn settle_trust(mut s: Session, now: f64) {
+    for i in 0..s.seats.len() {
+        let .Some(until) = s.seats[i].trusted_until else { continue }
+        let heard = heard_standing(s, s.seats[i])
+        if heard == .Stuck && now < until && !s.state.paused { continue }
+        s.seats[i].trusted_until = .None
+        if heard == .Stuck && !s.state.paused && !pair(s) && s.seats[i].joined { leave_behind(mut s, i, now) }
+    }
+}
+
 priv fn forget_absent(mut s: Session, now: f64) {
     let i: u64 = 0
     while i < s.seats.len() {
@@ -510,6 +529,7 @@ priv fn notice_moods(mut s: Session) {
 }
 
 pub fn Session.advance(mut s: Session, now: f64) -> bool {
+    settle_trust(mut s, now)
     mark_quiet(mut s, now)
     forget_absent(mut s, now)
     let timed_out = if s.state.transition is .Some(t) {
@@ -541,15 +561,23 @@ pub fn Session.join(mut s: Session, id: u64, name: str) {
     s.state.revision += 1
 }
 
+pub fn Session.welcome(mut s: Session, id: u64, now: f64) {
+    let .Some(i) = s.seat_of(id) else { return }
+    if s.seats[i].trusted_until is .Some(until) { s.seats[i].trusted_until = .Some(until.max(now + WELCOME_MS)) }
+}
+
 pub fn Session.drop(mut s: Session, id: u64, now: f64) {
     let .Some(i) = s.seat_of(id) else { return }
     if !s.seats[i].connected { return }
+    let seat = s.seats[i]
+    let steady = seat.joined && seat.known && s.state.transition.is_none() && !s.state.paused && standing(s, seat) == .Fine
+    s.seats[i].trusted_until = if steady { .Some(now + BLINK_MS) } else { .None }
     s.seats[i].connected = false
     s.seats[i].announced = false
     s.seats[i].away_since = .Some(now)
     s.seats[i].presence = Presence.empty()
     s.state.revision += 1
-    if s.seats[i].joined && s.state.wants_playback() && !s.state.waiting_buffer {
+    if !steady && s.seats[i].joined && s.state.wants_playback() && !s.state.waiting_buffer {
         hold(mut s, now)
         s.resume_attempts = 0
     }
@@ -563,7 +591,7 @@ pub fn Session.leave(mut s: Session, id: u64, now: f64) {
 }
 
 priv fn mood(s: Session, seat: Seat) -> Mood {
-    if !seat.connected { return .Away }
+    if !seat.connected && seat.trusted_until.is_none() { return .Away }
     let stands = standing(s, seat)
     let held = s.state.waiting_buffer || s.state.transition is .Some(_)
     match stands {

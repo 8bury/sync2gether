@@ -194,6 +194,7 @@ priv fn host_send(mut h: Host, to: u64, move message: Message) {
 
 pub fn Host.on_connected(mut h: Host, who: u64, name: str, now: f64) {
     h.session.join(who, name)
+    h.session.welcome(who, now)
     h.peer_left = false
     h.publish(now)
 }

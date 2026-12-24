@@ -245,3 +245,52 @@ test "continuing starts at the picture before the saved minute" {
     assert d.view.resumed_from == .Some(4352.0 + room.KEY_NUDGE)
     assert d.host.snapshot is .Some(state) && state.position == 4352.0 + room.KEY_NUDGE
 }
+
+priv fn guest_at_the_film() -> Desk {
+    let d = Desk.new(.En, 7)
+    d.command(.JoinCode { relay: RELAY, code: "4821-gato-lua" })
+    d.heard(.Connected { who: net.HOST, name: "Ana" })
+    d.open(.Some("/films/aurora.mkv"))
+    load_film(mut d, "aurora.mkv")
+    let media = d.presence.media.clone()
+    for i in 0..4u64 {
+        d.now = 100.0 * i.to_f64()
+        d.heartbeat()
+        d.heard(.Message { who: net.HOST, message: .Pong { sent_ms: d.now, received_ms: d.now, sent_host_ms: d.now }, at: d.now })
+    }
+    let host = room.Presence { media: media.clone(), ready: true, webrtc_stream: true, duration: 6000.0, ..room.Presence.empty() }
+    let session = room.Session.new()
+    session.state.host = host.clone()
+    let state = session.snapshot(d.now)
+    state.guest.media = media.clone()
+    d.heard(.Message { who: net.HOST, message: .State(room.Snapshot { revision: 5, position: 60.0, paused: false, ..state }), at: d.now })
+    let status = room.PlayerStatus { generation: d.generation, loaded: true, paused: false, position: 60.0, duration: 6000.0, measured_ms: d.now }
+    d.played(.Status { playing: Playing { status } })
+    d.refresh()
+    d.player.clear()
+    d
+}
+
+priv fn stops_the_film(d: Desk) -> bool { d.player.any { order => order is .Pause(true) } }
+
+test "a guest keeps watching while the connection to the room blinks" {
+    let d = guest_at_the_film()
+    assert d.view.connected && d.view.matched
+    d.heard(.Disconnected { who: net.HOST })
+    d.refresh()
+    assert !d.view.connected && d.view.blinking && d.view.in_room() && d.view.matched
+    assert !stops_the_film(d)
+    d.now += 4000.0
+    d.heard(.Connected { who: net.HOST, name: "Ana" })
+    d.refresh()
+    assert d.view.connected && !d.view.blinking && !stops_the_film(d)
+}
+
+test "a guest without the room for too long stops and says so" {
+    let d = guest_at_the_film()
+    d.heard(.Disconnected { who: net.HOST })
+    d.now += room.BLINK_MS
+    d.heartbeat()
+    d.refresh()
+    assert !d.view.in_room() && !d.view.matched && stops_the_film(d)
+}

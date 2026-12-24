@@ -422,3 +422,56 @@ test "a start cancelled before it began shows the notice only on a hard pause" {
     tell(mut g, room_state(12, 10_150.0), 10_150.0)
     assert guest_has(g.take_outputs(), .StartCancelled)
 }
+
+priv fn playing_guest(web: bool) -> Guest {
+    let g = loaded_guest(web)
+    g.clock = Clock.host()
+    tell(mut g, playing_state(3, 1.0, 0.0), 0.0)
+    g.player_status(PlayerStatus { position: 1.1, paused: false, ..healthy(100.0) }, 100.0)
+    let _ = g.take_outputs()
+    g
+}
+
+priv fn stops(outputs: Vec<GuestOutput>) -> bool { outputs.any { o => o is .Player(.Pause(true)) } }
+
+test "a guest keeps playing while its connection blinks" {
+    let g = playing_guest(false)
+    g.on_lost(200.0)
+    assert g.is_alone() && !g.is_connected() && g.snapshot.is_some()
+    g.player_status(PlayerStatus { position: 5.0, paused: false, ..healthy(4000.0) }, 4000.0)
+    g.on_lost(4500.0)
+    g.heartbeat(5000.0)
+    assert g.take_outputs().is_empty()
+    g.on_connected(6000.0)
+    assert !g.is_alone() && g.is_connected() && g.snapshot.is_some()
+    tell(mut g, playing_state(5, 7.0, 6000.0), 6010.0)
+    let outputs = g.take_outputs()
+    assert outputs.any { o => o is .Send(.Presence(_)) }
+    assert !stops(outputs) && prepare_token(outputs) == 0 && !guest_has(outputs, .Reconnected)
+}
+
+test "a guest that stays alone for too long stops" {
+    let g = playing_guest(false)
+    g.on_lost(200.0)
+    let late = 200.0 + BLINK_MS
+    g.player_status(PlayerStatus { position: 16.0, paused: false, ..healthy(late) }, late)
+    assert !g.is_alone() && g.snapshot.is_none() && stops(g.take_outputs())
+}
+
+test "a button pressed during a blink stops the film" {
+    let g = playing_guest(true)
+    g.on_lost(200.0)
+    g.control(.Pause, 300.0)
+    assert !g.is_alone() && stops(g.take_outputs())
+}
+
+test "a guest that is not playing starts over when the connection drops" {
+    let g = playing_guest(false)
+    g.player_status(PlayerStatus { position: 1.2, paused: true, ..healthy(200.0) }, 200.0)
+    g.on_lost(300.0)
+    assert !g.is_alone() && g.snapshot.is_none()
+    let left = playing_guest(false)
+    left.on_lost(200.0)
+    left.on_peer_left(300.0)
+    assert !left.is_alone() && stops(left.take_outputs())
+}

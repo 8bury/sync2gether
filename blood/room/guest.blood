@@ -44,6 +44,7 @@ pub struct Guest {
     priv announced_ended: bool = false
     priv generation: u64
     priv connected: bool
+    priv alone_until: Option<f64>
     pub fatal_error: bool
     priv player_failed: bool
     pub peer_left: bool
@@ -66,6 +67,7 @@ pub fn Guest.new(web_guest: bool) -> Guest {
         buffer_hint: BufferHint { web_mode: web_guest },
         generation: 0,
         connected: false,
+        alone_until: .None,
         fatal_error: false,
         player_failed: false,
         peer_left: false,
@@ -140,9 +142,34 @@ priv fn announce_change(mut g: Guest) {
     guest_send(mut g, .Presence(p.clone()))
 }
 
+priv fn goes_on_alone(g: Guest, now: f64) -> bool {
+    let .Some(state) = g.snapshot else { return false }
+    let playing = !state.paused && state.transition.is_none() && !g.player.paused && g.clock.ready(now)
+    g.connected && playing && state.same_media() && g.presence.ready && !g.presence.blocked
+}
+
+pub fn Guest.is_alone(g: Guest) -> bool { g.alone_until.is_some() }
+
+pub fn Guest.on_lost(mut g: Guest, now: f64) {
+    if g.is_alone() { return }
+    if !goes_on_alone(g, now) { return g.on_disconnected(now) }
+    g.connected = false
+    g.pings.clear()
+    g.alone_until = .Some(now + BLINK_MS)
+}
+
+priv fn alone_for_too_long(mut g: Guest, now: f64) {
+    if g.alone_until is .Some(until) && now >= until { g.on_disconnected(now) }
+}
+
 pub fn Guest.on_connected(mut g: Guest, now: f64) {
-    g.on_disconnected(now)
-    g.reconnect_notice = g.watching.watching
+    alone_for_too_long(mut g, now)
+    if g.is_alone() {
+        g.alone_until = .None
+    } else {
+        g.on_disconnected(now)
+        g.reconnect_notice = g.watching.watching
+    }
     g.episodes.clear()
     g.connected = true
     g.peer_left = false
@@ -151,6 +178,7 @@ pub fn Guest.on_connected(mut g: Guest, now: f64) {
 
 pub fn Guest.on_disconnected(mut g: Guest, now: f64) {
     g.connected = false
+    g.alone_until = .None
     g.clock = Clock.new()
     g.snapshot = .None
     g.pings.clear()
@@ -172,6 +200,7 @@ pub fn Guest.control(mut g: Guest, control: Control, now: f64) {
     g.cancel_notice = .None
     if control is .Play { g.buffer.clear_on_play(g.player.buffering) }
     g.driver.note_request(now)
+    if g.is_alone() { return g.on_disconnected(now) }
     if !g.connected { return }
     if control is .Play { announce(mut g, now) }
     guest_send(mut g, .Request(control))
@@ -189,6 +218,7 @@ pub fn Guest.request_episode(mut g: Guest, request: EpisodeControl, now: f64) ->
 }
 
 pub fn Guest.heartbeat(mut g: Guest, now: f64) {
+    alone_for_too_long(mut g, now)
     if !g.connected { return }
     announce(mut g, now)
     g.pings.push(now)
@@ -349,6 +379,7 @@ priv fn guest_transition(mut g: Guest, t: Transition, now: f64) {
 }
 
 pub fn Guest.progress(mut g: Guest, now: f64) {
+    alone_for_too_long(mut g, now)
     g.refresh_presence(now)
     announce_change(mut g)
     let .Some(id) = g.driver.starting else { return }

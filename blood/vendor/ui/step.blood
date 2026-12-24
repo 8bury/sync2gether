@@ -569,7 +569,7 @@ priv fn hover_cause<Msg>(w: ui.Scene<Msg>) -> ui.engine.Cause {
 }
 
 /// How long a frame that only a drifting stroke asks for waits before it is drawn again.
-priv const DRIFT_NS: u64 = 33_333_333
+priv const DRIFT_NS: u64 = 33_000_000
 
 @budget(max_heap_allocs: 0)
 priv fn drifting<Msg>(w: ui.Scene<Msg>) -> bool { w.slab.v.decl.drifting() }

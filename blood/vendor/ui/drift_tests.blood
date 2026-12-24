@@ -1,0 +1,42 @@
+namespace ui
+
+struct Spinner {
+    ticks: u64 = 0
+}
+
+impl ui.App<u32> for Spinner {
+    fn draw(s: Spinner, mut v: ui.View<u32>) {
+        let _ = s.ticks
+        v.stack("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.canvas("ring", ui.Size { w: 20.0, h: 20.0 }) { mut c, at =>
+                let _ = at
+                c.arc(ui.canvas.Pt.new(10.0, 10.0), 6.0, 0.0, 4.4, ui.canvas.StrokeStyle { width: 2.0, ink: ui.Color.srgb(255, 255, 255, 1.0), drift: .Spin { rad_per_s: 5.0 } })
+            }
+        }
+    }
+
+    fn on(mut s: Spinner, msg: u32, mut cmds: ui.Cmds<u32>) {
+        let _ = msg
+        let _ = cmds
+        s.ticks += 1
+    }
+}
+
+test "a frame that only a drifting stroke wants is drawn thirty times a second" {
+    let scene = ui.Scene.open<u32>(64, 200.0, 200.0)
+    let shell = ui.FakeShell {}
+    let app = Spinner {}
+    let _ = scene.step(app, mut shell, ui.OutlineText {})
+    let shown = shell.presented
+    let clock: u64 = 1_000_000_000
+    for i in 0..120 {
+        let _ = i
+        clock += 8_333_333
+        scene.input(mut app, .Tick { now_ns: clock })
+        let _ = scene.step(app, mut shell, ui.OutlineText {})
+    }
+    let drawn = shell.presented - shown
+    assert shell.strokes > 0
+    assert drawn >= 28
+    assert drawn <= 32
+}

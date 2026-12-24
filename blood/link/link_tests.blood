@@ -111,13 +111,32 @@ test "first entry failures become fatal and handshakes time out" {
     }
 }
 
-test "a known room that disappears closes after a while" {
+test "a known room that disappears closes only after the relay's grace" {
+    assert GONE_MS == 130_000.0
     let l = guest()
     l.key = .Some([1; 32])
     l.step = .Join
     assert guest_fail(mut l, .Unknown, 0.0) is .Retry(_)
-    assert guest_fail(mut l, .Unknown, GONE_MS) is .Retry(_)
-    assert guest_fail(mut l, .Unknown, GONE_MS + 1.0) is .Fatal(.RoomClosedByHost)
+    assert l.gone_since == .Some(0.0)
+    assert guest_fail(mut l, .Unknown, GONE_MS - 1.0) is .Retry(_)
+    assert l.gone_since == .Some(0.0)
+    assert guest_fail(mut l, .Away, GONE_MS) is .Retry(_)
+    assert l.gone_since.is_none()
+    assert guest_fail(mut l, .Unknown, 2.0 * GONE_MS) is .Retry(_)
+    assert l.gone_since == .Some(2.0 * GONE_MS)
+    assert guest_fail(mut l, .Unknown, 3.0 * GONE_MS + 1.0) is .Fatal(.RoomClosedByHost)
+}
+
+test "a room that answers again starts the count from zero" {
+    provide { secure.Sodium } {
+        secure.ready()?
+        let l = guest()
+        l.key = .Some([1; 32])
+        l.step = .Join
+        l.gone_since = .Some(5.0)
+        assert l.receive(reply(.Paired), 10.0).is_empty()
+        assert l.gone_since.is_none()
+    }
 }
 
 priv fn wrong_code(mut l: HostLink, ticket: u64, now: f64) -> Vec<HostEvent> needs { secure.Sodium } fails { secure.Error } {

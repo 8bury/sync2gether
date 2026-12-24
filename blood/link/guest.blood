@@ -2,7 +2,7 @@ namespace link
 
 pub const JOIN_REPLY_MS: f64 = 15_000.0
 pub const FIRST_ENTRY_MS: f64 = 30_000.0
-pub const GONE_MS: f64 = 45_000.0
+pub const GONE_MS: f64 = 130_000.0
 pub const RETRY_MS: f64 = 1_000.0
 
 @derive(Copy, Eq, Show)
@@ -205,6 +205,7 @@ priv fn guest_advance(mut l: GuestLink, frame: [u8], now: f64) -> Option<GuestEv
         .Join => {
             if join_failure(frame) is .Some(failure) { fail failure }
             l.since = now
+            l.gone_since = .None
             match l.key {
                 .Some(key) => {
                     guest_frame(mut l, [INTRO_RESUME])?
@@ -297,7 +298,11 @@ priv fn reentry_fatal(mut l: GuestLink, failure: Failure, now: f64) -> Option<Gu
             l.gone_since = .Some(since)
             if now - since > GONE_MS { .Some(.RoomClosedByHost) } else { .None }
         }
-        .Away | .Limited | .Retry | .Later => .None,
+        .Away | .Limited => {
+            l.gone_since = .None
+            .None
+        }
+        .Retry | .Later => .None,
     }
 }
 

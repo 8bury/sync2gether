@@ -195,7 +195,7 @@ test "a guest asks for the film as soon as the host has it" {
     d.heard(.Connected { who: net.HOST, name: "Ana" })
     let host = room.Host.new(0.0, 0.0)
     host.presence.media = .Some(room.Media { hash: "a".repeat(64), bytes: 4096 })
-    host.presence.webrtc_stream = true
+    host.presence.stream_version = room.STREAM_VERSION
     host.session.state.host = room.Presence { ready: true, ..host.presence.clone() }
     d.guest.snapshot = .Some(host.session.state.clone())
     d.tick([])
@@ -258,7 +258,7 @@ priv fn guest_at_the_film() -> Desk {
         d.heartbeat()
         d.heard(.Message { who: net.HOST, message: .Pong { sent_ms: d.now, received_ms: d.now, sent_host_ms: d.now }, at: d.now })
     }
-    let host = room.Presence { media: media.clone(), ready: true, webrtc_stream: true, duration: 6000.0, ..room.Presence.empty() }
+    let host = room.Presence { media: media.clone(), ready: true, stream_version: room.STREAM_VERSION, duration: 6000.0, ..room.Presence.empty() }
     let session = room.Session.new()
     session.state.host = host.clone()
     let state = session.snapshot(d.now)

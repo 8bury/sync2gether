@@ -58,7 +58,7 @@ pub fn Guest.new(web_guest: bool) -> Guest {
     Guest {
         clock: Clock.new(),
         pings: [],
-        presence: Presence { web_guest, webrtc_stream: true, episodes: true, ..Presence.empty() },
+        presence: Presence { web_guest, stream_version: STREAM_VERSION, episodes: true, ..Presence.empty() },
         snapshot: .None,
         player: PlayerStatus {},
         driver: PlayerDriver.new(web_guest),

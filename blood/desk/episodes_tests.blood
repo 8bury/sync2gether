@@ -230,7 +230,7 @@ priv fn told(mut d: Desk, media: room.Media, name: str, revision: u64, switching
     state.host.media = .Some(media.clone())
     state.host.file_name = .Some(name.clone())
     state.host.ready = true
-    state.host.webrtc_stream = true
+    state.host.stream_version = room.STREAM_VERSION
     state.host.duration = 60.0
     state.host.episodes = true
     if switching { state.episodes = .Some(room.EpisodeCursor { revision: 1, total: 1, current: .Some(1), previous: .None, next: .None, switching }) }

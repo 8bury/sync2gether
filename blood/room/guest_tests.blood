@@ -55,7 +55,7 @@ test "an older host is detected and its stream offer is refused at once" {
     desktop.receive_message(.State(room_state(1, 20.0)), 20.0, 20.0)
     assert desktop.host_outdated()
     let newer = room_state(2, 30.0)
-    newer.host.webrtc_stream = true
+    newer.host.stream_version = STREAM_VERSION
     desktop.receive_message(.State(move newer), 30.0, 30.0)
     assert !desktop.host_outdated()
 

@@ -1,6 +1,7 @@
 namespace room
 
-pub const VERSION: u32 = 5
+pub const VERSION: u32 = 6
+pub const STREAM_VERSION: u32 = 2
 pub const PORT: u16 = 7842
 pub const MAX_MESSAGE: u64 = 16 * 1024
 pub const MAX_HASH_TABLE_BYTES: u64 = 32 * 1024 * 1024
@@ -391,7 +392,7 @@ pub struct Presence {
     pub web_remux: bool = false
     pub web_host: bool = false
     pub stream_invite: bool = false
-    pub webrtc_stream: bool = false
+    pub stream_version: u32 = 0
     pub episodes: bool = false
 }
 
@@ -412,7 +413,7 @@ pub fn Presence.empty() -> Presence {
     }
 }
 
-pub fn Presence.can_negotiate_stream(p: Presence) -> bool { p.webrtc_stream || p.web_guest }
+pub fn Presence.can_negotiate_stream(p: Presence) -> bool { p.stream_version == STREAM_VERSION }
 
 pub fn Presence.accepts_subtitles(p: Presence) -> bool { p.web_guest || p.subtitles }
 

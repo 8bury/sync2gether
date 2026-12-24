@@ -62,7 +62,7 @@ pub fn Host.new(position: f64, now: f64) -> Host {
         clock: Clock.host(),
         driver: PlayerDriver.leader(),
         snapshot: .None,
-        presence: Presence { webrtc_stream: true, episodes: true, ..Presence.empty() },
+        presence: Presence { stream_version: STREAM_VERSION, episodes: true, ..Presence.empty() },
         player: PlayerStatus {},
         generation: 0,
         watching: WatchingTracker {},

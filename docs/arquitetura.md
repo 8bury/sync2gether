@@ -328,11 +328,11 @@ para enviar por WebRTC. Esses campos têm valor padrão, então versões anterio
 do mesmo protocolo continuam compatíveis.
 
 Salas na rede local recusam no handshake quem usa outro número de protocolo.
-Salas pela internet não comparam esse número. O streaming entre aplicativos até
-a versão 0.8.4 usava QUIC (`StreamRequest`, `StreamOffer`) e não conversa com o
-WebRTC atual. Por isso cada lado anuncia `webrtc_stream` na presença. Quando o
-outro lado não anuncia, o app não oferece streaming, explica que a outra pessoa
-está com uma versão antiga e responde `StreamStop` a uma `StreamOffer` antiga
-para que ela não fique esperando. A sincronização com cópias próprias continua
-funcionando entre essas versões. Um convidado no navegador sempre usou WebRTC e
-não depende desse anúncio.
+Salas pela internet não comparam esse número. O streaming tem número próprio:
+cada lado anuncia `stream_version` na presença. Até a versão 0.11.0 quem recebia
+não confirmava o que chegava (`Ack`), e o anfitrião atual pararia de enviar. Quando
+o número é outro, o app não oferece streaming, explica que a outra pessoa está com
+uma versão antiga e responde `StreamStop` a uma `StreamOffer` antiga para que ela
+não fique esperando. A sincronização com cópias próprias continua funcionando entre
+essas versões. A página é sempre servida na versão atual; uma aba aberta antes de
+uma atualização precisa ser recarregada.

@@ -28,23 +28,50 @@ priv fn adopt(w: Wires, mut a: screens.App, flowing: bool) -> bool {
     changed
 }
 
-priv fn show_picture(w: Wires, mut sh: ui.Window, mut a: screens.App) -> Option<u64> needs { ui.WindowHost } {
+pub struct Reel {
+    images: Vec<ui.ImageId>
+    front: u64
+    waiting: Option<screens.Video>
+    pub due: u64
+    shown_at: u64
+}
+
+pub fn Reel.new() -> Reel { Reel { images: [], front: 1, waiting: .None, due: 0, shown_at: 0 } }
+
+pub fn Reel.is_flowing(r: Reel, now: u64) -> bool { r.shown_at != 0 && now.saturating_sub(r.shown_at) < FLOWING_NS }
+
+pub fn Reel.flip(mut r: Reel, mut a: screens.App, now: u64) -> bool {
+    let .Some(video) = r.waiting else { return false }
+    if r.due > now.saturating_add(LEAD_NS) { return false }
+    a.video = .Some(video)
+    r.waiting = .None
+    r.front = 1 - r.front
+    r.due = 0
+    r.shown_at = now
+    true
+}
+
+priv fn Reel.load(mut r: Reel, w: Wires, mut sh: ui.Window, loaded: bool, now: u64) needs { ui.WindowHost } {
     let latest: Option<Picture> = .None
     while true {
         let picture = w.pictures.try_recv() catch { _ => break }
         if std.mem.replace(mut latest, .Some(picture)) is .Some(old) { let _ = w.spares.try_send(old) }
     }
-    let .Some(picture) = latest else { return .None }
-    let due = picture.due_ns
-    if a.view.player.status.loaded {
-        let image = match a.video {
-            .Some(video) => sh.replace_image(video.image, picture.pixels, picture.width, picture.height),
-            .None => sh.upload_image(picture.pixels, picture.width, picture.height),
+    let .Some(picture) = latest else { return }
+    if loaded {
+        let back = 1 - r.front
+        let image = ui.ImageId.none()
+        if back < r.images.len() {
+            image = sh.replace_image(r.images[back], picture.pixels, picture.width, picture.height)
+            r.images[back] = image
+        } else {
+            image = sh.upload_image(picture.pixels, picture.width, picture.height)
+            r.images.push(image)
         }
-        a.video = .Some(screens.Video { image, width: picture.width.to_f32(), height: picture.height.to_f32() })
+        r.waiting = .Some(screens.Video { image, width: picture.width.to_f32(), height: picture.height.to_f32() })
+        r.due = if picture.due_ns == 0 { now } else { picture.due_ns }
     }
     let _ = w.spares.try_send(picture)
-    .Some(due)
 }
 
 priv fn pixels_of(sh: ui.Window, stage: Stage) -> ui.PixelSize needs { ui.WindowHost } {
@@ -82,19 +109,18 @@ priv fn run_window(w: Wires, o: Options, language: words.Language, origin: u64, 
     a.start(commands)
     let stage = Stage.new(wide, high, o.light)
     w.host.store(ui.Window.host_handle(sh), .Release)
-    let due: u64 = 0
-    let drawn_at: u64 = 0
+    let reel = Reel.new()
     while true {
-        if !stage.pause(mut sh, mut a, due) { break }
-        due = 0
-        if !stage.turn(mut sh, mut a, 0) { break }
+        if !stage.pause(mut sh, mut a, reel.due) { break }
+        let now = std.sys.Clock.now()
+        if reel.flip(mut a, now) { stage.scene.invalidate() }
+        if !is_near(reel.due, now) && !stage.turn(mut sh, mut a, 0) { break }
         w.shown.notify_all()
         w.pulse.beat(.Window)
         copy_out(mut sh, mut a)
         for order in move std.mem.take(mut a.orders) {
             let _ = w.commands.try_send(order)
             w.ring()
-            w.alert()
         }
         let pixels = pixels_of(sh, stage)
         let (width, height) = canvas_size(a, stage, pixels, unpack_size(w.film.load(.Acquire)))
@@ -104,14 +130,9 @@ priv fn run_window(w: Wires, o: Options, language: words.Language, origin: u64, 
             let raw = w.mpv.load(.Acquire)
             if raw != 0 { player.nudge(raw) }
         }
-        let now = std.sys.Clock.now()
-        let flowing = drawn_at != 0 && std.u64.saturating_sub(now, drawn_at) < FLOWING_NS
-        let fresh = adopt(w, mut a, flowing)
-        let picture = show_picture(w, mut sh, mut a)
+        if adopt(w, mut a, reel.is_flowing(now)) { stage.scene.invalidate() }
         a.position = a.view.player.status.position_at(net.clock_ms(origin))
-        due = picture ?? 0u64
-        if picture is .Some(_) { drawn_at = now }
-        if fresh || due != 0 { stage.scene.invalidate() }
+        reel.load(w, mut sh, a.view.player.status.loaded, std.sys.Clock.now())
     }
     w.host.store(0u64, .Release)
     sh.close()

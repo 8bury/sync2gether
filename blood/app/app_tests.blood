@@ -61,16 +61,36 @@ test "a diagnostic line tells which part stopped and nothing about the session" 
     assert line == "elapsed_ms=8 window_age_ms=never engine_age_ms=4 player_age_ms=never picture_age_ms=never media_loaded=true\n"
 }
 
-test "a picture is shown when it is due, not when the window happens to wake" {
-    let now = 1_000_000_000u64
-    assert rest_at(now + 20_000_000, 0, now, true, true) == 20
-    assert rest_at(now + 1_000_000, 0, now, true, true) == 0
-    assert rest_at(now + 40_000_000, now + 10_000_000, now, true, true) == 11
-    assert rest_at(now, 0, now, false, true) == 0
-    assert rest_at(0, now + 300_000_000, now, false, false) == 100
-    assert rest_at(0, 0, now, false, false) == 100
-    assert rest_at(0, 0, now, false, true) == 21
-    assert rest_at(0, 0, now, true, true) == 0
+test "a picture waits for its moment and nothing else is drawn just before it" {
+    let ms: u64 = 1_000_000
+    let now: u64 = 1_000_000_000
+    assert rest_ns(now + 40 * ms, 0, now, false) == 38 * ms
+    assert rest_ns(now + 40 * ms, now + 10 * ms, now, false) == 10 * ms
+    assert rest_ns(now + 40 * ms, 0, now, true) == 0
+    assert !is_near(now + 40 * ms, now)
+    assert is_near(now + 19 * ms, now)
+    assert rest_ns(now + 10 * ms, now, now, true) == 8 * ms
+    assert rest_ns(now + ms, 0, now, true) == 0
+    assert rest_ns(0, 0, now, false) == 100 * ms
+    assert rest_ns(0, now + 300 * ms, now, false) == 100 * ms
+    assert rest_ns(0, now, now, false) == 0
+    assert !is_near(0, now)
+}
+
+test "a picture that arrived early replaces the one on the screen only when it is due" {
+    let ms: u64 = 1_000_000
+    let now: u64 = 1_000_000_000
+    let a = screens.App.new(.En)
+    let r = Reel.new()
+    assert !r.flip(mut a, now)
+    r.waiting = .Some(screens.Video { image: ui.ImageId.none(), width: 1920.0, height: 800.0 })
+    r.due = now + 30 * ms
+    assert !r.flip(mut a, now)
+    assert a.video is .None
+    assert r.flip(mut a, now + 28 * ms)
+    assert a.video is .Some(video) && video.height == 800.0
+    assert r.due == 0 && r.is_flowing(now + 60 * ms) && !r.is_flowing(now + 900 * ms)
+    assert !r.flip(mut a, now + 60 * ms)
 }
 
 test "a scheduled start is watched by the control thread and never slept over" {

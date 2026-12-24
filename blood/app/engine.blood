@@ -266,7 +266,7 @@ priv fn take_news(w: Wires, mut e: Engine) needs { std.sys.Clock } {
     }
 }
 
-priv fn send_view(w: Wires, mut e: Engine) {
+priv fn send_view(w: Wires, mut e: Engine) needs { Assets } {
     let paused = e.d.view.player.status.paused
     let measured = e.d.view.player.status.measured_ms
     if paused { e.d.view.player.status.measured_ms = 0.0 }
@@ -277,6 +277,7 @@ priv fn send_view(w: Wires, mut e: Engine) {
     if paused { view.player.status.measured_ms = 0.0 }
     e.shown = .Some(view.clone())
     let _ = w.views.try_send(view)
+    w.alert()
 }
 
 pub fn engine(w: Wires, language: words.Language, known: Known, origin: u64) needs { Assets, net.LanSys, secure.Sodium, peer.PeerName, dialog.Portal, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Clock, std.sys.TlsRoots } {

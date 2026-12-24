@@ -4,6 +4,7 @@ priv const TURN_MS: i64 = 10
 priv const REST_MS: i64 = 50
 priv const DARK_MS: i64 = 15
 priv const PAUSE_NS: u64 = 100_000_000
+priv const MOST_CANVASES: u64 = 3
 priv const FILM_MS: f64 = 100.0
 priv const MOST_PIXELS: u64 = 2560 * 1440
 priv const LEAST_SIDE: u64 = 16
@@ -82,50 +83,40 @@ pub fn control(w: Wires, origin: u64) needs { player.Mpv, std.sys.Clock } {
 }
 
 priv fn canvas(w: Wires, mut made: u64) -> Option<Picture> {
-    match w.spares.try_recv() {
+    if w.spares.try_recv() is .Ok(spare) { return .Some(spare) }
+    if made < MOST_CANVASES {
+        made += 1
+        return .Some(Picture { pixels: [], width: 0, height: 0, due_ns: 0 })
+    }
+    match w.spares.recv_timeout(PAUSE_NS) {
         .Ok(spare) => .Some(spare),
-        .Err(_) => {
-            if made >= 3 { return .None }
-            made += 1
-            .Some(Picture { pixels: [], width: 0, height: 0, due_ns: 0 })
-        },
+        .Err(_) => .None,
     }
 }
 
 priv fn paint(w: Wires, raw: u64) needs { player.Mpv, std.sys.Clock, Assets } {
-    let made: u64 = 0
-    let drawn: u64 = 0
-    let woke = false
+    let (made, drawn): (u64, u64) = (0, 0)
+    let due: Option<u64> = .None
     while !w.is_stopped() {
         w.pulse.beat(.Picture)
         let wanted = w.size.load(.Acquire)
-        if wanted != 0 && (woke || wanted != drawn) {
-            if canvas(w, mut made) is .Some(picture) {
-                let stale = wanted != drawn
-                let (width, height) = (wanted >> 32, wanted & 0xffff_ffff)
-                let due = player.frame_due(raw)
-                if due is .Some(_) || stale {
-                    if picture.width != width || picture.height != height {
-                        picture = Picture { pixels: Vec.filled(width * height * 4, 0u8), width, height, due_ns: 0 }
-                    }
-                    let done = player.draw(raw, mut picture.pixels, width, height)
-                    woke = false
-                    if done {
-                        drawn = wanted
-                        picture.due_ns = due ?? 0u64
-                        let _ = w.pictures.try_send(picture)
-                        w.alert()
-                    } else {
-                        let _ = w.spares.try_send(picture)
-                    }
-                    continue
-                }
-                let _ = w.spares.try_send(picture)
-                woke = false
-                continue
-            }
+        let ready = wanted != 0 && (due.is_some() || wanted != drawn)
+        if player.wait(raw, if ready { 0 } else { PAUSE_NS }) && player.frame_due(raw) is .Some(at) { due = .Some(at) }
+        if !ready { continue }
+        let .Some(picture) = canvas(w, mut made) else { continue }
+        let (width, height) = (wanted >> 32, wanted & 0xffff_ffff)
+        if picture.width != width || picture.height != height {
+            picture = Picture { pixels: Vec.filled(width * height * 4, 0u8), width, height, due_ns: 0 }
         }
-        woke = player.wait(raw, PAUSE_NS)
+        picture.due_ns = due ?? 0u64
+        due = .None
+        if player.draw(raw, mut picture.pixels, width, height) {
+            drawn = wanted
+            let _ = w.pictures.try_send(picture)
+            w.alert()
+        } else {
+            let _ = w.spares.try_send(picture)
+        }
     }
     player.close_render(raw)
 }

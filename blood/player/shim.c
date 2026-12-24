@@ -110,7 +110,7 @@ struct player {
     mpv_render_context *render;
     struct card *card;
     bool entered;
-    atomic_bool changed;
+    bool changed;
 #ifdef _WIN32
     CRITICAL_SECTION lock;
     CONDITION_VARIABLE cond;
@@ -131,8 +131,12 @@ static void gate_init(struct player *p) {
     InitializeCriticalSection(&p->lock);
     InitializeConditionVariable(&p->cond);
 #else
+    pthread_condattr_t steady;
+    pthread_condattr_init(&steady);
+    pthread_condattr_setclock(&steady, CLOCK_MONOTONIC);
     pthread_mutex_init(&p->lock, NULL);
-    pthread_cond_init(&p->cond, NULL);
+    pthread_cond_init(&p->cond, &steady);
+    pthread_condattr_destroy(&steady);
 #endif
 }
 
@@ -148,40 +152,36 @@ static void gate_drop(struct player *p) {
 static void gate_open(struct player *p) {
 #ifdef _WIN32
     EnterCriticalSection(&p->lock);
-    atomic_store(&p->changed, true);
+    p->changed = true;
     WakeAllConditionVariable(&p->cond);
     LeaveCriticalSection(&p->lock);
 #else
     pthread_mutex_lock(&p->lock);
-    atomic_store(&p->changed, true);
+    p->changed = true;
     pthread_cond_broadcast(&p->cond);
     pthread_mutex_unlock(&p->lock);
 #endif
 }
 
-static bool gate_wait(struct player *p, uint64_t timeout_ns) {
-    if (timeout_ns == 0 || atomic_load(&p->changed)) return atomic_load(&p->changed);
+static bool gate_pass(struct player *p, uint64_t timeout_ns) {
 #ifdef _WIN32
-    DWORD ms = timeout_ns > 2000000000ull ? 2000000000u : (DWORD)((timeout_ns + 999999ull) / 1000000ull);
     EnterCriticalSection(&p->lock);
-    if (!atomic_load(&p->changed)) SleepConditionVariableCS(&p->cond, &p->lock, ms);
+    if (!p->changed && timeout_ns) SleepConditionVariableCS(&p->cond, &p->lock, (DWORD)((timeout_ns + 999999ull) / 1000000ull));
+    bool changed = p->changed;
+    p->changed = false;
     LeaveCriticalSection(&p->lock);
 #else
-    struct timespec until;
-    clock_gettime(CLOCK_REALTIME, &until);
-    until.tv_sec += (time_t)(timeout_ns / 1000000000ull);
-    until.tv_nsec += (long)(timeout_ns % 1000000000ull);
-    if (until.tv_nsec >= 1000000000L) {
-        until.tv_sec += 1;
-        until.tv_nsec -= 1000000000L;
-    }
+    int64_t end = monotonic_ns() + (int64_t)timeout_ns;
+    struct timespec until = {.tv_sec = (time_t)(end / 1000000000LL), .tv_nsec = (long)(end % 1000000000LL)};
     pthread_mutex_lock(&p->lock);
-    while (!atomic_load(&p->changed)) {
+    while (!p->changed && timeout_ns) {
         if (pthread_cond_timedwait(&p->cond, &p->lock, &until) != 0) break;
     }
+    bool changed = p->changed;
+    p->changed = false;
     pthread_mutex_unlock(&p->lock);
 #endif
-    return atomic_load(&p->changed);
+    return changed;
 }
 
 static void wake(void *data) {
@@ -268,7 +268,7 @@ uint64_t s2g_mpv_open(const char *hwdec, int *fault, size_t size) {
         *fault = START;
         return 0;
     }
-    atomic_init(&p->changed, true);
+    p->changed = true;
     gate_init(p);
     *fault = configure(p, hwdec);
     if (*fault) {
@@ -339,20 +339,12 @@ int s2g_mpv_event(uint64_t raw) {
     return event->event_id;
 }
 
-int s2g_mpv_has_frame(uint64_t raw) {
-    struct player *p = player(raw);
-    if (!atomic_exchange(&p->changed, false)) return 0;
-    enter(p);
-    return (api.update(p->render) & MPV_RENDER_UPDATE_FRAME) != 0;
-}
-
-int s2g_mpv_wait(uint64_t raw, uint64_t timeout_ns) { return gate_wait(player(raw), timeout_ns) ? 1 : 0; }
+int s2g_mpv_wait(uint64_t raw, uint64_t timeout_ns) { return gate_pass(player(raw), timeout_ns) ? 1 : 0; }
 
 void s2g_mpv_nudge(uint64_t raw) { gate_open(player(raw)); }
 
 int64_t s2g_mpv_frame_due(uint64_t raw) {
     struct player *p = player(raw);
-    if (!atomic_exchange(&p->changed, false)) return -1;
     enter(p);
     if (!(api.update(p->render) & MPV_RENDER_UPDATE_FRAME)) return -1;
     mpv_render_frame_info info = {0};

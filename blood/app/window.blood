@@ -56,25 +56,21 @@ pub fn Stage.new(wide: f32, high: f32, light: bool) -> Stage {
 
 priv const FOCUS_CLICK_NS: u64 = 300_000_000
 
-pub const LEAD_NS: u64 = 1_000_000
-pub const HOLD_MS: u64 = 20
-pub const IDLE_MS: u64 = 100
+pub const LEAD_NS: u64 = 2_000_000
+pub const GUARD_NS: u64 = 18_000_000
+priv const REST_NS: u64 = 100_000_000
 
-pub fn rest_at(due: u64, timer: u64, now: u64, wanted: bool, loaded: bool) -> u64 {
-    let at = if due != 0 {
-        let soon = due.saturating_sub(LEAD_NS)
-        if timer != 0 { std.num.min(soon, timer) } else { soon }
-    } else if timer != 0 {
-        timer
-    } else if wanted {
-        now
-    } else if loaded {
-        now.saturating_add(ms_ns(HOLD_MS))
-    } else {
-        now.saturating_add(ms_ns(IDLE_MS))
-    }
-    if at <= now { return 0 }
-    std.num.min((at - now) / 1_000_000 + 1, IDLE_MS)
+pub fn is_near(due: u64, now: u64) -> bool { due != 0 && due < now.saturating_add(LEAD_NS + GUARD_NS) }
+
+pub fn rest_ns(due: u64, timer: u64, now: u64, wanted: bool) -> u64 {
+    let show = due.saturating_sub(LEAD_NS)
+    let left = show.saturating_sub(now)
+    if is_near(due, now) { return left }
+    if wanted { return 0 }
+    let rest = REST_NS
+    if due != 0 { rest = std.num.min(rest, left) }
+    if timer != 0 { rest = std.num.min(rest, timer.saturating_sub(now)) }
+    rest
 }
 
 priv fn Stage.watch_focus(mut s: Stage, mut a: screens.App) needs { std.sys.Clock } {
@@ -107,13 +103,12 @@ pub fn Stage.turn(mut s: Stage, mut sh: ui.Window, mut a: screens.App, wait_ms: 
     open
 }
 
-pub fn Stage.clock_ms(s: Stage, due: u64) -> bool needs { std.sys.Clock } { rest_at(due, s.scene.next_deadline_ns() ?? 0u64, std.sys.Clock.now(), s.scene.wants_frame_now(), true) > 1 }
-
 pub fn Stage.pause(mut s: Stage, mut sh: ui.Window, mut a: screens.App, due: u64) -> bool needs { ui.WindowHost, std.sys.Clock } {
-    let wait_ms = rest_at(due, s.scene.next_deadline_ns() ?? 0u64, std.sys.Clock.now(), s.scene.wants_frame_now(), a.view.player.status.loaded)
+    let rest = rest_ns(due, s.scene.next_deadline_ns() ?? 0u64, std.sys.Clock.now(), s.scene.wants_frame_now())
     let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut s.events, 0, EVENTS)
-    let open = sh.poll_inputs(wait_ms, mut into, mut s.scene, mut a, s.text)
+    let open = sh.poll_inputs(rest / 1_000_000, mut into, mut s.scene, mut a, s.text)
     s.watch_focus(mut a)
+    if rest > 0 && rest < 1_000_000 { std.sys.Clock.sleep(std.time.nanos(rest)) }
     open
 }
 

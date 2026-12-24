@@ -120,7 +120,13 @@ function plans(seed) {
       case 7: plan.call("wait_seconds", time, next(3) === 0 ? 0 : next(40_000_000)); break;
       case 8: plan.call("progress", next(2 ** 31), next(9_000_000), next(2) === 0); break;
       case 9: plan.call("hydrate", next(450), next(9_000_000)); break;
-      case 10: plan.call("segment_at", time); plan.call("is_stored", next(500)); break;
+      case 10: {
+        const at = next(400);
+        if (next(4) === 0) plan.call("skip", at);
+        for (const name of ["is_skipped", "is_stored", "is_in_flight"]) plan.call(name, at);
+        plan.call("segment_at", time);
+        break;
+      }
       default:
         flying.push(...(plan.call("next_requests") ?? []));
         if (flying.length > 0) plan.call("received", flying.splice(next(flying.length), 1)[0], 200_000 + next(4_000_000));
@@ -216,9 +222,10 @@ function fetching(seed) {
       case 10: client.call("set_hash_table", next(2) ? table : table.slice(1)); break;
       case 11: case 12: case 13: client.call("read", at, next(2) ? Number.MAX_SAFE_INTEGER : at + next(700_000)); break;
       case 14: client.call("progress", next(1e6), next(2) === 0); break;
+      case 15: client.call("set_speeds", Array.from({ length: next(6) }, () => next(20_000_000))); break;
       default: for (let n = 0; n < 5 && wire.length > 0; n += 1) client.call("on_message", wire.shift());
     }
-    for (const name of ["ready", "error", "received_bytes", "in_flight_indices"]) client.call(name);
+    for (const name of ["ready", "error", "received_bytes", "ahead_bytes", "in_flight_indices"]) client.call(name);
   }
   client.call("progress", 0, false);
   client.call("hash_table_bytes");
@@ -229,16 +236,30 @@ function fetching(seed) {
 function serving(seed) {
   const next = random(seed);
   const remuxes = next(2) === 0;
-  const server = new Trail(`server ${seed}`, new page.WebStreamServer(shared.length, 256 * 1024, table.slice(), remuxes));
+  const server = new Trail(`server ${seed}`, new page.WebStreamServer(shared.length, 256 * 1024, table.slice(), remuxes, next(5) !== 0));
+  const path = [];
+  let clock = 0;
+  let arrived = 0;
+  const receipt = () => {
+    for (let n = next(path.length + 1); n > 0; n -= 1) arrived += path.shift();
+    const bytes = new Uint8Array(11);
+    const view = new DataView(bytes.buffer);
+    bytes[0] = 7;
+    view.setBigUint64(1, BigInt(next(40) === 0 ? 2 ** 40 : arrived));
+    view.setUint16(9, next(20) === 0 ? 65535 : next(60));
+    return bytes;
+  };
   const ask = () => {
-    const kind = 1 + next(7);
-    const bytes = new Uint8Array(next(20) === 0 ? 3 : { 1: 1, 2: 5, 3: 1, 4: 1, 5: 2, 6: 6, 7: 1 }[kind]);
+    const kind = 1 + next(6);
+    const bytes = new Uint8Array(next(20) === 0 ? 3 : { 1: 1, 2: 5, 3: 1, 4: 1, 5: 2, 6: 6 }[kind]);
     bytes[0] = kind === 3 && next(6) !== 0 ? 1 : kind;
     if (bytes.length > 1) bytes[bytes.length - 1] = next(12);
     return bytes;
   };
   for (let i = 0; i < 300; i += 1) {
-    for (let n = next(3); n > 0; n -= 1) server.call("on_request", ask());
+    clock += next(60) === 0 ? next(25_000) : next(120);
+    for (let n = next(3); n > 0; n -= 1) server.call("on_request", ask(), clock);
+    if (next(4) !== 0) server.call("on_request", receipt(), clock);
     const action = JSON.parse(server.call("next_action") ?? "null");
     if (action && next(15) !== 0) {
       const [index] = mseIndex(5, next);
@@ -252,8 +273,13 @@ function serving(seed) {
         else server.call("provide_mse_segment", action.track, action.segment, data);
       }
     }
-    for (let n = next(8); n > 0; n -= 1) server.call("take_fragment");
-    for (const name of ["has_outgoing", "sent_bytes", "unique_chunks", "total_chunks"]) server.call(name);
+    const least = next(3) === 0 ? null : next(60);
+    for (let n = next(24); n > 0; n -= 1) {
+      const piece = server.call("take_fragment", clock, least);
+      if (piece) path.push(piece.length);
+    }
+    for (const name of ["has_outgoing", "sent_bytes", "need", "take_cancel", "unique_chunks", "total_chunks"]) server.call(name);
+    server.call("is_stalled", clock);
   }
   server.free();
   return server.count;

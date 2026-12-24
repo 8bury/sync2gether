@@ -8,7 +8,7 @@ pub const POST_START_SEEK_SECS: f64 = 0.15
 pub const WEB_POST_START_SEEK_SECS: f64 = 0.45
 pub const DRIFT_SEEK_SECS: f64 = 0.6
 pub const PAUSED_SEEK_SECS: f64 = 0.1
-pub const MAX_SPEED_DEVIATION: f64 = 0.02
+pub const MAX_SPEED_DEVIATION: f64 = 0.04
 pub const WEB_MAX_SPEED_DEVIATION: f64 = 0.05
 
 priv const KEPT_SAMPLES: u64 = 16
@@ -144,7 +144,7 @@ pub fn Controller.update(mut c: Controller, actual: f64, target: f64, paused: bo
         c.active = true
     }
     if !c.active { return .None }
-    let gain = if c.web { 0.1 } else { 0.05 }
+    let gain = if c.web { 0.1 } else { 0.12 }
     let limit = if c.web { WEB_MAX_SPEED_DEVIATION } else { MAX_SPEED_DEVIATION }
     .Speed((1.0 + filtered * gain).clamp(1.0 - limit, 1.0 + limit))
 }

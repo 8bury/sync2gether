@@ -51,7 +51,7 @@ test "proportional speed has hysteresis and large errors need persistence" {
     let c = Controller.new(false)
     assert c.update(10.0, 10.05, false, 0.0) is .None
     for n in 1..10u64 { let _ = c.update(10.0, 10.3, false, n.to_f64() * 50.0) }
-    assert c.update(10.0, 10.3, false, 500.0) is .Speed(speed) && speed >= 1.0 && speed <= 1.02
+    assert c.update(10.0, 10.3, false, 500.0) is .Speed(speed) && speed >= 1.0 && speed <= 1.0 + MAX_SPEED_DEVIATION
     let d = Controller.new(false)
     assert d.update(10.0, 12.0, false, 0.0) is .Speed(_)
     assert seeks_to(d.update(10.0, 12.0, false, 500.0), 12.0)
@@ -115,8 +115,8 @@ test "the browser speed range is wider than the app" {
         if app.update(10.0, 10.5, false, t) is .Speed(s) { speeds[0] = s }
         if web.update(10.0, 10.5, false, t) is .Speed(s) { speeds[1] = s }
     }
-    assert (speeds[0] - 1.02).abs() < 1e-9
-    assert (speeds[1] - 1.05).abs() < 1e-9
+    assert (speeds[0] - 1.0 - MAX_SPEED_DEVIATION).abs() < 1e-9
+    assert (speeds[1] - 1.0 - WEB_MAX_SPEED_DEVIATION).abs() < 1e-9
 }
 
 test "the high round trip covers slow samples but skips a single outlier" {
@@ -134,4 +134,43 @@ test "the high round trip covers slow samples but skips a single outlier" {
         few.sample(t, t + 5.0, t + 5.0, t + (if n == 2 { 450.0 } else { 20.0 }))
     }
     assert few.rtt_high_ms == 450.0
+}
+
+priv struct Drift {
+    under: f64
+    past: f64
+    fastest: f64
+}
+
+priv fn close_drift(drift: f64) -> Drift {
+    let c = Controller.new(false)
+    let out = Drift { under: -1.0, past: 0.0, fastest: 1.0 }
+    let position: f64 = 10.0
+    let target: f64 = 10.0 + drift
+    let speed: f64 = 1.0
+    let now: f64 = 0.0
+    while now <= 30_000.0 {
+        let error = target - position
+        if error < 0.0 { out.past = out.past.max(-error) }
+        if out.under < 0.0 && error.abs() < 0.05 { out.under = now }
+        match c.update(position, target, false, now) {
+            .Speed(wanted) => {
+                speed = wanted
+                out.fastest = out.fastest.max(wanted)
+            }
+            .Seek(_) => assert false,
+            .None => {}
+        }
+        position += 0.020 * speed
+        target += 0.020
+        now += 20.0
+    }
+    out
+}
+
+test "a third of a second of drift closes in fifteen seconds without going past" {
+    let app = close_drift(0.3)
+    assert app.under > 0.0 && app.under < 15_000.0
+    assert app.past <= 0.08
+    assert app.fastest > 1.0 && app.fastest <= 1.0 + MAX_SPEED_DEVIATION
 }

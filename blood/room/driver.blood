@@ -3,6 +3,10 @@ namespace room
 pub const STATUS_FRESH_MS: f64 = 1500.0
 pub const CORRECT_FRESH_MS: f64 = 350.0
 pub const BUFFER_RESUME_SECS: f64 = 3.0
+pub const BUFFER_QUICK_RESUME_SECS: f64 = 2.0
+pub const MOST_PATIENCE: f64 = 4.0
+pub const STOPS_FORGOTTEN_MS: f64 = 60_000.0
+pub const JUMP_LEAST_SECS: f64 = 5.0
 pub const JUMP_RESUME_SECS: f64 = 1.0
 pub const JUMP_RESUME_PACE: f64 = 1.25
 pub const BUFFER_MIN_CLEAR_MS: f64 = 1200.0
@@ -113,6 +117,9 @@ pub struct BufferLatch {
     pub state: LatchState = .Idle
     priv seek_since: Option<f64> = .None
     priv jumped: bool = false
+    priv patience: f64 = 1.0
+    priv held_at: Option<f64> = .None
+    priv place: f64 = 0.0
 }
 
 pub fn BufferLatch.reset(mut latch: BufferLatch) { latch = BufferLatch {} }
@@ -125,23 +132,26 @@ priv fn remaining_secs(p: PlayerStatus) -> f64 {
     if p.duration > 0.0 { (p.duration - p.position - 0.5).max(0.0) } else { BUFFER_RESUME_SECS }
 }
 
-priv fn recovered(p: PlayerStatus, hint: BufferHint, waited: f64) -> bool {
+priv fn recovered(p: PlayerStatus, hint: BufferHint, waited: f64, patience: f64) -> bool {
     let ahead = (p.cache_time - p.position).max(0.0)
-    let target = BUFFER_RESUME_SECS.min(remaining_secs(p).max(0.5))
+    let left = remaining_secs(p).max(0.5)
+    let quick = BUFFER_QUICK_RESUME_SECS.min(left)
+    let clear_wait = BUFFER_STREAM_CLEAR_WAIT_MS * patience
+    let longest_wait = BUFFER_MAX_RECOVERY_MS.max(clear_wait)
     if hint.web_mode {
         let near_end = p.duration > 0.0 && p.position + 1.0 >= p.duration
         return near_end
-            || ahead >= target.min(2.0)
-            || (waited >= BUFFER_STREAM_CLEAR_WAIT_MS && ahead > BUFFER_MIN_AHEAD_SECS)
-            || waited >= BUFFER_MAX_RECOVERY_MS
+            || ahead >= (BUFFER_QUICK_RESUME_SECS * patience).min(left)
+            || (waited >= clear_wait && ahead > BUFFER_MIN_AHEAD_SECS)
+            || waited >= longest_wait
     }
     if hint.stream_active {
-        if cached(hint, p, target) { return true }
+        if cached(hint, p, (BUFFER_RESUME_SECS * patience).min(left)) { return true }
         if hint.stream_reconnecting { return false }
         let some_ahead = hint.buffered_ahead_bytes > 0 || ahead > BUFFER_MIN_AHEAD_SECS
-        return (waited >= BUFFER_STREAM_CLEAR_WAIT_MS && some_ahead) || waited >= BUFFER_MAX_RECOVERY_MS
+        return (waited >= clear_wait && some_ahead) || waited >= longest_wait
     }
-    ahead >= target.min(2.0) || waited >= BUFFER_MIN_CLEAR_MS
+    ahead >= quick || waited >= BUFFER_MIN_CLEAR_MS
 }
 
 priv fn lands_well(p: PlayerStatus, hint: BufferHint, waited: f64) -> bool {
@@ -149,7 +159,21 @@ priv fn lands_well(p: PlayerStatus, hint: BufferHint, waited: f64) -> bool {
     !hint.stream_reconnecting && ahead >= JUMP_RESUME_SECS && ahead >= waited / 1000.0 * JUMP_RESUME_PACE
 }
 
+priv fn stop(mut latch: BufferLatch, now: f64) {
+    let again = latch.held_at is .Some(at) && now - at < STOPS_FORGOTTEN_MS * latch.patience
+    latch.patience = if again { (latch.patience * 2.0).min(MOST_PATIENCE) } else { 1.0 }
+}
+
+priv fn watch_place(mut latch: BufferLatch, position: f64) {
+    if (position - latch.place).abs() >= JUMP_LEAST_SECS {
+        latch.held_at = .None
+        latch.patience = 1.0
+    }
+    latch.place = position
+}
+
 pub fn BufferLatch.update(mut latch: BufferLatch, p: PlayerStatus, hint: BufferHint, wants_play: bool, now: f64) -> bool {
+    watch_place(mut latch, p.position)
     latch.seek_since = if p.loaded && p.seeking { .Some(latch.seek_since ?? now) } else { .None }
     let seek_stalled = wants_play && now - (latch.seek_since ?? now) >= SEEK_STALL_MS
     let stream_stalled = hint.stream_active
@@ -159,16 +183,19 @@ pub fn BufferLatch.update(mut latch: BufferLatch, p: PlayerStatus, hint: BufferH
     if !p.loaded || p.ended || (hint.stream_errored && !p.buffering) {
         latch.state = .Idle
     } else if starved || seek_stalled {
+        if latch.state is .Idle { stop(mut latch, now) }
         latch.jumped = !starved && (latch.jumped || latch.state is .Idle)
         latch.state = .Active
     } else {
         if latch.state is .Active { latch.state = .Recovering(now) }
         if latch.state is .Recovering(cleared_at) {
             let waited = now - cleared_at
-            if (latch.jumped && lands_well(p, hint, waited)) || recovered(p, hint, waited) { latch.state = .Idle }
+            if (latch.jumped && lands_well(p, hint, waited)) || recovered(p, hint, waited, latch.patience) { latch.state = .Idle }
         }
     }
-    !(latch.state is .Idle)
+    let held = !(latch.state is .Idle)
+    if held { latch.held_at = .Some(now) }
+    held
 }
 
 pub struct WatchingTracker {

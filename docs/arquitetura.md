@@ -332,7 +332,10 @@ Espera de buffer: cada lado mantém uma trava (`BufferLatch`) que fica ativa
 enquanto o player está realmente parado por falta de dados e só libera quando
 há folga suficiente (3 s de cache demultiplexado, lidos do `demuxer-cache-time`
 do libmpv, ou os tempos mínimos de cada modo). Depois de um salto demorado, 1 s
-basta se o filme estiver chegando pelo menos 25% mais rápido do que toca. Um
+basta se o filme estiver chegando pelo menos 25% mais rápido do que toca. Quando
+a pessoa para de novo pouco depois, a folga pedida dobra, até quatro vezes: numa
+conexão mais lenta do que o filme, são menos interrupções em vez de uma a cada
+poucos segundos. Um salto ou um bom tempo sem parar volta ao começo. Um
 seek do próprio player não conta como buffer, mesmo que o player
 informe buffer durante o seek; só um seek que fica sem resolver por mais de
 1,5 s enquanto a sala quer tocar (sala tocando, em espera de buffer ou em uma

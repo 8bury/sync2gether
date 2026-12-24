@@ -98,6 +98,52 @@ test "a long seek that lands on a fast link does not wait for a big reserve" {
     assert !starved.update(PlayerStatus { cache_time: 103.0, ..landed }, hint, true, 2000.0)
 }
 
+priv fn reserve_after_stop(mut latch: BufferLatch, hint: BufferHint, position: f64, now: f64) -> f64 {
+    let dry = PlayerStatus { buffering: true, cache_time: position, ..status_at(now, position, true) }
+    assert latch.update(dry, hint, true, now)
+    for step in 1..=400 {
+        let ahead = step.to_f64() / 10.0
+        let filling = PlayerStatus { buffering: false, cache_time: position + ahead, ..dry }
+        if !latch.update(filling, hint, true, now + step.to_f64()) { return ahead }
+    }
+    std.f64.INFINITY
+}
+
+test "each stop soon after another waits for twice as much film" {
+    for hint in [BufferHint { stream_active: true, buffered_secs: .Some(0.0) }, BufferHint { web_mode: true }] {
+        let first = if hint.web_mode { BUFFER_QUICK_RESUME_SECS } else { BUFFER_RESUME_SECS }
+        let latch = BufferLatch {}
+        assert reserve_after_stop(mut latch, hint, 100.0, 0.0) == first
+        assert reserve_after_stop(mut latch, hint, 104.0, 20_000.0) == first * 2.0
+        assert reserve_after_stop(mut latch, hint, 108.0, 60_000.0) == first * 4.0
+        assert reserve_after_stop(mut latch, hint, 112.0, 200_000.0) == first * 4.0
+        assert reserve_after_stop(mut latch, hint, 116.0, 430_000.0) == first * 4.0
+        assert reserve_after_stop(mut latch, hint, 900.0, 440_000.0) == first
+        assert reserve_after_stop(mut latch, hint, 904.0, 450_000.0) == first * 2.0
+        assert reserve_after_stop(mut latch, hint, 908.0, 900_000.0) == first
+    }
+}
+
+test "a stop does not wait for more film than there is left, nor for ever" {
+    let hint = BufferHint { stream_active: true, buffered_secs: .Some(0.0) }
+    let latch = BufferLatch {}
+    let ending = PlayerStatus { duration: 113.5, cache_time: 104.0, ..status_at(0.0, 104.0, true) }
+    let _ = reserve_after_stop(mut latch, hint, 100.0, 0.0)
+    let _ = reserve_after_stop(mut latch, hint, 102.0, 10_000.0)
+    assert latch.update(PlayerStatus { buffering: true, ..ending }, hint, true, 20_000.0)
+    assert latch.update(PlayerStatus { cache_time: 112.5, ..ending }, hint, true, 20_100.0)
+    assert !latch.update(PlayerStatus { cache_time: 113.0, ..ending }, hint, true, 20_200.0)
+
+    let slow = BufferLatch {}
+    let _ = reserve_after_stop(mut slow, hint, 100.0, 0.0)
+    let _ = reserve_after_stop(mut slow, hint, 102.0, 10_000.0)
+    let thin = PlayerStatus { cache_time: 105.0, ..status_at(0.0, 104.0, true) }
+    assert slow.update(PlayerStatus { buffering: true, ..thin }, hint, true, 20_000.0)
+    assert slow.update(thin, hint, true, 20_100.0)
+    assert slow.update(thin, hint, true, 20_100.0 + BUFFER_STREAM_CLEAR_WAIT_MS * 4.0 - 1.0)
+    assert !slow.update(thin, hint, true, 20_100.0 + BUFFER_STREAM_CLEAR_WAIT_MS * 4.0)
+}
+
 test "a stream reconnect with minutes buffered is not a stall" {
     let hint = BufferHint { stream_active: true, stream_reconnecting: true, buffered_secs: .Some(0.0), fallback_bytes: 512 * 1024 }
     let player = PlayerStatus { cache_time: 160.0, ..status_at(0.0, 100.0, false) }

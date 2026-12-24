@@ -42,6 +42,7 @@ const KEY_SEEK_REPEAT_MS = 250;
 const PENDING_SEEK_MS = 800;
 const LAST_SECOND = 1;
 const DBLCLICK_MS = 250;
+const DBLCLICK_UNDO_MS = 700;
 
 const app = {
   role: "guest",
@@ -86,6 +87,7 @@ const app = {
   lastKeySeekAt: 0,
   pendingSeek: null,
   clickTimer: null,
+  clickUndo: null,
   lastVideoPointerType: "mouse",
   touchControlsWereVisible: false,
   mediaSessionTitle: null,
@@ -1688,30 +1690,41 @@ function toggleMute() {
 }
 
 function togglePlay() {
-  if (!live(app.view)) return;
+  if (!live(app.view)) return null;
   noteActivity();
   const cancelling = app.view.preparing || app.view.scheduled || app.view.waiting_buffer;
   const localPaused = localVideoPaused(app.view);
   if (cancelling) {
     dispatch((s) => s.pause(now()));
-    return;
+    return null;
   }
   if (app.view.playing) {
     if (localPaused) {
       $("unlock").hidden = true;
       player.resume();
-    } else {
-      dispatch((s) => s.pause(now()));
+      return null;
     }
-    return;
+    dispatch((s) => s.pause(now()));
+    return "pause";
   }
   if (!localPaused) {
     player.run({ kind: "pause", paused: true });
     dispatch((s) => s.pause(now()));
-    return;
+    return "pause";
   }
   player.unlock();
   dispatch((s) => s.play(now()));
+  return "play";
+}
+
+function undoLastVideoClick() {
+  const last = app.clickUndo;
+  app.clickUndo = null;
+  if (!last || now() - last.at >= DBLCLICK_UNDO_MS) return;
+  if (!live(app.view)) return;
+  const at = now();
+  if (last.act === "play") dispatch((s) => s.pause(at));
+  else dispatch((s) => s.play(at));
 }
 
 function seekBy(delta) {
@@ -1915,13 +1928,15 @@ export function bindEvents() {
     cancelVideoClick();
     app.clickTimer = setTimeout(() => {
       app.clickTimer = null;
-      togglePlay();
+      const act = togglePlay();
+      app.clickUndo = act ? { act, at: now() } : null;
     }, DBLCLICK_MS);
   });
   $("video").addEventListener("dblclick", () => {
     if (app.lastVideoPointerType === "touch") return;
     cancelVideoClick();
     noteActivity();
+    undoLastVideoClick();
     toggleFullscreen();
   });
 

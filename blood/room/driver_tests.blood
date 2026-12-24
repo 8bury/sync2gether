@@ -71,6 +71,33 @@ test "a seek during playback is not buffering until it stays unresolved" {
     assert quick.update(PlayerStatus { seeking: false, measured_ms: 300.0, ..seeking }, hint, true, 300.0)
 }
 
+test "a long seek that lands on a fast link does not wait for a big reserve" {
+    let hint = BufferHint { stream_active: true, buffered_secs: .Some(0.0) }
+    let seeking = PlayerStatus { seeking: true, cache_time: 100.0, ..status_at(0.0, 100.0, false) }
+    let landed = PlayerStatus { cache_time: 100.4, ..status_at(0.0, 100.0, true) }
+    let fast = BufferLatch {}
+    let _ = fast.update(seeking, hint, true, 0.0)
+    assert fast.update(seeking, hint, true, SEEK_STALL_MS)
+    assert fast.update(landed, hint, true, 1600.0)
+    assert !fast.update(PlayerStatus { cache_time: 101.0, ..landed }, hint, true, 2000.0)
+
+    let slow = BufferLatch {}
+    let _ = slow.update(seeking, hint, true, 0.0)
+    assert slow.update(seeking, hint, true, SEEK_STALL_MS)
+    assert slow.update(landed, hint, true, 1600.0)
+    assert slow.update(PlayerStatus { cache_time: 101.0, ..landed }, hint, true, 2500.0)
+    assert slow.update(PlayerStatus { cache_time: 102.5, ..landed }, hint, true, 4000.0)
+    assert !slow.update(PlayerStatus { cache_time: 103.0, ..landed }, hint, true, 4600.0)
+
+    let starved = BufferLatch {}
+    let empty = PlayerStatus { buffering: true, cache_time: 100.0, ..landed }
+    assert starved.update(empty, hint, true, 0.0)
+    assert starved.update(seeking, hint, true, 100.0)
+    assert starved.update(seeking, hint, true, 100.0 + SEEK_STALL_MS)
+    assert starved.update(PlayerStatus { cache_time: 101.5, ..landed }, hint, true, 1700.0)
+    assert !starved.update(PlayerStatus { cache_time: 103.0, ..landed }, hint, true, 2000.0)
+}
+
 test "a stream reconnect with minutes buffered is not a stall" {
     let hint = BufferHint { stream_active: true, stream_reconnecting: true, buffered_secs: .Some(0.0), fallback_bytes: 512 * 1024 }
     let player = PlayerStatus { cache_time: 160.0, ..status_at(0.0, 100.0, false) }

@@ -151,10 +151,12 @@ async function namespaceUsage(dir) {
   return { lastUsed: lastUsed || newest, bytes: bytes || total };
 }
 
-const dropOpfsNamespace = (base, name) => withFreeLock(name, async () => {
+const removeOpfsNamespace = async (base, name) => {
   await base.removeEntry(name, { recursive: true });
   return true;
-});
+};
+
+const dropOpfsNamespace = (base, name) => withFreeLock(name, () => removeOpfsNamespace(base, name));
 
 async function idbNamespaces(db) {
   try {
@@ -244,21 +246,24 @@ async function evictOtherNamespaces(namespace, needed) {
 export async function purgeNamespace(namespace) {
   if (!namespace) return;
   const name = namespaceName(namespace);
-  try {
-    const opfs = await opfsNamespaces();
-    if (opfs && opfs.list.some((item) => item.name === name)) {
-      await dropOpfsNamespace(opfs.base, name);
-    }
-  } catch {}
-  if (idbSupported()) {
-    let db = null;
+  await withFreeLock(name, async () => {
     try {
-      db = await openDatabase();
-      await dropIdbNamespace(db, name);
-    } catch {} finally {
-      try { db?.close(); } catch {}
+      const opfs = await opfsNamespaces();
+      if (opfs && opfs.list.some((item) => item.name === name)) {
+        await removeOpfsNamespace(opfs.base, name);
+      }
+    } catch {}
+    if (idbSupported()) {
+      let db = null;
+      try {
+        db = await openDatabase();
+        await dropIdbNamespace(db, name);
+      } catch {} finally {
+        try { db?.close(); } catch {}
+      }
     }
-  }
+    return true;
+  });
 }
 
 export async function sweepStaleCaches() {
@@ -366,8 +371,10 @@ export class SegmentStore {
   }
 
   async openIdb() {
+    await this.acquireLock(this.namespace);
     const db = await openDatabase();
     if (this.closed) {
+      this.unlock();
       try { db.close(); } catch {}
       return false;
     }
@@ -783,12 +790,15 @@ export class SegmentStore {
     const { kind, base, db, namespace } = this;
     this.clearState();
     this.db = null;
-    if (kind === "opfs" && base) {
-      try { await base.removeEntry(namespace, { recursive: true }); } catch {}
-    } else if (kind === "idb" && db) {
-      await dropIdbNamespace(db, namespace);
-    }
-    if (db) { try { db.close(); } catch {} }
     this.unlock();
+    await withFreeLock(namespace, async () => {
+      if (kind === "opfs" && base) {
+        try { await base.removeEntry(namespace, { recursive: true }); } catch {}
+      } else if (kind === "idb" && db) {
+        await dropIdbNamespace(db, namespace);
+      }
+      return true;
+    });
+    if (db) { try { db.close(); } catch {} }
   }
 }

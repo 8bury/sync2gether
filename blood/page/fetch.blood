@@ -1,8 +1,9 @@
 namespace page
 
 pub const READ_WINDOW: u64 = 2 * 1024 * 1024
-priv const MAX_RETRIES: u64 = 3
+priv const MAX_RETRIES: u64 = 4
 priv const MIN_CHUNKS: u64 = 8
+priv const MAX_CANCELLED: u64 = 8
 
 @derive(Copy, Eq, Show)
 pub enum FetchError {
@@ -45,6 +46,8 @@ pub struct Fetcher {
     priv budget: u64
     priv ahead: u64
     priv in_flight: Vec<u64>
+    priv cancelled: Vec<u64>
+    priv speeds: Vec<f64>
     priv needed: Vec<u64>
     priv verified: Vec<u32>
     priv table_failures: u64
@@ -71,6 +74,8 @@ pub fn Fetcher.new(file_size: u64, chunk_size: u32, digest: str, budget_bytes: u
         budget,
         ahead: std.num.max(budget / 2, 4),
         in_flight: [],
+        cancelled: [],
+        speeds: [],
         needed: [],
         verified: [],
         table_failures: 0,
@@ -90,6 +95,16 @@ pub fn Fetcher.file_size(f: Fetcher) -> u64 { f.file_size }
 pub fn Fetcher.received_bytes(f: Fetcher) -> u64 { f.received }
 
 pub fn Fetcher.take_requests(mut f: Fetcher) -> Vec<room.data.Request> { std.mem.take(mut f.outgoing) }
+
+pub fn Fetcher.set_speeds(mut f: Fetcher, speeds: Vec<u64>) {
+    f.speeds.clear()
+    for speed in speeds { f.speeds.push(speed.to_f64()) }
+    f.schedule()
+}
+
+priv fn Fetcher.most_in_flight(f: Fetcher) -> u64 {
+    room.pace.pipeline(f.speeds, f.chunk_size.to_u32())
+}
 
 pub fn Fetcher.table(f: Fetcher) -> Option<Vec<u8>> { if f.ready() { .Some(f.table.clone()) } else { .None } }
 
@@ -157,6 +172,7 @@ pub fn Fetcher.in_flight(f: Fetcher) -> Vec<u32> { f.in_flight.map { each => eac
 
 pub fn Fetcher.fail_in_flight(mut f: Fetcher, index: u64) {
     f.settle(index)
+    f.cancelled.retain { each => each != index }
     if index < f.slots.len() { f.need(index) }
 }
 
@@ -189,6 +205,7 @@ pub fn Fetcher.missing_on_disk(f: Fetcher, start: u64, end_inclusive: u64) -> Op
 pub fn Fetcher.reset_transport(mut f: Fetcher) {
     f.assembly = .None
     f.in_flight.clear()
+    f.cancelled.clear()
     f.outgoing.clear()
     if f.hashes.is_none() { f.outgoing.push(.HashTable) }
     f.schedule()
@@ -249,10 +266,16 @@ priv fn Fetcher.table_fragment(mut f: Fetcher, fragment: room.data.Fragment) {
 }
 
 priv fn Fetcher.chunk_fragment(mut f: Fetcher, index: u64, fragment: room.data.Fragment) {
-    if !f.in_flight.contains(index) { return }
+    if !f.wait(index) { return }
     if !fragment.ok {
+        f.cancelled.retain { each => each != index }
         f.in_flight.retain { each => each != index }
-        f.error = .Some(.Unreadable)
+        f.slots[index].failures += 1
+        if f.slots[index].failures >= MAX_RETRIES {
+            f.error = .Some(.Unreadable)
+        } else {
+            f.need(index)
+        }
         return
     }
     if fragment.offset == 0 {
@@ -263,6 +286,7 @@ priv fn Fetcher.chunk_fragment(mut f: Fetcher, index: u64, fragment: room.data.F
     match move f.push(fragment, f.chunk_len(index)) {
         .Done(data) => {
             f.in_flight.retain { each => each != index }
+            f.cancelled.retain { each => each != index }
             f.received += data.len()
             if data.len() == f.chunk_len(index) && f.matches(index, data) == .Some(true) {
                 f.slots[index].failures = 0
@@ -280,6 +304,7 @@ priv fn Fetcher.chunk_fragment(mut f: Fetcher, index: u64, fragment: room.data.F
 
 priv fn Fetcher.retry(mut f: Fetcher, index: u64) {
     f.in_flight.retain { each => each != index }
+    f.cancelled.retain { each => each != index }
     f.slots[index].failures += 1
     if f.slots[index].failures >= MAX_RETRIES { f.error = .Some(.Corrupted) } else { f.need(index) }
 }
@@ -346,9 +371,11 @@ pub fn Fetcher.read(mut f: Fetcher, start: u64, end_inclusive: u64) -> Option<Ve
 
 priv fn Fetcher.need(mut f: Fetcher, index: u64) {
     if !f.needed.contains(index) { let _ = try f.needed.insert(0, index) }
-    let useful = f.in_flight.any { each => each >= index && each <= index + MAX_IN_FLIGHT }
-    if !f.in_flight.is_empty() && !useful {
+    f.cancelled.retain { each => each != index }
+    let flights = f.in_flight.map { each => each.to_u32() }
+    if room.pace.must_jump(flights, .Some(index.to_u32())) {
         f.outgoing.push(.Cancel)
+        f.keep_cancelled()
         f.in_flight.clear()
         f.assembly = .None
     }
@@ -357,7 +384,7 @@ priv fn Fetcher.need(mut f: Fetcher, index: u64) {
 
 priv fn Fetcher.wants(f: Fetcher, index: u64) -> bool {
     let slot = f.slots[index]
-    slot.data.is_none() && !slot.on_disk && slot.failures < MAX_RETRIES && !f.in_flight.contains(index)
+    slot.data.is_none() && !slot.on_disk && slot.failures < MAX_RETRIES && !f.wait(index)
 }
 
 priv fn Fetcher.next(f: Fetcher) -> Option<u64> {
@@ -372,12 +399,35 @@ priv fn Fetcher.next(f: Fetcher) -> Option<u64> {
 
 priv fn Fetcher.schedule(mut f: Fetcher) {
     if !f.ready() { return }
-    while f.in_flight.len() < MAX_IN_FLIGHT {
+    let most = f.most_in_flight()
+    while f.in_flight.len() < most {
         let .Some(index) = f.next() else { break }
         f.needed.retain { each => each != index }
         f.in_flight.push(index)
         f.outgoing.push(.Chunk(index.to_u32()))
     }
+}
+
+priv fn Fetcher.wait(f: Fetcher, index: u64) -> bool {
+    f.in_flight.contains(index) || f.cancelled.contains(index)
+}
+
+priv fn Fetcher.keep_cancelled(mut f: Fetcher) {
+    f.cancelled.clear()
+    for each in f.in_flight {
+        if f.slots[each].data.is_some() { continue }
+        f.cancelled.push(each)
+    }
+    while f.cancelled.len() > MAX_CANCELLED { f.cancelled.drop_front(1) }
+}
+
+pub fn Fetcher.ahead_bytes(f: Fetcher) -> u64 {
+    let total: u64 = 0
+    for i in f.playhead..f.slots.len() {
+        if f.slots[i].data.is_none() && !f.slots[i].on_disk { break }
+        total += f.chunk_len(i)
+    }
+    total
 }
 
 pub fn Fetcher.progress(f: Fetcher, transfer_bps: u64, reconnecting: bool) -> room.StreamProgress {
@@ -391,11 +441,7 @@ pub fn Fetcher.progress(f: Fetcher, transfer_bps: u64, reconnecting: bool) -> ro
         let end = std.num.min((i + 1) * f.chunk_size, f.file_size) * RANGE_BUCKETS / total
         add_range(mut ranges, start, std.num.min(std.num.max(end, start + 1), RANGE_BUCKETS))
     }
-    let ahead: u64 = 0
-    for i in f.playhead..f.slots.len() {
-        if f.slots[i].data.is_none() && !f.slots[i].on_disk { break }
-        ahead += f.chunk_len(i)
-    }
+    let ahead = f.ahead_bytes()
     room.StreamProgress {
         cached_bytes: std.num.min(cached, f.file_size),
         total_bytes: f.file_size,

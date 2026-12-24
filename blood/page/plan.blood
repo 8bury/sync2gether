@@ -33,6 +33,7 @@ pub struct Plan {
     priv prefetch: bool
     priv sampled_bytes: u64
     priv sampled_ms: u64
+    priv skipped: std.Set<u64>
 }
 
 priv fn add_range(mut out: Vec<room.CachedRange>, start: u64, end: u64) {
@@ -60,6 +61,7 @@ pub fn Plan.new(move segments: Vec<room.data.MseSegmentInfo>, budget: u64) -> Pl
         prefetch: true,
         sampled_bytes: 0,
         sampled_ms: 0,
+        skipped: std.Set.new(),
     }
 }
 
@@ -143,11 +145,21 @@ pub fn Plan.forget(mut p: Plan, segment: u64) {
     }
 }
 
+pub fn Plan.skip(mut p: Plan, segment: u64) {
+    if segment >= p.len() { return }
+    p.failed(segment)
+    p.forget(segment)
+    let _ = p.skipped.insert(segment)
+}
+
+pub fn Plan.is_skipped(p: Plan, segment: u64) -> bool { p.skipped.contains(segment) }
+
 pub fn Plan.switch_track(mut p: Plan) {
     p.stored = Vec.filled(p.len(), .None)
     p.count = 0
     p.bytes = 0
     p.in_flight.clear()
+    p.skipped = std.Set.new()
     p.sampled_bytes = 0
     p.sampled_ms = 0
 }
@@ -157,7 +169,7 @@ pub fn Plan.set_budget(mut p: Plan, budget: u64) -> Vec<u32> {
     p.evict()
 }
 
-pub fn Plan.complete(p: Plan) -> bool { p.count == p.len() }
+pub fn Plan.complete(p: Plan) -> bool { p.count + p.skipped.len() >= p.len() }
 
 pub fn Plan.wait_seconds(p: Plan, position: f64, transfer_bps: u64) -> Option<f64> {
     let missing: u64 = 0
@@ -167,6 +179,7 @@ pub fn Plan.wait_seconds(p: Plan, position: f64, transfer_bps: u64) -> Option<f6
         match p.stored[i] {
             .Some(size) => ahead += size,
             .None => {
+                if p.skipped.contains(i) { continue }
                 missing += 1
                 bytes += p.estimate(i) ?? 0
             },
@@ -193,28 +206,34 @@ priv fn share(total: u64, part: u64, whole: u64) -> u64 {
 
 pub fn Plan.progress(p: Plan, total_bytes: u64, transfer_bps: u64, reconnecting: bool) -> room.StreamProgress {
     let stored_ms: u64 = 0
+    let stored_bytes: u64 = 0
     let ranges: Vec<room.CachedRange> = []
     for i in 0..p.len() {
-        if p.stored[i].is_none() { continue }
+        if p.stored[i] is .None { continue }
         let info = p.segments[i]
         let length = info.duration_ms.to_u64()
         stored_ms += length
+        stored_bytes += p.stored[i] ?? 0
         let start = std.num.min(info.start_ms * RANGE_BUCKETS / p.total_ms, 999)
         let end = ((info.start_ms + length) * RANGE_BUCKETS + p.total_ms - 1) / p.total_ms
         add_range(mut ranges, start, std.num.min(std.num.max(end, start + 1), RANGE_BUCKETS))
     }
     let ahead_ms: u64 = 0
+    let ahead_bytes: u64 = 0
     let next = p.playhead
     while p.is_stored(next) {
         ahead_ms += p.length(next)
+        ahead_bytes += p.stored[next] ?? 0
         next += 1
     }
+    let cached = if stored_bytes > 0 { std.num.min(stored_bytes, total_bytes) } else { share(total_bytes, stored_ms, p.total_ms) }
+    let ahead = if ahead_bytes > 0 { std.num.min(ahead_bytes, total_bytes) } else { share(total_bytes, ahead_ms, p.total_ms) }
     room.StreamProgress {
-        cached_bytes: share(total_bytes, stored_ms, p.total_ms),
+        cached_bytes: cached,
         total_bytes,
         transfer_bps,
         link_bps: .None,
-        buffered_ahead_bytes: share(total_bytes, ahead_ms, p.total_ms),
+        buffered_ahead_bytes: ahead,
         reconnecting,
         complete: p.complete(),
         cached_ranges: move ranges,
@@ -228,14 +247,23 @@ priv fn Plan.estimate(p: Plan, segment: u64) -> Option<u64> {
     .Some(std.num.max(scale(p.sampled_bytes, p.length(segment), p.sampled_ms), 1))
 }
 
-priv fn Plan.is_missing(p: Plan, segment: u64) -> bool { p.stored[segment].is_none() && !p.in_flight.contains(segment) }
+priv fn Plan.is_missing(p: Plan, segment: u64) -> bool {
+    p.stored[segment].is_none() && !p.in_flight.contains(segment) && !p.skipped.contains(segment)
+}
 
 priv fn Plan.need_end(p: Plan) -> u64 { std.num.min(p.playhead + NEED_AHEAD, p.len()) }
 
 priv fn Plan.floor(p: Plan) -> u64 { p.playhead.saturating_sub(KEEP_BEHIND) }
 
+priv fn Plan.held(p: Plan, from: u64) -> u64 {
+    let total: u64 = 0
+    for i in from..p.len() { total += p.stored[i] ?? 0 }
+    total
+}
+
 priv fn Plan.fits(p: Plan, held: u64, segment: u64) -> Option<u64> {
-    let total = held.saturating_add(p.estimate(segment)?)
+    let .Some(size) = p.estimate(segment) else { return .Some(segment) }
+    let total = held.saturating_add(size)
     for each in p.in_flight { total = total.saturating_add(p.estimate(each) ?? 0) }
     if total <= p.budget { .Some(segment) } else { .None }
 }
@@ -243,14 +271,14 @@ priv fn Plan.fits(p: Plan, held: u64, segment: u64) -> Option<u64> {
 priv fn Plan.candidate(p: Plan) -> Option<u64> {
     let need_end = p.need_end()
     for i in p.playhead..need_end {
-        if p.is_missing(i) { return .Some(i) }
+        if !p.is_missing(i) { continue }
+        if i <= p.playhead + 1 { return .Some(i) }
+        if p.fits(p.held(p.floor()), i) is .Some(_) { return .Some(i) }
     }
     if !p.prefetch { return .None }
     for i in need_end..p.len() {
         if !p.is_missing(i) { continue }
-        let kept: u64 = 0
-        for j in p.floor()..p.len() { kept += p.stored[j] ?? 0 }
-        return p.fits(kept, i)
+        return p.fits(p.held(p.floor()), i)
     }
     let i = p.playhead
     while i > 0 {

@@ -111,6 +111,46 @@ test "segments needed now are fetched even without room" {
     assert huge.stored_count() == 2 && huge.is_stored(0) && huge.is_stored(1)
 }
 
+test "a tight budget is respected inside the window that is needed" {
+    let p = plan(40, 0)?
+    let _ = p.received(0, 20 * SEGMENT)
+    p.set_playhead(40.0)
+    let asked = p.next_requests()
+    assert asked == [10, 11]
+    for i in asked { let _ = p.received(i.to_u64(), 20 * SEGMENT) }
+    assert p.stored_bytes() == 40 * SEGMENT
+    assert p.is_stored(10) && p.is_stored(11)
+    for _ in 0..20u64 { assert p.next_requests().is_empty() }
+}
+
+test "a segment that cannot be prepared becomes a hole" {
+    let p = plan(20, std.u64.MAX)?
+    let _ = p.received(1, SEGMENT)
+    p.skip(0)
+    assert p.is_skipped(0) && !p.is_skipped(1)
+    assert p.next_requests() == [2, 3, 4]
+    assert p.wait_seconds(0.0, 16_000_000) == .Some(0.0)
+    p.skip(2)
+    p.skip(3)
+    assert p.complete() == false
+    for i in 2..20u64 { if !p.is_stored(i) { p.skip(i) } }
+    assert p.complete()
+    p.switch_track()
+    assert !p.is_skipped(0) && p.next_requests() == [0, 1, 2]
+}
+
+test "the bytes already stored are the ones reported" {
+    let p = plan(100, std.u64.MAX)?
+    let _ = p.received(0, 3_000_000)
+    let _ = p.received(1, 1_000_000)
+    let progress = p.progress(9_000_000, 0, false)
+    assert progress.cached_bytes == 4_000_000
+    assert progress.buffered_ahead_bytes == 4_000_000
+    p.set_playhead(8.0)
+    let later = p.progress(9_000_000, 0, false)
+    assert later.cached_bytes == 4_000_000 && later.buffered_ahead_bytes == 0
+}
+
 test "shrinking the budget drops what was watched first" {
     let p = plan(100, std.u64.MAX)?
     let _ = deliver(mut p)
@@ -229,7 +269,7 @@ test "reads wait for checked chunks and return exact ranges" {
 
 test "a far seek cancels what was coming" {
     let s = source(CHUNK * 40)
-    let f = fetcher(s, 16)
+    let f = fetcher(s, 64)
     answer(mut f, s, .None)
     assert f.read(0, 10).is_none()
     answer(mut f, s, .None)
@@ -261,6 +301,34 @@ test "damaged chunks and tables are retried and then given up" {
     }
 }
 
+test "a read the host could not do is retried and only then gives up" {
+    let s = source(CHUNK * 20)
+    let f = fetcher(s, 16)
+    assert f.set_table(s.table)
+    let failed = false
+    for attempt in 1..=MAX_RETRIES {
+        let _ = f.take_requests()
+        f.on_message(room.data.failure(.Chunk(0)))
+        assert f.slots[0].failures == attempt
+        let late = f.error() == .Some(.Unreadable)
+        assert late == (attempt == MAX_RETRIES)
+        failed = late
+    }
+    assert failed
+}
+
+test "how many blocks travel follows the measured speed" {
+    let s = source(CHUNK * 200)
+    let slow = fetcher(s, 200)
+    assert slow.set_table(s.table)
+    assert slow.take_requests().len() == room.pace.pipeline([], CHUNK.to_u32())
+    let fast = fetcher(s, 200)
+    fast.set_speeds([64_000_000])
+    assert fast.set_table(s.table)
+    assert fast.take_requests().len() == room.pace.pipeline([64_000_000.0], CHUNK.to_u32())
+    assert room.pace.pipeline([64_000_000.0], CHUNK.to_u32()) > room.pace.pipeline([], CHUNK.to_u32())
+}
+
 test "a chunk size of zero is harmless" {
     let f = Fetcher.new(4096, 0, std.text.repeat("0", 64), 0)
     assert f.read(0, 10).is_none()
@@ -280,15 +348,27 @@ test "a probe at the end keeps the playback window" {
     assert f.playhead == 5
 }
 
+test "the bytes stored in a row from the last read are counted" {
+    let s = source(CHUNK * 20)
+    let f = fetcher(s, 16)
+    assert f.ahead_bytes() == 0
+    for _ in 0..4u64 { answer(mut f, s, .None) }
+    assert f.read(0, 10).is_some()
+    let ahead = f.ahead_bytes()
+    assert ahead > 0 && ahead == f.progress(0, false).buffered_ahead_bytes
+    let _ = f.read(CHUNK * 5, CHUNK * 5 + 10)
+    assert f.ahead_bytes() == ahead - CHUNK * 5
+}
+
 test "chunks saved to disk are not downloaded again" {
     let s = source(CHUNK * 20 + 7)
-    let f = fetcher(s, 8)
-    assert f.set_table(s.table) && f.ready()
-    assert f.table() == .Some(s.table)
-    assert !f.take_requests().contains(room.data.Request.HashTable)
+    let f = fetcher(s, 16)
     f.mark_on_disk([0, 1, 2, 999])
     assert f.is_on_disk(2) && !f.is_on_disk(999)
+    assert f.set_table(s.table) && f.ready()
+    assert f.table() == .Some(s.table)
     let asked = f.take_requests()
+    assert !asked.contains(room.data.Request.HashTable)
     assert !asked.contains(room.data.Request.Chunk(0)) && asked.contains(room.data.Request.Chunk(3))
     assert f.read(0, 10).is_none()
     assert !f.take_requests().contains(room.data.Request.Chunk(0))
@@ -306,7 +386,7 @@ test "chunks saved to disk are not downloaded again" {
 
 test "checked and moving chunks are reported to the page" {
     let s = source(CHUNK * 20)
-    let f = fetcher(s, 16)
+    let f = fetcher(s, 64)
     answer(mut f, s, .None)
     answer(mut f, s, .None)
     assert f.take_verified().contains(0)

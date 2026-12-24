@@ -11,7 +11,8 @@ pub fn over(v: desk.View) -> bool {
 priv fn stopped_at_the_end(v: desk.View) -> bool {
     let p = v.player.status
     let moving = v.preparing || v.scheduled || v.waiting_buffer
-    v.in_room() && v.paused_by.is_none() && !moving && p.duration > 0.0 && p.position + room.END_SLACK >= p.duration
+    let host_ended = v.role == desk.Role.Guest && v.peer_ended
+    v.in_room() && v.paused_by.is_none() && !moving && (host_ended || (p.duration > 0.0 && p.position + room.END_SLACK >= p.duration))
 }
 
 priv fn holding(v: desk.View) -> Centre {

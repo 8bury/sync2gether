@@ -102,6 +102,7 @@
    "host_blocked": false,
    "host_buffering": false,
    "host_duration": 5400,
+   "host_ended": false,
    "host_file_name": "filme.mkv",
    "host_loading": false,
    "host_media": {
@@ -244,6 +245,7 @@
    "host_blocked": false,
    "host_buffering": false,
    "host_duration": 5400,
+   "host_ended": false,
    "host_file_name": "filme.mkv",
    "host_loading": false,
    "host_media": {
@@ -386,6 +388,7 @@
    "host_blocked": false,
    "host_buffering": false,
    "host_duration": 5400,
+   "host_ended": false,
    "host_file_name": "filme.mkv",
    "host_loading": false,
    "host_media": {
@@ -528,6 +531,7 @@
    "host_blocked": false,
    "host_buffering": false,
    "host_duration": 5400,
+   "host_ended": false,
    "host_file_name": "filme.mkv",
    "host_loading": false,
    "host_media": {
@@ -719,6 +723,7 @@
    "host_blocked": false,
    "host_buffering": false,
    "host_duration": 5400,
+   "host_ended": false,
    "host_file_name": "filme.mkv",
    "host_loading": false,
    "host_media": {
@@ -861,6 +866,7 @@
    "host_blocked": false,
    "host_buffering": false,
    "host_duration": 5400,
+   "host_ended": false,
    "host_file_name": "filme.mkv",
    "host_loading": false,
    "host_media": {
@@ -1003,6 +1009,7 @@
    "host_blocked": false,
    "host_buffering": false,
    "host_duration": 5400,
+   "host_ended": false,
    "host_file_name": "filme.mkv",
    "host_loading": false,
    "host_media": {
@@ -1137,6 +1144,7 @@
    "host_blocked": false,
    "host_buffering": false,
    "host_duration": 0,
+   "host_ended": false,
    "host_file_name": null,
    "host_loading": false,
    "host_media": null,

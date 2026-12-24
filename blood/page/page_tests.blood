@@ -586,6 +586,7 @@ test "a request for something already on its way is not queued twice" {
 priv struct FakePlayer {
     position: f64 = 0.0
     paused: bool = true
+    ended: bool = false
     at: f64 = 0.0
     start: Option<(u64, f64)> = .None
     prepared: Option<u64> = .None
@@ -652,6 +653,7 @@ priv fn status(p: FakePlayer, generation: u64, now: f64) -> room.PlayerStatus {
         duration: 5400.0,
         paused: p.paused,
         loaded: true,
+        ended: p.ended,
         cache_time: 5400.0,
     }
 }
@@ -739,6 +741,10 @@ test "two pages enter a room and play together" {
         p.host.control(.Seek(61.5), p.now)
         steps(mut p, 100)
         assert (p.guest_player.position - 61.5).abs() < 0.001
+        assert !p.guest.view().host_ended
+        p.host_player.ended = true
+        steps(mut p, 30)
+        assert p.guest.view().host_ended && p.guest.view().paused
         p.host.leave(p.now)
         let last = p.host.take_accept_output(p.conn)
         p.guest.socket_data(last, p.now)

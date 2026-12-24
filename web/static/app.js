@@ -1570,7 +1570,7 @@ function render(force) {
 function filmOver(view) {
   if (!view.watching || !view.loaded || !view.paused || view.episodes?.next || view.episodes?.switching) return false;
   const moving = view.preparing || view.scheduled || view.waiting_buffer;
-  const stopped = inRoom(view) && !view.paused_by && !moving && view.host_duration > 0 && view.position + LAST_SECOND >= view.host_duration;
+  const stopped = inRoom(view) && !view.paused_by && !moving && (view.host_ended || (view.host_duration > 0 && view.position + LAST_SECOND >= view.host_duration));
   return player.status().ended || stopped;
 }
 

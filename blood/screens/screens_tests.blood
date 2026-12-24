@@ -796,6 +796,22 @@ test "a room stopped by the end of the film shows the end to someone a moment be
     assert !over(view)
 }
 
+test "the end comes with the host's film, however long the file claims to be" {
+    let view = playing()
+    view.connected = true
+    view.player.status.paused = true
+    view.player.status.position = view.player.status.duration - 3.0
+    view.peer_ended = true
+    assert !over(view)
+    view.role = .Guest
+    assert over(view)
+    view.waiting_buffer = true
+    assert !over(view)
+    view.waiting_buffer = false
+    view.paused_by = .Some(room.Side.Guest)
+    assert !over(view)
+}
+
 test "a finished film is not a blocked player" {
     let view = playing()
     view.player.status.blocked = true

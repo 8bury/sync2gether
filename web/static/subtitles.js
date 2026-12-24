@@ -22,6 +22,8 @@ export class Subtitles {
     this.loadingEmbedded = null;
     this.embeddedTimer = null;
     this.delayMs = 0;
+    this.delays = new Map();
+    this.pendingHost = false;
     this.error = null;
     this.trackEl = null;
     this.trackUrl = null;
@@ -32,6 +34,18 @@ export class Subtitles {
 
   hasAny() {
     return Boolean(this.host || this.local || this.embeddedTracks.length > 0);
+  }
+
+  keepDelay() {
+    const source = this.currentSource();
+    if (!source) return;
+    if (this.delayMs === 0) this.delays.delete(source.name);
+    else this.delays.set(source.name, this.delayMs);
+  }
+
+  adoptDelay() {
+    const source = this.currentSource();
+    this.delayMs = source ? this.delays.get(source.name) || 0 : 0;
   }
 
   isShowing() {
@@ -62,12 +76,14 @@ export class Subtitles {
         throw new Error("Conversor de legenda indisponível.");
       }
       const vtt = parse(bytes);
+      this.keepDelay();
       this.local = { name: file.name, vtt };
       this.active = "local";
       this.activeEmbedded = null;
       this.clearEmbeddedTimer();
       this.loadingEmbedded = null;
-      this.delayMs = 0;
+      this.pendingHost = false;
+      this.adoptDelay();
       this.applyTrack();
       this.hooks.onChange?.();
       return true;
@@ -82,23 +98,28 @@ export class Subtitles {
     this.error = null;
     const same = Boolean(this.host && this.host.name === name && this.host.vtt === vtt);
     if (same) return;
+    this.keepDelay();
     this.host = { name, vtt };
-    if (this.active !== "local") {
+    if (this.active !== "local" || this.pendingHost) {
       this.active = "host";
       this.activeEmbedded = null;
       this.clearEmbeddedTimer();
       this.loadingEmbedded = null;
-      this.delayMs = 0;
+      this.adoptDelay();
     }
+    this.pendingHost = false;
     this.applyTrack();
     this.hooks.onChange?.();
   }
 
   clearHost() {
+    this.keepDelay();
+    const wanted = this.active === "host";
     this.host = null;
-    if (this.active === "host") {
+    if (wanted) {
+      this.pendingHost = true;
       this.active = this.local ? "local" : "off";
-      this.delayMs = 0;
+      this.adoptDelay();
     }
     this.applyTrack();
     this.hooks.onChange?.();
@@ -106,10 +127,11 @@ export class Subtitles {
 
   clearLocal() {
     if (!this.local) return;
+    this.keepDelay();
     this.local = null;
     if (this.active === "local") {
       this.active = this.host ? "host" : "off";
-      this.delayMs = 0;
+      this.adoptDelay();
       this.applyTrack();
     }
     this.hooks.onChange?.();
@@ -130,6 +152,7 @@ export class Subtitles {
   }
 
   clearEmbedded() {
+    this.keepDelay();
     this.embeddedTracks = [];
     this.embeddedVtt.clear();
     this.clearEmbeddedTimer();
@@ -137,7 +160,7 @@ export class Subtitles {
     if (this.active === "embedded") {
       this.active = this.host ? "host" : this.local ? "local" : "off";
       this.activeEmbedded = null;
-      this.delayMs = 0;
+      this.adoptDelay();
       this.applyTrack();
     }
     this.hooks.onChange?.();
@@ -154,15 +177,18 @@ export class Subtitles {
     this.error = null;
     if (!this.embeddedTracks.some((t) => t.index === index)) return;
     if (this.embeddedVtt.has(index)) {
+      this.keepDelay();
       this.clearEmbeddedTimer();
       this.loadingEmbedded = null;
       this.active = "embedded";
       this.activeEmbedded = index;
-      this.delayMs = 0;
+      this.pendingHost = false;
+      this.adoptDelay();
       this.applyTrack();
       this.hooks.onChange?.();
       return;
     }
+    this.keepDelay();
     this.clearEmbeddedTimer();
     this.loadingEmbedded = index;
     this.active = "embedded";
@@ -178,13 +204,15 @@ export class Subtitles {
 
   setEmbeddedVtt(index, name, vtt) {
     this.error = null;
+    this.keepDelay();
     this.embeddedVtt.set(index, { name, vtt });
     if (this.loadingEmbedded === index || (this.active === "embedded" && this.activeEmbedded === index)) {
       this.clearEmbeddedTimer();
       this.loadingEmbedded = null;
       this.active = "embedded";
       this.activeEmbedded = index;
-      this.delayMs = 0;
+      this.pendingHost = false;
+      this.adoptDelay();
       this.applyTrack();
     }
     this.hooks.onChange?.();
@@ -196,8 +224,10 @@ export class Subtitles {
       this.loadingEmbedded = null;
       this.error = "Não foi possível carregar esta legenda embutida.";
       if (this.active === "embedded" && this.activeEmbedded === index) {
+        this.keepDelay();
         this.active = this.host ? "host" : this.local ? "local" : "off";
         this.activeEmbedded = null;
+        this.adoptDelay();
         this.applyTrack();
       }
       this.hooks.onChange?.();
@@ -206,9 +236,11 @@ export class Subtitles {
 
   select(source) {
     this.error = null;
+    this.keepDelay();
     this.clearEmbeddedTimer();
     this.loadingEmbedded = null;
     this.activeEmbedded = null;
+    this.pendingHost = false;
     if (source === "host" && this.host) {
       this.active = "host";
     } else if (source === "local" && this.local) {
@@ -216,6 +248,7 @@ export class Subtitles {
     } else {
       this.active = "off";
     }
+    this.adoptDelay();
     this.applyTrack();
     this.hooks.onChange?.();
   }
@@ -245,6 +278,8 @@ export class Subtitles {
     this.clearEmbeddedTimer();
     this.loadingEmbedded = null;
     this.delayMs = 0;
+    this.delays.clear();
+    this.pendingHost = false;
     this.error = null;
     this.removeTrack();
     this.hooks.onChange?.();

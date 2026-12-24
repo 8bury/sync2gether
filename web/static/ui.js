@@ -59,10 +59,11 @@ export function centreState(view, { stream, over }) {
   return { dim: "paused", title: pausedTitle(view), detail: `em ${formatTime(view.position)}` };
 }
 
-export function bannerState(view, notice, toast) {
+export function bannerState(view, notice, toast, hint) {
   if (view.error) return { text: view.error, kind: "alert" };
   if (view.blocked && !view.buffering) return { text: "A reprodução foi interrompida. Aguardando o player…", kind: "alert" };
-  const text = notice || view.notice || toast;
+  const offline = view.relay_offline ? "Sem contato com o servidor. Tentando de novo…" : null;
+  const text = notice || view.notice || toast || hint || offline;
   return text ? { text, kind: notice ? "alert" : "info" } : null;
 }
 

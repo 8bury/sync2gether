@@ -42,6 +42,11 @@ const KEY_SEEK_REPEAT_MS = 250;
 const PENDING_SEEK_MS = 800;
 const LAST_SECOND = 1;
 const DBLCLICK_MS = 250;
+const DBLCLICK_UNDO_MS = 700;
+const CONNECT_TRYING_MS = 8000;
+const CONNECT_RETRY_MS = 2000;
+const CONNECT_TEXT = "Entrando…";
+const CONNECT_TRYING_TEXT = "Ainda tentando falar com a sala…";
 
 const app = {
   role: "guest",
@@ -73,8 +78,12 @@ const app = {
   resumedFrom: null,
   hostRemux: null,
   hostLocalMse: null,
+  streamNames: new Map(),
   refused: null,
   hostEnded: false,
+  hostHidden: false,
+  connectingSince: null,
+  rememberedText: null,
   lastActivity: 0,
   controlsVisible: true,
   popoverOpen: false,
@@ -85,6 +94,7 @@ const app = {
   lastKeySeekAt: 0,
   pendingSeek: null,
   clickTimer: null,
+  clickUndo: null,
   lastVideoPointerType: "mouse",
   touchControlsWereVisible: false,
   mediaSessionTitle: null,
@@ -137,9 +147,14 @@ const hostStream = new HostStreamController({
     return ok;
   },
   onFail: (id) => {
+    const name = app.streamNames.get(id) || null;
+    app.streamNames.delete(id);
+    setToast(name ? `${name} não recebeu o filme. Peça para usar o próprio arquivo.` : "Um convidado não recebeu o filme. Peça para usar o próprio arquivo.");
     hostCtrl.call((h) => h.stop_stream(id, now()));
+    render(true);
   },
   onOver: (id) => {
+    app.streamNames.delete(id);
     hostCtrl.call((h) => h.stream_over(id, now()));
   },
   onStateChange: () => render(true),
@@ -152,8 +167,14 @@ const hostCtrl = new HostController({
     if (!view.ended) minuteOfHost(view);
     renderHostView(view, false);
   },
-  onStreamOffer: (id, sdp) => hostStream.handleOffer(id, sdp),
-  onStreamStop: (id) => hostStream.handleRemoteStop(id),
+  onStreamOffer: (id, sdp, name) => {
+    app.streamNames.set(id, name || null);
+    hostStream.handleOffer(id, sdp);
+  },
+  onStreamStop: (id) => {
+    app.streamNames.delete(id);
+    hostStream.handleRemoteStop(id);
+  },
   onPersonNews: showPersonNews,
   onTick: () => {
     hostStream.pump();
@@ -424,13 +445,14 @@ function remember() {
   const key = app.guest?.resume_key();
   if (!key) return;
   try {
-    sessionStorage.setItem(
-      STORE,
-      JSON.stringify({ code: app.code, key: hex(key) }),
-    );
+    const text = JSON.stringify({ code: app.code, key: hex(key) });
+    if (text === app.rememberedText) return;
+    app.rememberedText = text;
+    sessionStorage.setItem(STORE, text);
   } catch {}
 }
 function forget() {
+  app.rememberedText = null;
   try { sessionStorage.removeItem(STORE); } catch {}
   try { sessionStorage.removeItem(HASH_STORE); } catch {}
 }
@@ -827,7 +849,13 @@ function pump() {
 
 function connect() {
   closeSocket();
-  const socket = new WebSocket(relayUrl());
+  let socket;
+  try {
+    socket = new WebSocket(relayUrl());
+  } catch {
+    app.connectAt = now() + CONNECT_RETRY_MS;
+    return;
+  }
   socket.binaryType = "arraybuffer";
   app.socket = socket;
   socket.onopen = () => {
@@ -913,6 +941,8 @@ function freshRoom() {
   app.pendingSeek = null;
   app.toast = null;
   app.refused = null;
+  app.hostHidden = false;
+  app.streamNames.clear();
   setNotice(null);
 }
 
@@ -920,7 +950,7 @@ function createRoom(saved) {
   forget();
   closeSocket();
   freshRoom();
-  app.guest = null;
+  closeGuest();
   app.role = "host";
   app.code = null;
   app.wantStream = false;
@@ -936,8 +966,7 @@ function join(code) {
   freshRoom();
   app.stream?.stop();
   app.stream = null;
-  hostCtrl.closeAll();
-  hostCtrl.host = null;
+  hostCtrl.close();
   closeHostMedia();
   setAudioTracks([], null);
   subtitles.clearAll();
@@ -949,6 +978,7 @@ function join(code) {
     askInvite("", String(error && error.message || error));
     return;
   }
+  closeGuest();
   app.guest = guest;
   app.code = code;
   app.everConnected = false;
@@ -957,6 +987,14 @@ function join(code) {
   if (saved && saved.code === code && saved.key) guest.resume_with(unhex(saved.key));
   guest.start(now());
   pump();
+}
+
+function closeGuest() {
+  const guest = app.guest;
+  app.guest = null;
+  if (guest) {
+    try { guest.free(); } catch {}
+  }
 }
 
 function closeHostMedia() {
@@ -997,8 +1035,10 @@ function leave() {
 
 function goHome() {
   closeSocket();
+  app.stream?.stop();
+  app.stream = null;
   freshRoom();
-  app.guest = null;
+  closeGuest();
   app.role = "guest";
   app.view = null;
   app.everConnected = false;
@@ -1082,16 +1122,24 @@ function checkOwnFile(file) {
   }
   const quiet = Boolean(app.stream) || Boolean(app.view?.host_web_stream);
   const report = (done, total) => call((g) => g.set_loading(file.name, done, total));
-  if (quiet) setNotice("Conferindo o seu arquivo. O filme continua.", NOTICE_MS);
+  const checking = (done, total) => `Conferindo o seu arquivo (${Math.floor(100 * done / Math.max(1, total))}%). O filme continua.`;
+  if (quiet) setNotice(checking(0, file.size), 0);
   else report(0, file.size);
   hashFile(file, {
     includeTable: false,
-    progress: (done, total) => { if (!quiet) report(done, total); },
+    progress: (done, total) => {
+      if (quiet) setNotice(checking(done, total), 0);
+      else report(done, total);
+    },
     done: ({ media }) => {
       $("hashing").hidden = true;
+      if (quiet) setNotice(null);
       useOwnFile(file, media);
     },
-    failed: () => { if (!quiet) call((g) => g.set_media(undefined, 0, undefined)); },
+    failed: () => {
+      if (quiet) setNotice(null);
+      else call((g) => g.set_media(undefined, 0, undefined));
+    },
   });
 }
 
@@ -1301,6 +1349,18 @@ function setPlayerMode(active) {
   }
 }
 
+function showConnecting() {
+  app.connectingSince = now();
+  $("connecting-text").textContent = CONNECT_TEXT;
+  $("connecting-back").hidden = false;
+  show("connecting");
+}
+
+function connectingText() {
+  const since = app.connectingSince ?? now();
+  return now() - since >= CONNECT_TRYING_MS ? CONNECT_TRYING_TEXT : CONNECT_TEXT;
+}
+
 export function show(id) {
   for (const section of ["entry", "join", "connecting", "ended", "room"]) {
     $(section).hidden = section !== id;
@@ -1389,10 +1449,15 @@ export function showEnded(title, text) {
 
 function noteActivity() {
   app.lastActivity = now();
+  app.hostHidden = false;
   if (!app.controlsVisible) {
     app.controlsVisible = true;
     document.body.classList.remove("controls-hidden");
   }
+}
+
+function hiddenHint() {
+  return app.hostHidden ? "Esta aba ficou escondida. O filme sai dela: deixe-a à vista para ninguém travar." : null;
 }
 
 function updateControlsVisibility(view) {
@@ -1438,7 +1503,7 @@ function renderHostView(view, force) {
       clearSavedHost();
       hostCtrl.closeAll();
       closeHostMedia();
-      hostCtrl.host = null;
+      hostCtrl.forget();
     }
     if (!$("ended").hidden) return;
     exitFullscreenIfActive();
@@ -1488,6 +1553,7 @@ function render(force) {
   }
   if (!app.everConnected) {
     show("connecting");
+    $("connecting-text").textContent = connectingText();
     return;
   }
   followFilm(view);
@@ -1531,7 +1597,7 @@ export function renderRoom(view, over = filmOver(view)) {
       wantStream: app.wantStream,
       checking: Boolean(app.hashWorker) && (isHost || !app.stream),
       refused: app.refused,
-      notice: app.notice,
+      notice: app.notice || hiddenHint(),
       over,
       invited: app.invited && !copied,
       resumedFrom: app.resumedFrom,
@@ -1555,7 +1621,7 @@ function renderPanel(view, { isHost, film, receiving }) {
 }
 
 function renderBanner(view) {
-  const banner = bannerState(view, app.notice, app.toast);
+  const banner = bannerState(view, app.notice, app.toast, hiddenHint());
   $("video-notice").hidden = !banner;
   $("notice").textContent = banner?.text || "";
   if (!banner) return;
@@ -1681,30 +1747,41 @@ function toggleMute() {
 }
 
 function togglePlay() {
-  if (!live(app.view)) return;
+  if (!live(app.view)) return null;
   noteActivity();
   const cancelling = app.view.preparing || app.view.scheduled || app.view.waiting_buffer;
   const localPaused = localVideoPaused(app.view);
   if (cancelling) {
     dispatch((s) => s.pause(now()));
-    return;
+    return null;
   }
   if (app.view.playing) {
     if (localPaused) {
       $("unlock").hidden = true;
       player.resume();
-    } else {
-      dispatch((s) => s.pause(now()));
+      return null;
     }
-    return;
+    dispatch((s) => s.pause(now()));
+    return "pause";
   }
   if (!localPaused) {
     player.run({ kind: "pause", paused: true });
     dispatch((s) => s.pause(now()));
-    return;
+    return "pause";
   }
   player.unlock();
   dispatch((s) => s.play(now()));
+  return "play";
+}
+
+function undoLastVideoClick() {
+  const last = app.clickUndo;
+  app.clickUndo = null;
+  if (!last || now() - last.at >= DBLCLICK_UNDO_MS) return;
+  if (!live(app.view)) return;
+  const at = now();
+  if (last.act === "play") dispatch((s) => s.pause(at));
+  else dispatch((s) => s.play(at));
 }
 
 function seekBy(delta) {
@@ -1761,14 +1838,18 @@ export function bindEvents() {
   $("choose-other").addEventListener("click", () => openPicker());
   $("got-invite").addEventListener("click", () => askInvite("", ""));
   $("join-back").addEventListener("click", goHome);
+  $("connecting-back").addEventListener("click", goHome);
   for (const id of ["copy-invite", "popover-invite"]) {
     $(id).addEventListener("click", async () => {
       noteActivity();
       const { link } = $(id).dataset;
       if (!link) return;
-      await copyText(link);
-      app.copiedAt = now();
-      app.invited = true;
+      if (await copyText(link)) {
+        app.copiedAt = now();
+        app.invited = true;
+      } else {
+        setNotice(`Não foi possível copiar. Selecione o link: ${link}`, NOTICE_MS);
+      }
       render(true);
     });
   }
@@ -1806,7 +1887,7 @@ export function bindEvents() {
     const code = value.includes("#") ? value.slice(value.indexOf("#") + 1) : value;
     saveName($("entry-name").value);
     player.unlock();
-    show("connecting");
+    showConnecting();
     join(safeDecode(code));
   });
   $("again").addEventListener("click", goHome);
@@ -1908,13 +1989,15 @@ export function bindEvents() {
     cancelVideoClick();
     app.clickTimer = setTimeout(() => {
       app.clickTimer = null;
-      togglePlay();
+      const act = togglePlay();
+      app.clickUndo = act ? { act, at: now() } : null;
     }, DBLCLICK_MS);
   });
   $("video").addEventListener("dblclick", () => {
     if (app.lastVideoPointerType === "touch") return;
     cancelVideoClick();
     noteActivity();
+    undoLastVideoClick();
     toggleFullscreen();
   });
 
@@ -2157,7 +2240,7 @@ export function bindEvents() {
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) {
       if (app.role === "host" && hostStream.active()) {
-        setNotice("Esta aba ficou escondida. O filme sai dela: deixe-a à vista para ninguém travar.", NOTICE_MS);
+        app.hostHidden = true;
         render(true);
       }
       return;
@@ -2219,7 +2302,7 @@ function boot() {
   if (fragment) {
     history.replaceState(null, "", location.pathname + location.search);
     if (remembered()?.code === fragment) {
-      show("connecting");
+      showConnecting();
       join(fragment);
     } else {
       askInvite(fragment, "");
@@ -2233,7 +2316,7 @@ function boot() {
   }
   const saved = remembered();
   if (saved && saved.code) {
-    show("connecting");
+    showConnecting();
     join(saved.code);
     return;
   }

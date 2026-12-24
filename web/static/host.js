@@ -3,6 +3,11 @@ import { now } from "./player.js";
 import { hex, unhex } from "./ui.js";
 
 const HOST_STORE = "sync2gether.host";
+const SAVE_MS = 1000;
+const RETRY_MS = 2000;
+
+let savedText = null;
+let savedAt = 0;
 
 export function loadSavedHost() {
   try {
@@ -13,23 +18,31 @@ export function loadSavedHost() {
 }
 
 export function clearSavedHost() {
+  savedText = null;
+  savedAt = 0;
   try {
     sessionStorage.removeItem(HOST_STORE);
   } catch {}
 }
 
-function saveHost(host) {
+function hostText(host) {
+  return JSON.stringify({
+    room: host.room() || null,
+    secret: host.secret(),
+    words: Array.from(host.words()),
+    keys: hex(host.resume_keys()),
+  });
+}
+
+function saveHost(host, force = false) {
+  const time = now();
+  if (!force && time - savedAt < SAVE_MS) return;
   try {
-    const keys = host.resume_keys();
-    sessionStorage.setItem(
-      HOST_STORE,
-      JSON.stringify({
-        room: host.room() || null,
-        secret: host.secret(),
-        words: Array.from(host.words()),
-        keys: hex(keys),
-      }),
-    );
+    const text = hostText(host);
+    savedAt = time;
+    if (text === savedText) return;
+    savedText = text;
+    sessionStorage.setItem(HOST_STORE, text);
   } catch {}
 }
 
@@ -41,7 +54,7 @@ export function roomLink(code) {
 export async function copyText(value) {
   try {
     await navigator.clipboard.writeText(value);
-    return;
+    return true;
   } catch {}
   const area = document.createElement("textarea");
   area.value = value;
@@ -50,8 +63,10 @@ export async function copyText(value) {
   area.style.opacity = "0";
   document.body.appendChild(area);
   area.select();
-  try { document.execCommand("copy"); } catch {}
+  let copied = false;
+  try { copied = document.execCommand("copy"); } catch {}
   area.remove();
+  return copied;
 }
 
 export class HostController {
@@ -70,7 +85,7 @@ export class HostController {
   }
 
   start(name, saved) {
-    this.closeAll();
+    this.close();
     if (saved && saved.secret && Array.isArray(saved.words) && saved.words.length === 2) {
       this.host = WebHost.restore(
         name,
@@ -83,13 +98,26 @@ export class HostController {
     } else {
       this.host = new WebHost(name);
     }
-    saveHost(this.host);
+    saveHost(this.host, true);
     this.host.start(now());
     this.pump();
   }
 
   active() {
     return this.host !== null;
+  }
+
+  close() {
+    this.closeAll();
+    this.forget();
+  }
+
+  forget() {
+    const host = this.host;
+    this.host = null;
+    if (host) {
+      try { host.free(); } catch {}
+    }
   }
 
   call(action) {
@@ -139,7 +167,7 @@ export class HostController {
         }
         this.closeAccept(command.id);
       } else if (command.kind === "web_stream_offer") {
-        this.onStreamOffer?.(command.id, command.sdp);
+        this.onStreamOffer?.(command.id, command.sdp, command.name || null);
       } else if (command.kind === "stream_stop") {
         this.onStreamStop?.(command.id);
       } else if (command.kind === "person_news") {
@@ -153,7 +181,13 @@ export class HostController {
   }
 
   connectControl() {
-    const socket = new WebSocket(this.relayUrl());
+    let socket;
+    try {
+      socket = new WebSocket(this.relayUrl());
+    } catch {
+      this.controlConnectAt = now() + RETRY_MS;
+      return;
+    }
     socket.binaryType = "arraybuffer";
     this.controlSocket = socket;
     socket.onopen = () => {
@@ -234,13 +268,14 @@ export class HostController {
         }
       }
       this.closeAll();
-      this.host = null;
+      this.forget();
     }
     clearSavedHost();
   }
 
   pagehide() {
     if (!this.host) return;
+    saveHost(this.host, true);
     this.host.leave(now());
     for (const [id, socket] of this.acceptSockets.entries()) {
       const out = this.host.take_accept_output(id);

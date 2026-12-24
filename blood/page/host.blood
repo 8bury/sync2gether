@@ -416,7 +416,7 @@ priv fn Host.stream_asked(mut h: Host, who: u64, offer: room.WebStreamOffer) nee
     }
     h.stop_sending(who)
     h.sendings.push(Sending { who, id: offer.id })
-    h.orders.push(.WebStreamOffer { id: offer.id, sdp: offer.sdp.clone() })
+    h.orders.push(.WebStreamOffer { id: offer.id, sdp: offer.sdp.clone(), name: h.seat_name(who) })
 }
 
 priv fn Host.flush(mut h: Host) needs { secure.Sodium } {
@@ -447,6 +447,11 @@ priv fn Host.drain(mut h: Host) {
             .CloseAccept { id } => Order.CloseAccept { id },
         })
     }
+}
+
+priv fn Host.seat_name(h: Host, who: u64) -> Option<str> {
+    for seat in h.core.session.seats { if seat.id == who { return .Some(seat.name.clone()) } }
+    .None
 }
 
 priv fn Host.peer(h: Host) -> Option<str> {

@@ -357,6 +357,7 @@ priv struct FakePlayer {
 
 priv struct Seen {
     offers: Vec<u64> = []
+    offer_names: Vec<Option<str>> = []
     answers: u64 = 0
     stops: Vec<u64> = []
     subtitles_failed: u64 = 0
@@ -396,7 +397,10 @@ priv fn obey(mut p: FakePlayer, mut seen: Seen, order: Order, now: f64) {
             p.paused = paused
         },
         .Seek { position } => p.position = position,
-        .WebStreamOffer { id, .. } => seen.offers.push(id),
+        .WebStreamOffer { id, name, .. } => {
+            seen.offers.push(id)
+            seen.offer_names.push(name.clone())
+        },
         .StreamAnswer(_) => seen.answers += 1,
         .StreamStop { id } => seen.stops.push(id),
         .SubtitleFailed(_) => seen.subtitles_failed += 1,
@@ -668,6 +672,7 @@ test "a stream is offered, answered and stopped" {
         assert p.guest.stream_id() == .Some(2)
         steps(mut p, 5)
         assert p.seen.offers == [1, 2] && p.seen.stops == [1]
+        assert p.seen.offer_names == [.Some("Beto"), .Some("Beto")]
         let answer = room.WebStreamAnswer {
             id: 1,
             sdp: SDP,

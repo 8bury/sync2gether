@@ -29,7 +29,7 @@ pub enum Order {
     SubtitleReceived { name: str, vtt: str, @std.Json(omit_empty: true) track: Option<u8> }
     SubtitleCleared
     SubtitleFailed { track: u8 }
-    WebStreamOffer { id: u64, sdp: str }
+    WebStreamOffer { id: u64, sdp: str, @std.Json(omit_empty: true) name: Option<str> = .None }
     StreamStop { id: u64 }
     PersonNews { name: str, change: room.Change }
 }

@@ -3,6 +3,19 @@ namespace net
 priv const MAX_QUEUED: u64 = 1024 * 1024
 priv const ROOMY: u64 = 128 * 1024
 
+@derive(Copy, Eq)
+priv enum Delivery {
+    Send
+    Drop
+    HangUp
+}
+
+priv fn delivery(queued: u64, snapshot: bool) -> Delivery {
+    if queued <= MAX_QUEUED { return .Send }
+    if snapshot { return .Drop }
+    .HangUp
+}
+
 pub enum Mode {
     Off
     RelayHost(RelayHost)
@@ -159,7 +172,14 @@ pub fn Room.is_roomy(r: Room, who: u64) -> bool {
 
 pub fn Room.send(mut r: Room, to: u64, message: room.Message) needs { secure.Sodium, std.sys.Net, std.sys.Poll, std.sys.Clock } {
     let .Some(sock) = r.sock_of(to) else { return }
-    if r.base.socks.queued(sock) > MAX_QUEUED { return }
+    match delivery(r.base.socks.queued(sock), message is .State) {
+        .Send => {}
+        .Drop => return,
+        .HangUp => {
+            r.hang_up(to)
+            return
+        }
+    }
     let now = clock_ms(r.origin)
     let stamped: room.Message = match message {
         .Pong { sent_ms, received_ms, .. } => .Pong { sent_ms, received_ms, sent_host_ms: now },

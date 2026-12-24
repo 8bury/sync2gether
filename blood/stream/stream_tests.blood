@@ -473,6 +473,29 @@ test "a film crosses, plays by range and outlives the host" {
     }
 }
 
+priv fn is_checking(c: Carrier) -> bool { c.link is .Watching { guest } && guest.stage == .Checking }
+
+priv fn is_sending(c: Carrier) -> bool { c.seats.any { seat => seat.table is .Serving { host, .. } && host.is_sending() } }
+
+test "the host hears that everything arrived while the film is still being checked" {
+    provide { std.sys.Host, Disk, rtc.Native } {
+        let p = pair_up("receipt", pattern(room.CHUNK_SIZE.to_u64() * 6))
+        p.begin(12, false)
+        for _ in 0..20000u64 {
+            if is_checking(p.guest) || p.failure != "" { break }
+            p.turn(false)
+        }
+        assert is_checking(p.guest) && p.failure == ""
+        for _ in 0..2000u64 {
+            if !is_sending(p.host) { break }
+            for news in p.host.pump(p.now()) { assert !(news is .Failed { .. }) }
+            std.sys.Clock.sleep(std.time.millis(1))
+        }
+        assert !is_sending(p.host)
+        p.close()
+    }
+}
+
 test "a film whose pieces are not what was promised is refused" {
     provide { std.sys.Host, Disk, rtc.Native } {
         let p = pair_up("poisoned", pattern(room.CHUNK_SIZE.to_u64() * 3))

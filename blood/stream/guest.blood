@@ -106,6 +106,10 @@ priv fn is_time_to_tell(g: Guest, now: f64) -> bool { now - g.told_at >= room.pa
 
 priv fn tell(mut g: Guest, now: f64) -> bool needs { rtc.Native } {
     if !is_time_to_tell(g, now) || (g.arrived == g.told && g.ahead == g.told_ahead) { return true }
+    confirm(mut g, now)
+}
+
+priv fn confirm(mut g: Guest, now: f64) -> bool needs { rtc.Native } {
     g.told = g.arrived
     g.told_ahead = g.ahead
     g.told_at = now
@@ -346,6 +350,8 @@ priv fn flowing(mut g: Guest, mut h: Held, now: f64, mut scratch: Vec<u8>, text:
     if !g.announced && (h.cache.total() == 0 || h.cache.has(0)) { announce(mut g, h, mut out) }
     if h.cache.is_complete() {
         g.stage = .Checking
+        g.ahead = room.data.ALL_HERE
+        confirm(mut g, now)
         return .Going
     }
     if is_time_to_tell(g, now) { g.ahead = film_ahead(g.played_ahead, h.cache.ahead_bytes(), g.answer.media.bytes, g.answer.duration) }

@@ -737,3 +737,209 @@ test "people news tells who came went and fell behind" {
     assert back[0].name == "Ana" && back[0].change == .Returned
     assert awaited([Person { id: 4, name: "Léo", mood: .Awaited }], 0) == ["Léo"]
 }
+
+priv struct Dice {
+    state: u64 = 1
+}
+
+priv fn Dice.upto(mut d: Dice, limit: u64) -> u64 {
+    d.state = (d.state * 1_103_515_245 + 12_345) % 2_147_483_647
+    d.state % limit
+}
+
+priv struct Actor {
+    connected: bool = true
+    announced: bool = true
+    buffering_until: f64 = -1.0
+    loading_until: f64 = -1.0
+    stuck_since: Option<f64> = .None
+}
+
+priv struct Sim {
+    session: Session
+    now: f64 = 0.0
+    actors: Vec<Actor> = []
+    seeked: bool = false
+    measured: u64 = 0
+    wedged: u64 = 0
+}
+
+priv fn sim_room(people: u64) -> Session {
+    let s = Session.new()
+    s.state.host = Presence { media: film("a"), ready: true, duration: 3600.0, clock_ready: true, ..Presence.empty() }
+    for id in 1..people { s.join(id, "P") }
+    s
+}
+
+priv fn Actor.buffering(a: Actor, now: f64) -> bool { now < a.buffering_until }
+
+priv fn Actor.loaded(a: Actor, now: f64) -> bool { now >= a.loading_until }
+
+priv fn Sim.new(people: u64) -> Sim {
+    let sim = Sim { session: sim_room(people) }
+    for _ in 1..people { sim.actors.push(Actor {}) }
+    sim.refresh()
+    sim
+}
+
+priv fn Sim.restart(mut s: Sim) {
+    for i in 0..s.actors.len() { s.actors[i].stuck_since = .None }
+}
+
+priv fn Sim.refresh(mut s: Sim) {
+    for i in 0..s.actors.len() {
+        let a = s.actors[i]
+        let stalling = a.buffering(s.now)
+        let presence = Presence {
+            media: if a.connected { film("a") } else { .None },
+            ready: a.connected && a.loaded(s.now) && !stalling,
+            blocked: stalling,
+            buffering: stalling,
+            duration: 3600.0,
+            clock_ready: a.connected,
+            ..Presence.empty()
+        }
+        s.session.seats[i].presence = move presence
+        s.session.seats[i].connected = a.connected
+        s.session.seats[i].announced = a.connected && a.announced
+    }
+}
+
+priv fn Sim.prepare(mut s: Sim) {
+    let .Some(first) = s.session.state.transition else { return }
+    if first.start_at_ms.is_none() {
+        let _ = s.session.prepared(first.id, 0, s.now)
+        for i in 0..s.actors.len() {
+            let a = s.actors[i]
+            let able = a.connected && a.announced && a.loaded(s.now) && !a.buffering(s.now)
+            if s.session.seats[i].joined && able {
+                let _ = s.session.prepared(first.id, s.session.seats[i].id, s.now)
+            }
+        }
+    }
+    let .Some(t) = s.session.state.transition else { return }
+    if t.start_at_ms.is_none() { return }
+    for i in 0..s.actors.len() {
+        if s.session.seats[i].joined && s.actors[i].connected {
+            let _ = s.session.armed(t.id, s.session.seats[i].id, s.now)
+        }
+    }
+}
+
+priv fn Sim.check_stuck(mut s: Sim) {
+    let counting = s.session.present() >= 3
+        && s.session.state.wants_playback()
+        && s.session.can_play()
+        && !most_are_stuck(s.session)
+    for i in 0..s.actors.len() {
+        let seat = s.session.seats[i]
+        if !counting || !seat.joined || standing(s.session, seat) != .Stuck {
+            s.actors[i].stuck_since = .None
+            continue
+        }
+        s.measured += 1
+        if s.actors[i].stuck_since.is_none() {
+            s.actors[i].stuck_since = .Some(s.now)
+            s.wedged += 1
+        }
+        assert s.now - (s.actors[i].stuck_since ?? s.now) <= 4_500.0
+    }
+}
+
+priv fn Sim.tick(mut s: Sim) {
+    s.now += 50.0
+    s.refresh()
+    let before = s.session.position(s.now)
+    let _ = s.session.advance(s.now)
+    s.prepare()
+    let after = s.session.position(s.now)
+    assert s.seeked || after + 0.001 >= before
+    s.seeked = false
+    s.check_stuck()
+}
+
+priv fn Sim.act(mut s: Sim, mut dice: Dice) {
+    let roll = dice.upto(100)
+    if roll < 16 {
+        let _ = s.session.request(.Play, 0, s.now)
+        s.restart()
+    } else if roll < 28 {
+        let _ = s.session.request(.Pause, 0, s.now)
+        s.restart()
+    } else if roll < 44 {
+        s.seeked = true
+        let _ = s.session.request(.Seek(dice.upto(3000).to_f64()), 0, s.now)
+        s.restart()
+    } else if roll < 58 {
+        let i = dice.upto(s.actors.len())
+        s.actors[i].connected = false
+        s.actors[i].announced = false
+        s.session.drop(s.session.seats[i].id, s.now)
+        s.restart()
+    } else if roll < 70 {
+        let i = dice.upto(s.actors.len())
+        s.actors[i].connected = true
+        s.actors[i].announced = true
+        s.session.join(s.session.seats[i].id, "P")
+    } else if roll < 92 {
+        let i = dice.upto(s.actors.len())
+        if !s.actors[i].buffering(s.now) {
+            s.actors[i].buffering_until = s.now + 500.0 + dice.upto(3000).to_f64()
+        }
+    } else {
+        let i = dice.upto(s.actors.len())
+        if s.actors[i].loaded(s.now) {
+            s.actors[i].loading_until = s.now + 1000.0 + dice.upto(2000).to_f64()
+        }
+    }
+    s.refresh()
+}
+
+priv fn Sim.recover(mut s: Sim) {
+    for i in 0..s.actors.len() {
+        s.actors[i].connected = true
+        s.actors[i].announced = true
+        s.actors[i].buffering_until = -1.0
+        s.actors[i].loading_until = -1.0
+        s.actors[i].stuck_since = .None
+    }
+    s.refresh()
+    s.restart()
+    let _ = s.session.advance(s.now)
+    let _ = s.session.request(.Play, 0, s.now)
+}
+
+test "two hundred random sequences keep the room rules" {
+    let dice = Dice { state: 20_250_101 }
+    let seq: u64 = 0
+    let measured: u64 = 0
+    let wedged: u64 = 0
+    while seq < 200 {
+        seq += 1
+        let people = 2 + dice.upto(3)
+        let sim = Sim.new(people)
+        let steps = 30 + dice.upto(60)
+        let step: u64 = 0
+        while step < steps {
+            step += 1
+            sim.act(mut dice)
+            sim.tick()
+        }
+        let quiet: u64 = 0
+        while quiet < 120 {
+            quiet += 1
+            sim.tick()
+        }
+        sim.recover()
+        let settle: u64 = 0
+        while settle < 400 {
+            settle += 1
+            sim.tick()
+        }
+        assert !sim.session.state.paused && sim.session.state.transition.is_none()
+        measured += sim.measured
+        wedged += sim.wedged
+    }
+    assert measured > 0
+    assert wedged > 20
+}

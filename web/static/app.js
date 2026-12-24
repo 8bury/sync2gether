@@ -1836,9 +1836,12 @@ export function bindEvents() {
       noteActivity();
       const { link } = $(id).dataset;
       if (!link) return;
-      await copyText(link);
-      app.copiedAt = now();
-      app.invited = true;
+      if (await copyText(link)) {
+        app.copiedAt = now();
+        app.invited = true;
+      } else {
+        setNotice(`Não foi possível copiar. Selecione o link: ${link}`, NOTICE_MS);
+      }
       render(true);
     });
   }

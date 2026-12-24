@@ -53,7 +53,7 @@ export function roomLink(code) {
 export async function copyText(value) {
   try {
     await navigator.clipboard.writeText(value);
-    return;
+    return true;
   } catch {}
   const area = document.createElement("textarea");
   area.value = value;
@@ -62,8 +62,10 @@ export async function copyText(value) {
   area.style.opacity = "0";
   document.body.appendChild(area);
   area.select();
-  try { document.execCommand("copy"); } catch {}
+  let copied = false;
+  try { copied = document.execCommand("copy"); } catch {}
   area.remove();
+  return copied;
 }
 
 export class HostController {

@@ -11,9 +11,13 @@ pub const PAUSED_SEEK_SECS: f64 = 0.1
 pub const MAX_SPEED_DEVIATION: f64 = 0.04
 pub const WEB_MAX_SPEED_DEVIATION: f64 = 0.05
 
+priv const APP_TUNE: Tune = Tune { gain: 0.12, limit: MAX_SPEED_DEVIATION, begin: 0.08, end: 0.035 }
+priv const WEB_TUNE: Tune = Tune { gain: 0.3, limit: WEB_MAX_SPEED_DEVIATION, begin: 0.06, end: 0.02 }
 priv const KEPT_SAMPLES: u64 = 16
 priv const BEST_SAMPLES: u64 = 5
 priv const READY_SAMPLES: u64 = 3
+priv const DRIFT: f64 = 0.000_05
+priv const STEP_SLACK_MS: f64 = 10.0
 
 @derive(Copy)
 priv struct Sample {
@@ -22,12 +26,15 @@ priv struct Sample {
     at: f64
 }
 
+priv fn Sample.doubt(s: Sample, now: f64) -> f64 { s.rtt / 2.0 + (now - s.at) * DRIFT }
+
 pub struct Clock {
     pub offset_ms: Option<f64> = .None
     pub rtt_ms: f64 = 0.0
     pub rtt_high_ms: f64 = 0.0
     pub uncertainty_ms: f64 = 0.0
     priv samples: Vec<Sample> = []
+    priv best: Vec<Sample> = []
     priv last_sample: f64 = 0.0
     priv identity: bool = false
 }
@@ -40,6 +47,10 @@ priv fn by_value(a: f64, b: f64) -> Ordering {
     if a < b { .Less } else if a > b { .Greater } else { .Equal }
 }
 
+priv fn stepped(best: Vec<Sample>, fresh: Sample) -> bool {
+    !best.is_empty() && (fresh.offset - best[0].offset).abs() > fresh.doubt(fresh.at) + best[0].doubt(fresh.at) + STEP_SLACK_MS
+}
+
 pub fn Clock.sample(mut c: Clock, t1: f64, t2: f64, t3: f64, t4: f64) {
     if !t1.is_finite() || !t2.is_finite() || !t3.is_finite() || !t4.is_finite() { return }
     if t4 < t1 || t3 < t2 || t4 < c.last_sample { return }
@@ -47,14 +58,19 @@ pub fn Clock.sample(mut c: Clock, t1: f64, t2: f64, t3: f64, t4: f64) {
     if rtt < 0.0 || rtt > MAX_CLOCK_MS { return }
     let offset = ((t2 - t1) + (t3 - t4)) / 2.0
     if !offset.is_finite() { return }
-    c.samples.push(Sample { rtt, offset, at: t4 })
+    let fresh = Sample { rtt, offset, at: t4 }
+    if stepped(c.best, fresh) {
+        c.best.clear()
+        c.offset_ms = .None
+    }
+    c.samples.push(fresh)
     let stale: u64 = 0
     while c.samples.len() - stale > KEPT_SAMPLES || t4 - c.samples[stale].at > MAX_SAMPLE_AGE_MS { stale += 1 }
     c.samples.drop_front(stale)
-    let best = c.samples.clone()
-    best.sort_by { a, b => by_value(a.rtt, b.rtt) }
-    best.truncate(BEST_SAMPLES)
-    let offsets = best.map { s => s.offset }
+    c.best.push(fresh)
+    c.best.sort_by { a, b => by_value(a.doubt(t4), b.doubt(t4)) }
+    c.best.truncate(BEST_SAMPLES)
+    let offsets = c.best.map { s => s.offset }
     offsets.sort_by { a, b => by_value(a, b) }
     let middle = offsets[offsets.len() / 2]
     c.offset_ms = match c.offset_ms {
@@ -62,12 +78,12 @@ pub fn Clock.sample(mut c: Clock, t1: f64, t2: f64, t3: f64, t4: f64) {
         .None => .Some(middle),
     }
     let spread: f64 = 0.0
-    for s in best { spread = spread.max((s.offset - middle).abs()) }
-    c.rtt_ms = best[0].rtt
+    for s in c.best { spread = spread.max((s.offset - middle).abs()) }
     let trips = c.samples.map { s => s.rtt }
     trips.sort_by { a, b => by_value(a, b) }
+    c.rtt_ms = trips[0]
     c.rtt_high_ms = trips[(trips.len() * 9 + 9) / 10 - 1]
-    c.uncertainty_ms = (c.rtt_ms / 2.0 + spread).clamp(0.0, MAX_CLOCK_MS)
+    c.uncertainty_ms = (c.best[0].doubt(t4) + spread).clamp(0.0, MAX_CLOCK_MS)
     c.last_sample = t4
 }
 
@@ -82,6 +98,14 @@ pub fn Clock.host_now(c: Clock, local_ms: f64) -> Option<f64> {
 
 pub fn Clock.position(c: Clock, state: Snapshot, local_ms: f64) -> Option<f64> {
     .Some(state.position_at(c.host_now(local_ms)?))
+}
+
+@derive(Copy)
+priv struct Tune {
+    gain: f64
+    limit: f64
+    begin: f64
+    end: f64
 }
 
 @derive(Copy)
@@ -140,13 +164,12 @@ pub fn Controller.update(mut c: Controller, actual: f64, target: f64, paused: bo
         c.active = false
         return .None
     }
-    if c.active && filtered.abs() < 0.035 {
+    let tune = if c.web { WEB_TUNE } else { APP_TUNE }
+    if c.active && filtered.abs() < tune.end {
         c.active = false
-    } else if !c.active && filtered.abs() > 0.08 {
+    } else if !c.active && filtered.abs() > tune.begin {
         c.active = true
     }
     if !c.active { return .None }
-    let gain = if c.web { 0.1 } else { 0.12 }
-    let limit = if c.web { WEB_MAX_SPEED_DEVIATION } else { MAX_SPEED_DEVIATION }
-    .Speed((1.0 + filtered * gain).clamp(1.0 - limit, 1.0 + limit))
+    .Speed((1.0 + filtered * tune.gain).clamp(1.0 - tune.limit, 1.0 + tune.limit))
 }

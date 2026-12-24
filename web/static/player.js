@@ -1,4 +1,5 @@
 const HAVE_FUTURE_DATA = 3;
+const START_LEAD_MS = 45;
 const START_SPIN_MS = 25;
 const SPIN_LIMIT_MS = 30;
 const LATE_START_MS = 100;
@@ -465,8 +466,8 @@ export class Player {
       this.hooks.missed?.(token);
       return;
     }
-    this.scheduled = { token, at };
-    const wait = Math.max(0, at - current - START_SPIN_MS);
+    this.scheduled = { token, at: at - START_LEAD_MS };
+    const wait = Math.max(0, at - START_LEAD_MS - current - START_SPIN_MS);
     if (wait > 0) {
       this.hooks.wakeAt?.(wait);
     }

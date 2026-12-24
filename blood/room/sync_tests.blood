@@ -21,8 +21,29 @@ test "clock filters out high delay offset outliers" {
         let t = n.to_f64() * 100.0
         c.sample(t, t + 1005.0, t + 1005.0, t + 10.0)
     }
-    c.sample(1000.0, 1700.0, 1700.0, 2000.0)
+    c.sample(1000.0, 2900.0, 2900.0, 2000.0)
     assert ((c.offset_ms ?? 0.0) - 1000.0).abs() < 1.0
+}
+
+priv fn exchange(mut c: Clock, at: f64, offset: f64, there: f64, back: f64) { c.sample(at, at + there + offset, at + there + offset, at + there + back) }
+
+test "a long download that delays one direction does not bend the clock" {
+    let c = Clock.new()
+    for n in 0..20u64 { exchange(mut c, n.to_f64() * 200.0, 1000.0, 20.0, 20.0) }
+    for n in 20..1520u64 { exchange(mut c, n.to_f64() * 200.0, 1000.0, 20.0, 70.0) }
+    assert ((c.offset_ms ?? 0.0) - 1000.0).abs() < 1.0
+    assert c.rtt_ms == 90.0
+    assert c.uncertainty_ms < 40.0
+    for n in 1520..6000u64 { exchange(mut c, n.to_f64() * 200.0, 1000.0, 20.0, 70.0) }
+    assert ((c.offset_ms ?? 0.0) - 975.0).abs() < 1.0
+}
+
+test "a clock that jumps while a computer sleeps is followed at once" {
+    let c = Clock.new()
+    for n in 0..20u64 { exchange(mut c, n.to_f64() * 200.0, 1000.0, 20.0, 20.0) }
+    exchange(mut c, 4000.0, 1500.0, 20.0, 25.0)
+    assert ((c.offset_ms ?? 0.0) - 1497.5).abs() < 0.001
+    assert c.ready(4100.0)
 }
 
 test "clock keeps a bounded window of recent samples" {
@@ -155,8 +176,8 @@ priv struct Drift {
     fastest: f64
 }
 
-priv fn close_drift(drift: f64) -> Drift {
-    let c = Controller.new(false)
+priv fn close_drift(web: bool, drift: f64) -> Drift {
+    let c = Controller.new(web)
     let out = Drift { under: -1.0, past: 0.0, fastest: 1.0 }
     let position: f64 = 10.0
     let target: f64 = 10.0 + drift
@@ -172,7 +193,7 @@ priv fn close_drift(drift: f64) -> Drift {
                 out.fastest = out.fastest.max(wanted)
             }
             .Seek(_) => assert false,
-            .None => {}
+            .None => speed = 1.0
         }
         position += 0.020 * speed
         target += 0.020
@@ -182,8 +203,16 @@ priv fn close_drift(drift: f64) -> Drift {
 }
 
 test "a third of a second of drift closes in fifteen seconds without going past" {
-    let app = close_drift(0.3)
+    let app = close_drift(false, 0.3)
     assert app.under > 0.0 && app.under < 15_000.0
     assert app.past <= 0.08
     assert app.fastest > 1.0 && app.fastest <= 1.0 + MAX_SPEED_DEVIATION
+}
+
+test "a browser closes a tenth of a second in a few seconds and leaves a tiny difference alone" {
+    let late = close_drift(true, 0.1)
+    assert late.under > 0.0 && late.under < 3_000.0
+    assert late.past <= 0.01
+    assert late.fastest > 1.02 && late.fastest <= 1.0 + WEB_MAX_SPEED_DEVIATION
+    assert close_drift(true, 0.05).fastest == 1.0
 }

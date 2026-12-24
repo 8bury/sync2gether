@@ -276,8 +276,12 @@ carregando (fim do arquivo, erro).
 
 Os relógios são monotônicos. Ping/pong usa quatro timestamps, medidos na
 recepção e no envio da rede, para descontar o processamento remoto. O filtro
-usa uma janela de até 16 amostras, priorizando as de menor atraso; três amostras
-válidas são necessárias antes de iniciar. Uma medição vale por 10 s: relógios
+guarda as cinco amostras mais confiáveis: metade da ida e volta mais 0,05 ms por
+segundo de idade. Assim, as medidas feitas com a rede livre continuam valendo
+enquanto o filme é baixado, quando a fila atrasa só um dos sentidos e entortaria a
+estimativa. Uma amostra impossível de conciliar com as guardadas, como depois de um
+computador dormir, descarta todas e vale na hora. Três amostras recentes são
+necessárias antes de iniciar, e uma medição vale por 10 s: relógios
 monotônicos divergem menos de 0,1 ms por segundo, então uma retenção curta da
 rede não invalida a estimativa nem pausa o filme. A conexão é considerada
 perdida após 5 s sem receber nada do parceiro, que envia algo a cada 200 ms;
@@ -311,7 +315,9 @@ leva de 200 a 800 ms e o elemento `<video>` para enquanto isso), e o
 `playbackRate` preserva o tom por padrão, então uma velocidade de 5% não é
 audível como mudança de tom. Por isso, nesse modo, o limite de seek após o
 início sobe para 450 ms, e desvios menores são corrigidos com velocidade de até
-±5%. O app mantém ±4% e os limites acima.
+±5%, a partir de 60 ms e até ficarem abaixo de 20 ms. O app mantém ±4% e os limites
+acima. Os navegadores demoram pelo menos 40 ms entre a ordem de tocar e o primeiro
+som, então a página dá essa ordem 45 ms antes do instante combinado.
 
 Reconciliação: fora de transições, sem preparação ou agendamento pendente, com
 os dois arquivos iguais, relógio pronto e player pronto e sem buffer, se o

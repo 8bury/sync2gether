@@ -1,7 +1,7 @@
 namespace room
 
 pub const PREPARE_TIMEOUT_MS: f64 = 10_000.0
-pub const AUTO_RESUME_STABLE_MS: f64 = 1_000.0
+pub const AUTO_RESUME_STABLE_MS: f64 = 500.0
 pub const BUFFER_DEBOUNCE_MS: f64 = 350.0
 pub const RESUME_RETRIES: u32 = 3
 pub const RETRY_LEAD_STEP_MS: f64 = 500.0

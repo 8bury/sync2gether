@@ -39,6 +39,9 @@ pub struct Guest {
     pub watching: WatchingTracker
     priv buffer: BufferLatch
     priv buffer_hint: BufferHint
+    priv announced_buffering: bool = false
+    priv announced_ready: bool = false
+    priv announced_ended: bool = false
     priv generation: u64
     priv connected: bool
     pub fatal_error: bool
@@ -119,7 +122,22 @@ priv fn guest_send(mut g: Guest, move message: Message) {
 
 priv fn announce(mut g: Guest, now: f64) {
     g.refresh_presence(now)
+    remember_announced(mut g)
     guest_send(mut g, .Presence(g.presence.clone()))
+}
+
+priv fn remember_announced(mut g: Guest) {
+    g.announced_buffering = g.presence.buffering
+    g.announced_ready = g.presence.ready
+    g.announced_ended = g.presence.ended
+}
+
+priv fn announce_change(mut g: Guest) {
+    if !g.connected { return }
+    let p = g.presence
+    if p.buffering == g.announced_buffering && p.ready == g.announced_ready && p.ended == g.announced_ended { return }
+    remember_announced(mut g)
+    guest_send(mut g, .Presence(p.clone()))
 }
 
 pub fn Guest.on_connected(mut g: Guest, now: f64) {
@@ -333,6 +351,7 @@ priv fn guest_transition(mut g: Guest, t: Transition, now: f64) {
 
 pub fn Guest.progress(mut g: Guest, now: f64) {
     g.refresh_presence(now)
+    announce_change(mut g)
     let .Some(id) = g.driver.starting else { return }
     let broken = if g.presence.web_guest {
         let late = match g.driver.start_deadline_ms {

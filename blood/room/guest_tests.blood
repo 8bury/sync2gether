@@ -94,6 +94,37 @@ test "buffering stays latched until there is audio ahead" {
     assert !g.presence.buffering
 }
 
+test "a change of buffering readiness or the end is announced at once" {
+    let g = loaded_guest(true)
+    g.progress(0.0)
+    let _ = g.take_outputs()
+    g.player_status(healthy(10.0), 10.0)
+    assert !g.take_outputs().any { o => o is .Send(.Presence(_)) }
+
+    let stalled = PlayerStatus { buffering: true, position: 10.0, cache_time: 10.0, ..healthy(10.0) }
+    g.player_status(stalled, 10.0)
+    assert g.presence.buffering
+    assert g.take_outputs().any { o => o is .Send(.Presence(p)) && p.buffering }
+
+    g.player_status(PlayerStatus { buffering: false, measured_ms: 11.0, ..stalled }, 11.0)
+    assert g.presence.buffering
+    assert !g.take_outputs().any { o => o is .Send(.Presence(_)) }
+
+    g.player_status(PlayerStatus { buffering: false, measured_ms: 20.0, cache_time: 13.0, ..stalled }, 20.0)
+    assert !g.presence.buffering
+    assert g.take_outputs().any { o => o is .Send(.Presence(p)) && !p.buffering }
+
+    g.player_status(PlayerStatus { ended: true, blocked: true, ..healthy(30.0) }, 30.0)
+    assert g.take_outputs().any { o => o is .Send(.Presence(p)) && p.ended }
+
+    let off = loaded_guest(true)
+    off.on_disconnected(1.0)
+    let _ = off.take_outputs()
+    off.player_status(stalled, 10.0)
+    assert off.presence.buffering
+    assert !off.take_outputs().any { o => o is .Send(_) }
+}
+
 test "a latch that never fills up gives up after twelve seconds" {
     let g = loaded_guest(true)
     let stalled = PlayerStatus { buffering: true, position: 10.0, cache_time: 10.0, ..healthy(10.0) }

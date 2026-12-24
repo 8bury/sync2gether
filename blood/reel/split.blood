@@ -1,0 +1,253 @@
+namespace reel
+
+pub const PIECE_SECONDS: f64 = 0.5
+
+priv const PIECES_PER_SEQUENCE: u32 = 256
+priv const MOOF_BASE: u32 = 0x00020000
+priv const TABLE_LAYOUT: u32 = 0x00ff_ffff
+priv const TABLE_WITHOUT_SHIFT: u32 = 0x00000701
+priv const TABLE_WITH_SHIFT: u32 = 0x00000f01
+priv const VERSION_ONE: u32 = 0x01000000
+
+@derive(Copy)
+priv struct Sample {
+    duration: u32
+    size: u32
+    flags: u32
+    shift: Option<i32>
+}
+
+priv struct Run {
+    id: u32
+    base: u64
+    layout: u32
+    samples: Vec<Sample>
+    offset: u64
+}
+
+priv struct Fragment {
+    sequence: u32
+    runs: Vec<Run>
+}
+
+priv fn kind_is(segment: [u8], at: u64, kind: str) -> bool {
+    if at + 8 > segment.len() { return false }
+    for i in 0..4u64 {
+        if segment[at + 4 + i] != kind.byte(i) { return false }
+    }
+    true
+}
+
+priv fn word_at(segment: [u8], at: u64) -> Option<u32> {
+    if at + 4 > segment.len() { return .None }
+    .Some(std.bytes.load_u32_be(segment, at))
+}
+
+priv fn long_at(segment: [u8], at: u64) -> Option<u64> {
+    if at + 8 > segment.len() { return .None }
+    .Some(std.bytes.load_u64_be(segment, at))
+}
+
+priv fn table_of(segment: [u8], at: u64, size: u64) -> Option<(Vec<Sample>, u32, u64)> {
+    let layout = word_at(segment, at + 8)?
+    let flags = layout & TABLE_LAYOUT
+    if flags != TABLE_WITHOUT_SHIFT && flags != TABLE_WITH_SHIFT { return .None }
+    let count = word_at(segment, at + 12)?.to_u64()
+    if count * 12 > size { return .None }
+    let offset = word_at(segment, at + 16)?.to_u64()
+    let samples: Vec<Sample> = Vec.with_capacity(count)
+    let cursor = at + 20
+    for _ in 0..count {
+        let duration = word_at(segment, cursor)?
+        let length = word_at(segment, cursor + 4)?
+        let marks = word_at(segment, cursor + 8)?
+        cursor += 12
+        let shift: Option<i32> = .None
+        if flags == TABLE_WITH_SHIFT {
+            shift = .Some(word_at(segment, cursor)?.to_i32())
+            cursor += 4
+        }
+        samples.push(Sample { duration, size: length, flags: marks, shift })
+    }
+    if cursor > at + size { return .None }
+    .Some((move samples, layout, offset))
+}
+
+priv fn run_of(segment: [u8], at: u64, close: u64) -> Option<Run> {
+    let id: Option<u32> = .None
+    let base: Option<u64> = .None
+    let layout: u32 = 0
+    let samples: Vec<Sample> = []
+    let offset: Option<u64> = .None
+    let inner = at + 8
+    while inner < close {
+        let size = word_at(segment, inner)?.to_u64()
+        if size < 8 || inner + size > close { return .None }
+        if kind_is(segment, inner, "tfhd") {
+            if word_at(segment, inner + 8)? != MOOF_BASE { return .None }
+            id = .Some(word_at(segment, inner + 12)?)
+        } else if kind_is(segment, inner, "tfdt") {
+            let version = word_at(segment, inner + 8)?
+            if version == VERSION_ONE {
+                base = long_at(segment, inner + 12)
+            } else if version == 0 {
+                base = .Some(word_at(segment, inner + 12)?.to_u64())
+            } else {
+                return .None
+            }
+        } else if kind_is(segment, inner, "trun") {
+            let (table, flags, place) = table_of(segment, inner, size)?
+            samples = move table
+            layout = flags
+            offset = .Some(place)
+        }
+        inner += size
+    }
+    let .Some(track) = id else { return .None }
+    let .Some(start) = base else { return .None }
+    let .Some(position) = offset else { return .None }
+    .Some(Run { id: track, base: start, layout, samples: move samples, offset: position })
+}
+
+priv fn fragment(segment: [u8]) -> Option<Fragment> {
+    let moof = word_at(segment, 0)?.to_u64()
+    if moof < 16 || moof > segment.len() || !kind_is(segment, 0, "moof") { return .None }
+    let sequence: Option<u32> = .None
+    let runs: Vec<Run> = []
+    let at = 8
+    while at < moof {
+        let size = word_at(segment, at)?.to_u64()
+        if size < 8 || at + size > moof { return .None }
+        if kind_is(segment, at, "mfhd") {
+            sequence = .Some(word_at(segment, at + 12)?)
+        } else if kind_is(segment, at, "traf") {
+            runs.push(run_of(segment, at, at + size)?)
+        }
+        at += size
+    }
+    let .Some(order) = sequence else { return .None }
+    if runs.is_empty() { return .None }
+    let length = word_at(segment, moof)?.to_u64()
+    if length < 8 || moof + length > segment.len() || !kind_is(segment, moof, "mdat") { return .None }
+    let payload = moof + 8
+    let room = moof + length
+    for i in 0..runs.len() {
+        if runs[i].offset < payload { return .None }
+        let bytes: u64 = 0
+        for sample in runs[i].samples { bytes += sample.size.to_u64() }
+        if runs[i].offset + bytes > room { return .None }
+    }
+    .Some(Fragment { sequence: order, runs: move runs })
+}
+
+priv fn open_box(mut out: Vec<u8>, kind: str) -> u64 {
+    let at = out.len()
+    out.push_u32_be(0)
+    out.push_str(kind)
+    at
+}
+
+priv fn close_box(mut out: Vec<u8>, at: u64) { out.put_u32_be(at, (out.len() - at).to_u32()) }
+
+priv fn put_words(mut out: Vec<u8>, words: [u32]) {
+    for word in words { out.push_u32_be(word) }
+}
+
+priv fn put_box(mut out: Vec<u8>, kind: str, words: [u32]) {
+    let at = open_box(mut out, kind)
+    put_words(mut out, words)
+    close_box(mut out, at)
+}
+
+priv fn put_traf(mut out: Vec<u8>, run: Run, from: u64, to: u64, base: u64) -> u64 {
+    let traf = open_box(mut out, "traf")
+    put_box(mut out, "tfhd", [MOOF_BASE, run.id])
+    let tfdt = open_box(mut out, "tfdt")
+    out.push_u32_be(VERSION_ONE)
+    out.push_u64_be(base)
+    close_box(mut out, tfdt)
+    let trun = open_box(mut out, "trun")
+    put_words(mut out, [run.layout, (to - from).to_u32()])
+    let place = out.len()
+    out.push_u32_be(0)
+    for j in from..to {
+        put_words(mut out, [run.samples[j].duration, run.samples[j].size, run.samples[j].flags])
+        if (run.layout & TABLE_LAYOUT) == TABLE_WITH_SHIFT {
+            let shift: i32 = run.samples[j].shift ?? 0
+            out.push_u32_be(shift.to_u32())
+        }
+    }
+    close_box(mut out, trun)
+    close_box(mut out, traf)
+    place
+}
+
+pub fn split(move segment: Vec<u8>, seconds: f64, rate: u32) -> Vec<u8> {
+    let ticks = (seconds.max(0.0) * rate.to_f64()).round().to_u64()
+    if ticks == 0 { return segment }
+    let .Some(found) = fragment(segment.view_of()) else { return segment }
+    let guide = found.runs[0].samples.len()
+    if guide == 0 { return segment }
+    let cuts: Vec<u64> = [0]
+    let counted: u64 = 0
+    for i in 0..guide {
+        if i > 0 && counted >= ticks {
+            cuts.push(i)
+            counted = 0
+        }
+        counted += found.runs[0].samples[i].duration.to_u64()
+    }
+    if cuts.len() < 2 { return segment }
+    let out: Vec<u8> = Vec.with_capacity(segment.len() + 64 * cuts.len())
+    let at: Vec<u64> = [run.offset for run in found.runs]
+    let base: Vec<u64> = [run.base for run in found.runs]
+    for k in 0..cuts.len() {
+        let near = cuts[k]
+        let far = if k + 1 < cuts.len() { cuts[k + 1] } else { guide }
+        let from: Vec<u64> = []
+        let to: Vec<u64> = []
+        for i in 0..found.runs.len() {
+            let many = found.runs[i].samples.len()
+            if i == 0 {
+                from.push(near)
+                to.push(far)
+            } else {
+                from.push((near * many + guide / 2) / guide)
+                to.push((far * many + guide / 2) / guide)
+            }
+        }
+        let moof = open_box(mut out, "moof")
+        put_box(mut out, "mfhd", [0, found.sequence.saturating_mul(PIECES_PER_SEQUENCE) + k.to_u32()])
+        let places: Vec<u64> = []
+        let lengths: Vec<u64> = []
+        for i in 0..found.runs.len() {
+            if to[i] <= from[i] { continue }
+            places.push(put_traf(mut out, found.runs[i], from[i], to[i], base[i]))
+            let bytes: u64 = 0
+            for j in from[i]..to[i] {
+                bytes += found.runs[i].samples[j].size.to_u64()
+                base[i] += found.runs[i].samples[j].duration.to_u64()
+            }
+            lengths.push(bytes)
+        }
+        close_box(mut out, moof)
+        let start = out.len() + 8 - moof
+        for i in 0..places.len() {
+            out.put_u32_be(places[i], start.to_u32())
+            start += lengths[i]
+        }
+        let mdat = open_box(mut out, "mdat")
+        for i in 0..found.runs.len() {
+            if to[i] <= from[i] { continue }
+            let cursor = at[i]
+            for j in from[i]..to[i] {
+                let size = found.runs[i].samples[j].size.to_u64()
+                out.push_bytes(segment[cursor..cursor + size])
+                cursor += size
+            }
+            at[i] = cursor
+        }
+        close_box(mut out, mdat)
+    }
+    out
+}

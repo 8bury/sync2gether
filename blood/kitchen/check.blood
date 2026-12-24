@@ -34,9 +34,10 @@ pub fn main() {
             say("plain")
         }
         let labels = kitchen.Labels.of(film, probe)
+        let texts = kitchen.Texts.of(labels, tools, || false)
         for text in labels.texts {
             say("text ${std.json.encode(text.info)}")
-            if labels.extract(tools, text.info.index, 1, "Faixa {}", || false) is .Some(chunks) {
+            if texts is .Some(held) && held.take(text.info.index, 1, "Faixa {}") is .Some(chunks) {
                 for chunk in chunks { say("chunk ${std.json.encode(chunk)}") }
             }
         }

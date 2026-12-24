@@ -34,13 +34,37 @@ test "browser-friendly files are sent as they are" {
 }
 
 test "segments follow keyframes four seconds apart" {
-    let one = plan([], 0.0, 12.0)
-    assert one.len() == 1 && one[0].duration_ms == 12_000 && one[0].end == .None
     let many = plan([0.5, 2.5, 4.5, 6.5, 8.5], 0.5, 10.0)
     assert many.len() == 3
     assert many[0].start_ms == 0 && many[0].duration_ms == 4000 && many[0].end == .Some(4.5)
-    assert many[2].start_ms == 8000 && many[2].duration_ms == 2000 && many[2].end == .None
+    assert many[2].start_ms == 8000 && many[2].duration_ms == 1500 && many[2].end == .None
     assert plan([0.0], 0.0, 0.0)[0].duration_ms == 1
+}
+
+test "the last segment ends where the film ends, not where its first keyframe is" {
+    let late = plan([2.0, 6.0], 2.0, 11.021)
+    assert late.len() == 2
+    assert late[0].start_ms == 0 && late[0].duration_ms == 4000
+    assert late[1].start_ms == 4000 && late[1].duration_ms == 5021
+    let begun = plan([1.483, 5.483, 9.483], 1.483, 10.483)
+    assert begun.len() == 3 && begun[2].start_ms == 8000 && begun[2].duration_ms == 1000
+}
+
+test "a film whose one segment would be the whole film is not planned" {
+    assert plan([], 0.0, 12.0).is_empty()
+    assert plan([], 0.0, 3_600.0).is_empty()
+    assert plan([0.0], 0.0, 3_600.0).is_empty()
+    assert plan([120.0], 120.0, 3_600.0).is_empty()
+    let short = plan([0.0], 0.0, 40.0)
+    assert short.len() == 1 && short[0].duration_ms == 40_000 && short[0].end == .None
+}
+
+test "a tool that says more than the film can hold is stopped" {
+    provide { std.sys.Host } {
+        let small = capture("head", ["-c", "1000", "/dev/zero"], || false)
+        assert small is .Some(bytes) && bytes.len() == 1000
+        assert capture("head", ["-c", "270000000", "/dev/zero"], || false).is_none()
+    }
 }
 
 test "converted sound sits on one grid of frames in every segment" {
@@ -103,4 +127,53 @@ test "a missing or cancelled tool gives nothing" {
         assert capture("printf", ["abc"], || false) == .Some(std.slice.to_vec(std.bytes.of_str("abc").view_of()))
         assert capture("false", [], || false).is_none()
     }
+}
+
+priv fn subtitle_track() -> remux.Track {
+    remux.Track { index: 0, id: 1, kind: .Subtitle, codec: .Srt, codec_id: "S_TEXT/UTF8", time_base: remux.TimeBase.per_second(1000) }
+}
+
+priv fn as_packet(at: i64, lasts: u64, said: str) -> remux.Packet {
+    remux.Packet { track: 0, pts: at, duration: .Some(lasts), key: true, data: std.bytes.of_str(said) }
+}
+
+test "a subtitle packet gives the same cue as the text it was cut from" {
+    let track = subtitle_track()
+    let srt = "1\r\n00:00:01,000 --> 00:00:04,000\r\n<i>Oi</i>\r\n\r\n2\r\n00:00:06,000 --> 00:00:09,500\r\nSegunda\r\n"
+    let was = srt_cues(srt, 0)
+    assert was.len() == 2
+    let now = packet_cue(track, as_packet(1000, 3000, "<i>Oi</i>"), .Srt, 0)
+    assert now is .Some(one) && one.start_ms == was[0].start_ms && one.end_ms == was[0].end_ms && one.text == was[0].text
+    let shifted = packet_cue(track, as_packet(1000, 3000, "<i>Oi</i>"), .Srt, 400)
+    assert shifted is .Some(one) && one.start_ms == 600 && one.end_ms == 3600
+    let ass = "Dialogue: 0,0:00:01.00,0:00:04.00,Default,,0,0,0,,{\\an8\\i1}First\\NSecond line\nDialogue: 0,0:00:05.00,0:00:06.00,Default,,0,0,0,,{\\p1}m 0 0 l 100 0\n"
+    let before = ass_cues(ass, 0)
+    assert before.len() == 1
+    let after = packet_cue(track, as_packet(1000, 3000, "0,0,Default,,0,0,0,,{\\an8\\i1}First\\NSecond line"), .Ass, 0)
+    assert after is .Some(got) && got.start_ms == before[0].start_ms && got.end_ms == before[0].end_ms && got.text == before[0].text
+    assert packet_cue(track, as_packet(5000, 1000, "0,0,Default,,0,0,0,,{\\p1}m 0 0 l 100 0"), .Ass, 0).is_none()
+}
+
+test "HEVC, VP9 and AV1 films are named after the profile, level and depth they carry" {
+    assert hevc_codec(.Some("Main"), .Some(120)) == .Some("hvc1.1.6.L120.B0")
+    assert hevc_codec(.Some("Main 10"), .Some(153)) == .Some("hvc1.2.4.L153.B0")
+    assert hevc_codec(.Some("Main"), .None) == .Some("hvc1.1.6.L93.B0")
+    assert hevc_codec(.Some("Rext"), .Some(120)).is_none()
+    assert vp9_codec(.Some("Profile 0"), .Some(31), .Some("yuv420p")) == .Some("vp09.00.31.08")
+    assert vp9_codec(.Some("Profile 2"), .None, .Some("yuv420p10le")) == .Some("vp09.02.10.10")
+    assert av1_codec(.Some("Main"), .Some(8), .Some("yuv420p")) == .Some("av01.0.08M.08")
+    assert av1_codec(.Some("Professional"), .Some(13), .Some("yuv444p12le")) == .Some("av01.2.13M.12")
+    assert bit_depth(.Some("yuv420p")) == 8 && bit_depth(.Some("yuv420p10le")) == 10 && bit_depth(.None) == 8
+}
+
+test "a codec name read from the film wins over the one guessed from ffprobe" {
+    let film = Stream { index: 0, codec_name: "hevc", profile: .Some("Main 10"), level: .Some(153) }
+    assert video_codec(film.clone(), .Some("hvc1.1.6.L63.90")) == .Some("hvc1.1.6.L63.90")
+    assert video_codec(film.clone(), .None) == .Some("hvc1.2.4.L153.B0")
+    assert video_codec(film.clone(), .Some("av01.0.04M.08")) == .Some("hvc1.2.4.L153.B0")
+    let picture = Stream { index: 0, codec_name: "h264", profile: .Some("High"), level: .Some(41) }
+    assert video_codec(picture.clone(), .Some("hvc1.1.6.L63.90")) == .Some("avc1.640029")
+    let webm = Stream { index: 0, codec_name: "vp9", profile: .Some("Profile 0") }
+    assert video_codec(webm.clone(), .Some("vp09.02.10.10")) == .Some("vp09.02.10.10")
+    assert video_codec(webm, .None) == .Some("vp09.00.10.08")
 }

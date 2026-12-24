@@ -1,6 +1,7 @@
 namespace kitchen
 
 priv const TARGET_MS: u64 = 4_000
+priv const WHOLE_MS: u32 = 60_000
 
 @derive(Copy, Eq, Show)
 pub enum TextCodec { Srt, Ass }
@@ -110,14 +111,69 @@ pub fn h264_codec(profile: Option<str>, level: Option<i64>, pixels: Option<str>)
     .Some("avc1.${kind}${std.enc.hex_str(byte)}")
 }
 
-priv fn video_codec(stream: Stream) -> Option<str> {
+priv fn two_digits(at: i64) -> str { if at < 10 { "0$at" } else { "$at" } }
+
+pub fn bit_depth(pixels: Option<str>) -> u32 {
+    let name = std.text.ascii_lower_str(pixels ?? "")
+    if name.contains("p12") || name.contains("12le") { return 12 }
+    if name.contains("p10") || name.contains("10le") { return 10 }
+    8
+}
+
+pub fn hevc_codec(profile: Option<str>, level: Option<i64>) -> Option<str> {
+    let name = std.text.ascii_lower_str(profile ?? "Main")
+    let idc = if name.contains("10") { "2.4" } else if name.contains("main") { "1.6" } else { return .None }
+    let known = level ?? 93
+    let sane = if known >= 30 && known <= 186 { known } else { 93 }
+    .Some("hvc1.$idc.L$sane.B0")
+}
+
+pub fn vp9_codec(profile: Option<str>, level: Option<i64>, pixels: Option<str>) -> Option<str> {
+    let name = std.text.ascii_lower_str(profile ?? "Profile 0")
+    let idc: i64 = if name.contains("1") { 1 } else if name.contains("2") { 2 } else if name.contains("3") { 3 } else { 0 }
+    let known = level ?? 10
+    let sane = if known >= 10 && known <= 62 { known } else { 10 }
+    .Some("vp09.${two_digits(idc)}.$sane.${two_digits(bit_depth(pixels).to_i64())}")
+}
+
+pub fn av1_codec(profile: Option<str>, level: Option<i64>, pixels: Option<str>) -> Option<str> {
+    let name = std.text.ascii_lower_str(profile ?? "Main")
+    let idc: i64 = if name.contains("professional") { 2 } else if name.contains("high") { 1 } else { 0 }
+    let known = level ?? 8
+    let sane = if known >= 0 && known <= 31 { known } else { 8 }
+    .Some("av01.$idc.${two_digits(sane)}M.${two_digits(bit_depth(pixels).to_i64())}")
+}
+
+priv fn from_file(named: Option<str>, kinds: Vec<str>) -> Option<str> {
+    let .Some(name) = named else { return .None }
+    for kind in kinds { if name.starts_with(kind) { return .Some(name.clone()) } }
+    .None
+}
+
+priv fn first_codec(a: Option<str>, b: Option<str>) -> Option<str> {
+    match a {
+        .Some(name) => .Some(name.clone()),
+        .None => b,
+    }
+}
+
+priv fn video_codec(stream: Stream, named: Option<str>) -> Option<str> {
     match stream.codec_name {
         "h264" => h264_codec(stream.profile, stream.level, stream.pix_fmt),
-        "hevc" => .Some("hvc1.1.6.L93.B0"),
-        "vp9" => .Some("vp09.00.10.08"),
-        "av1" => .Some("av01.0.04M.08"),
+        "hevc" => first_codec(from_file(named, ["hvc1.", "hev1."]), hevc_codec(stream.profile, stream.level)),
+        "vp9" => first_codec(from_file(named, ["vp09."]), vp9_codec(stream.profile, stream.level, stream.pix_fmt)),
+        "av1" => first_codec(from_file(named, ["av01."]), av1_codec(stream.profile, stream.level, stream.pix_fmt)),
         _ => .None,
     }
+}
+
+priv fn wants_named_codec(streams: Vec<Stream>) -> bool {
+    streams.any { s => s.codec_type == "video" && (s.codec_name is "hevc" | "vp9" | "av1") }
+}
+
+priv fn named_codec(path: str, format: str) -> Option<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !format.contains("matroska") && !format.contains("mp4") { return .None }
+    provide { remux.file.OnDisk(path) } { reel.video_codec_name() }
 }
 
 pub fn may_copy_aac(codec: str, channels: u8, profile: Option<str>) -> bool {
@@ -157,9 +213,9 @@ priv fn keyframes(tools: Tools, path: str, format: str, stopped: || -> bool) -> 
     listed_keyframes(tools, path, stopped)
 }
 
-pub fn plan(keys: Vec<f64>, origin: f64, duration: f64) -> Vec<Segment> {
-    let total = std.num.max((duration * 1000.0).round(), 1.0).to_u64()
-    if keys.is_empty() { return [Segment { start: origin, end: .None, start_ms: 0, duration_ms: std.num.min(total, 4_294_967_295).to_u32() }] }
+pub fn plan(keys: Vec<f64>, origin: f64, finish: f64) -> Vec<Segment> {
+    let total = std.num.max(((finish - origin) * 1000.0).round(), 1.0).to_u64()
+    if keys.is_empty() { return [] }
     let starts: Vec<f64> = []
     let marks: Vec<u64> = []
     for key in keys {
@@ -176,6 +232,7 @@ pub fn plan(keys: Vec<f64>, origin: f64, duration: f64) -> Vec<Segment> {
         let until = if last { std.num.max(total, marks[i] + 1) } else { marks[i + 1] }
         out.push(Segment { start: starts[i], end, start_ms: marks[i], duration_ms: std.num.max(until - marks[i], 1).to_u32() })
     }
+    if out.len() == 1 && out[0].duration_ms > WHOLE_MS { return [] }
     out
 }
 
@@ -216,9 +273,10 @@ pub fn Probe.take(tools: Tools, path: str, stopped: || -> bool) -> Option<Probe>
     let video: Option<(u64, str, str)> = .None
     let audio: Vec<Audio> = []
     let texts: Vec<Text> = []
+    let named = if wants_named_codec(seen.streams) { (try named_codec(path, seen.format.format_name.clone())).ok() ?? Option<str>.None } else { Option<str>.None }
     for stream in seen.streams {
         match stream.codec_type {
-            "video" => if video.is_none() && video_codec(stream) is .Some(codec) { video = .Some((stream.index, stream.codec_name.clone(), codec)) },
+            "video" => if video.is_none() && video_codec(stream, named) is .Some(codec) { video = .Some((stream.index, stream.codec_name.clone(), codec)) },
             "audio" => if audio.len() < room.MAX_AUDIO_TRACKS { audio.push(audio_of(stream, audio.len(), seen.format.format_name)) },
             "subtitle" => if texts.len() < room.MAX_SUBTITLE_TRACKS && text_codec(stream.codec_name) is .Some(codec) { texts.push(text_of(stream, texts.len(), codec)) },
             _ => {},
@@ -232,20 +290,21 @@ pub fn Probe.take(tools: Tools, path: str, stopped: || -> bool) -> Option<Probe>
     let keys = if needs_remux { keyframes(tools, path, seen.format.format_name, stopped) } else { [] }
     if stopped() { return .None }
     let origin = if keys.is_empty() { 0.0 } else { keys[0] }
-    let duration = std.num.parse_f64(seen.format.duration ?? "") ?? 0.0
-    if !duration.is_finite() || duration < 0.0 { duration = 0.0 }
-    if duration == 0.0 && !keys.is_empty() { duration = std.num.max(keys[keys.len() - 1] - origin, 0.0) + TARGET_MS.to_f64() / 1000.0 }
+    let length = std.num.parse_f64(seen.format.duration ?? "") ?? 0.0
+    if !length.is_finite() || length < 0.0 { length = 0.0 }
     let begin = std.num.parse_f64(seen.format.start_time ?? "") ?? 0.0
+    let begun = if begin.is_finite() { begin.max(0.0) } else { 0.0 }
+    let finish = if length == 0.0 && !keys.is_empty() { keys[keys.len() - 1] + TARGET_MS.to_f64() / 1000.0 } else { begun + length }
     .Some(Probe {
-        begin: if begin.is_finite() { begin.max(0.0) } else { 0.0 },
+        begin: begun,
         video: video_stream,
         video_codec: codec,
         origin,
-        duration,
+        duration: std.num.max(finish - origin, 0.0),
         audio,
         default_audio,
         texts,
-        segments: if needs_remux { plan(keys, origin, duration) } else { [] },
+        segments: if needs_remux { plan(keys, origin, finish) } else { [] },
         needs_remux,
     })
 }

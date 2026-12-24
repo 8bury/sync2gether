@@ -260,6 +260,12 @@ pub fn Reel.segment(r: Reel, track: u8, index: u32) -> Vec<u8> needs { remux.Sou
     split(bytes, PIECE_SECONDS, r.rate)
 }
 
+pub fn video_codec_name() -> Option<str> needs { remux.Source } {
+    let media = (try remux.open()).ok()?
+    let at = media.tracks.find_index { t => t.kind is .Video }?
+    media.tracks[at].codec_name()
+}
+
 pub fn keyframes() -> Option<Vec<f64>> needs { remux.Source } {
     let media = (try remux.open()).ok()?
     let at = media.tracks.find_index { t => t.kind is .Video }?

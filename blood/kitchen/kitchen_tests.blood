@@ -144,3 +144,27 @@ test "a subtitle packet gives the same cue as the text it was cut from" {
     assert after is .Some(got) && got.start_ms == before[0].start_ms && got.end_ms == before[0].end_ms && got.text == before[0].text
     assert packet_cue(track, as_packet(5000, 1000, "0,0,Default,,0,0,0,,{\\p1}m 0 0 l 100 0"), .Ass, 0).is_none()
 }
+
+test "HEVC, VP9 and AV1 films are named after the profile, level and depth they carry" {
+    assert hevc_codec(.Some("Main"), .Some(120)) == .Some("hvc1.1.6.L120.B0")
+    assert hevc_codec(.Some("Main 10"), .Some(153)) == .Some("hvc1.2.4.L153.B0")
+    assert hevc_codec(.Some("Main"), .None) == .Some("hvc1.1.6.L93.B0")
+    assert hevc_codec(.Some("Rext"), .Some(120)).is_none()
+    assert vp9_codec(.Some("Profile 0"), .Some(31), .Some("yuv420p")) == .Some("vp09.00.31.08")
+    assert vp9_codec(.Some("Profile 2"), .None, .Some("yuv420p10le")) == .Some("vp09.02.10.10")
+    assert av1_codec(.Some("Main"), .Some(8), .Some("yuv420p")) == .Some("av01.0.08M.08")
+    assert av1_codec(.Some("Professional"), .Some(13), .Some("yuv444p12le")) == .Some("av01.2.13M.12")
+    assert bit_depth(.Some("yuv420p")) == 8 && bit_depth(.Some("yuv420p10le")) == 10 && bit_depth(.None) == 8
+}
+
+test "a codec name read from the film wins over the one guessed from ffprobe" {
+    let film = Stream { index: 0, codec_name: "hevc", profile: .Some("Main 10"), level: .Some(153) }
+    assert video_codec(film.clone(), .Some("hvc1.1.6.L63.90")) == .Some("hvc1.1.6.L63.90")
+    assert video_codec(film.clone(), .None) == .Some("hvc1.2.4.L153.B0")
+    assert video_codec(film.clone(), .Some("av01.0.04M.08")) == .Some("hvc1.2.4.L153.B0")
+    let picture = Stream { index: 0, codec_name: "h264", profile: .Some("High"), level: .Some(41) }
+    assert video_codec(picture.clone(), .Some("hvc1.1.6.L63.90")) == .Some("avc1.640029")
+    let webm = Stream { index: 0, codec_name: "vp9", profile: .Some("Profile 0") }
+    assert video_codec(webm.clone(), .Some("vp09.02.10.10")) == .Some("vp09.02.10.10")
+    assert video_codec(webm, .None) == .Some("vp09.00.10.08")
+}

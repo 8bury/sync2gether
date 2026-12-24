@@ -258,3 +258,13 @@ test "the keyframes of a fragmented film are read without running ffprobe" {
         assert keys[0] == 0.0 && keys[1] == 0.25
     }
 }
+
+test "the codec name of a film comes from its own header" {
+    let muxer = remux.Muxer.new([picture_mux()], 0.0)?
+    let whole = muxer.init()
+    whole.push_bytes(muxer.fragment(1, pictures([0, 7500]))?.view_of())
+    provide { remux.Source.Memory(whole) } {
+        let name = video_codec_name() ?? ""
+        assert name.starts_with("avc1.42")
+    }
+}

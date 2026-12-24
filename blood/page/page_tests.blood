@@ -229,7 +229,7 @@ test "reads wait for checked chunks and return exact ranges" {
 
 test "a far seek cancels what was coming" {
     let s = source(CHUNK * 40)
-    let f = fetcher(s, 16)
+    let f = fetcher(s, 64)
     answer(mut f, s, .None)
     assert f.read(0, 10).is_none()
     answer(mut f, s, .None)
@@ -259,6 +259,34 @@ test "damaged chunks and tables are retried and then given up" {
         broken.on_message(second)
         assert broken.error().is_some() == (attempt == MAX_RETRIES)
     }
+}
+
+test "a read the host could not do is retried and only then gives up" {
+    let s = source(CHUNK * 20)
+    let f = fetcher(s, 16)
+    assert f.set_table(s.table)
+    let failed = false
+    for attempt in 1..=MAX_RETRIES {
+        let _ = f.take_requests()
+        f.on_message(room.data.failure(.Chunk(0)))
+        assert f.slots[0].failures == attempt
+        let late = f.error() == .Some(.Unreadable)
+        assert late == (attempt == MAX_RETRIES)
+        failed = late
+    }
+    assert failed
+}
+
+test "how many blocks travel follows the measured speed" {
+    let s = source(CHUNK * 200)
+    let slow = fetcher(s, 200)
+    assert slow.set_table(s.table)
+    assert slow.take_requests().len() == room.pace.pipeline([], CHUNK.to_u32())
+    let fast = fetcher(s, 200)
+    fast.set_speeds([64_000_000])
+    assert fast.set_table(s.table)
+    assert fast.take_requests().len() == room.pace.pipeline([64_000_000.0], CHUNK.to_u32())
+    assert room.pace.pipeline([64_000_000.0], CHUNK.to_u32()) > room.pace.pipeline([], CHUNK.to_u32())
 }
 
 test "a chunk size of zero is harmless" {
@@ -292,14 +320,15 @@ test "the bytes stored in a row from the last read are counted" {
     assert f.ahead_bytes() == ahead - CHUNK * 5
 }
 
-test "chunks saved to disk are not downloaded again" {    let s = source(CHUNK * 20 + 7)
-    let f = fetcher(s, 8)
-    assert f.set_table(s.table) && f.ready()
-    assert f.table() == .Some(s.table)
-    assert !f.take_requests().contains(room.data.Request.HashTable)
+test "chunks saved to disk are not downloaded again" {
+    let s = source(CHUNK * 20 + 7)
+    let f = fetcher(s, 16)
     f.mark_on_disk([0, 1, 2, 999])
     assert f.is_on_disk(2) && !f.is_on_disk(999)
+    assert f.set_table(s.table) && f.ready()
+    assert f.table() == .Some(s.table)
     let asked = f.take_requests()
+    assert !asked.contains(room.data.Request.HashTable)
     assert !asked.contains(room.data.Request.Chunk(0)) && asked.contains(room.data.Request.Chunk(3))
     assert f.read(0, 10).is_none()
     assert !f.take_requests().contains(room.data.Request.Chunk(0))
@@ -317,7 +346,7 @@ test "chunks saved to disk are not downloaded again" {    let s = source(CHUNK *
 
 test "checked and moving chunks are reported to the page" {
     let s = source(CHUNK * 20)
-    let f = fetcher(s, 16)
+    let f = fetcher(s, 64)
     answer(mut f, s, .None)
     answer(mut f, s, .None)
     assert f.take_verified().contains(0)

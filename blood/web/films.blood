@@ -38,6 +38,7 @@ priv enum FetchCall {
     FileSize
     ReceivedBytes
     AheadBytes
+    SetSpeeds { speeds: Vec<u64> }
 }
 
 @std.Json(tag: "kind", rename_all: "snake_case")
@@ -149,6 +150,7 @@ priv fn on_fetcher(mut f: page.Fetcher, call: FetchCall, data: [u8]) -> Reply {
         .FileSize => return float(f.file_size().to_f64()),
         .ReceivedBytes => return float(f.received_bytes().to_f64()),
         .AheadBytes => return float(f.ahead_bytes().to_f64()),
+        .SetSpeeds { speeds } => f.set_speeds(speeds),
     }
     .Nothing
 }

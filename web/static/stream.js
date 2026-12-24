@@ -13,6 +13,7 @@ const MAX_SEND_BYTES = 4 * 1024 * 1024;
 const BACKOFF_MS = [300, 1000, 2000, 4000, 8000];
 const SILENT_MS = 3000;
 const LOOK_AGAIN_MS = 2000;
+const SPEEDS = 8;
 const PROGRESS_MS = 500;
 const WAIT_NOTICE_SECS = 30;
 const ACK_MS = 50;
@@ -246,6 +247,7 @@ class Stream {
     this.retryingAttempt = false;
     this.lastRelayConnected = false;
     this.lookAt = null;
+    this.speeds = [];
     this.heardBytes = 0;
     this.toldBytes = 0;
     this.toldAhead = 0;
@@ -704,10 +706,20 @@ class Stream {
         continue;
       }
       if (!bytes || !bytes.byteLength) continue;
-      quiet(this.store.putChunk(index, bytes));
+      this.store.putChunk(index, bytes).then((stored) => {
+        if (!stored || this.closed || this.client !== client) return;
+        try { client.mark_disk_cached([index]); } catch {}
+      }, () => {});
     }
   }
 
+  noteSpeed(bps) {
+    const client = this.client;
+    if (!client || typeof client.set_speeds !== "function" || !(bps > 0)) return;
+    this.speeds.push(bps);
+    if (this.speeds.length > SPEEDS) this.speeds.shift();
+    try { client.set_speeds(this.speeds); } catch {}
+  }
 
   onMessage(event) {
     if (this.closed) return;
@@ -989,6 +1001,7 @@ class Stream {
     const received = this.mse ? this.mse.receivedBytes : this.client.received_bytes();
     this.bps = this.lastProgress ? Math.round((received - this.lastBytes) * 8000 / elapsed) : 0;
     if (this.mse && this.lastProgress && this.phase === "streaming") this.mse.noteRate(this.bps);
+    if (!this.mse && this.lastProgress && this.phase === "streaming") this.noteSpeed(this.bps);
     this.lastProgress = time;
     this.lastBytes = received;
     const reconnecting = this.phase !== "streaming";
@@ -1073,6 +1086,7 @@ class Stream {
     this.lastArrival = 0;
     this.lastProgress = 0;
     this.lastBytes = 0;
+    this.speeds = [];
     if (mse) {
       try { mse.close(); } catch {}
     }

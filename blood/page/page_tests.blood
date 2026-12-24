@@ -111,6 +111,30 @@ test "segments needed now are fetched even without room" {
     assert huge.stored_count() == 2 && huge.is_stored(0) && huge.is_stored(1)
 }
 
+test "a tight budget is respected inside the window that is needed" {
+    let p = plan(40, 0)?
+    let _ = p.received(0, 20 * SEGMENT)
+    p.set_playhead(40.0)
+    let asked = p.next_requests()
+    assert asked == [10, 11]
+    for i in asked { let _ = p.received(i.to_u64(), 20 * SEGMENT) }
+    assert p.stored_bytes() == 40 * SEGMENT
+    assert p.is_stored(10) && p.is_stored(11)
+    for _ in 0..20u64 { assert p.next_requests().is_empty() }
+}
+
+test "the bytes already stored are the ones reported" {
+    let p = plan(100, std.u64.MAX)?
+    let _ = p.received(0, 3_000_000)
+    let _ = p.received(1, 1_000_000)
+    let progress = p.progress(9_000_000, 0, false)
+    assert progress.cached_bytes == 4_000_000
+    assert progress.buffered_ahead_bytes == 4_000_000
+    p.set_playhead(8.0)
+    let later = p.progress(9_000_000, 0, false)
+    assert later.cached_bytes == 4_000_000 && later.buffered_ahead_bytes == 0
+}
+
 test "shrinking the budget drops what was watched first" {
     let p = plan(100, std.u64.MAX)?
     let _ = deliver(mut p)

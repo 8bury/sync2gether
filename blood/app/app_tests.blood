@@ -34,6 +34,23 @@ test "the picture follows the window up to what the processor can draw" {
     assert pack_size(3, 4) >> 32 == 3
 }
 
+test "the loop waits for the beat until a film has to be kept in time" {
+    let d = desk.Desk.new(.En, 7)
+    assert !d.wants_step()
+    assert next_wait(d, 1_000.0, 1_005.0, 1_200.0) == 200
+    d.view.player.status.loaded = true
+    assert !d.wants_step()
+    d.view.player.status.paused = false
+    assert d.wants_step()
+    assert next_wait(d, 1_000.0, 1_005.0, 1_200.0) == 5
+    d.view.preparing = true
+    assert d.wants_step()
+    d.view.preparing = false
+    d.view.player.status.loaded = false
+    d.view.player.status.paused = true
+    assert next_wait(d, 1_000.0, 1_005.0, 1_200.0) == 200
+}
+
 test "a diagnostic line tells which part stopped and nothing about the session" {
     let p = Pulse.new()
     p.engine.store(5_000_000, .Relaxed)

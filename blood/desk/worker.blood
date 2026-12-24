@@ -296,6 +296,15 @@ pub fn Desk.tick(mut d: Desk, roomy: Vec<u64>) {
     }
 }
 
+pub fn Desk.wants_step(d: Desk) -> bool {
+    let status = d.view.player.status
+    if status.loaded && !status.paused && !status.ended { return true }
+    if d.view.loading || d.view.preparing || d.view.scheduled { return true }
+    if d.view.stream.active || d.stream.waiting_since.is_some() || d.stream.reconnect_at.is_some() { return true }
+    if d.player.is_empty() && d.lines.is_empty() && d.files.is_empty() && d.streams.is_empty() && d.outbox.is_empty() { return !d.pages.is_empty() }
+    true
+}
+
 pub fn Desk.heartbeat(mut d: Desk) {
     match d.view.role {
         .Host => {

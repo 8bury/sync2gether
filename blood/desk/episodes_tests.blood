@@ -232,7 +232,7 @@ test "a file that is not the film of the room leaves the stream alone" {
     assert d.stream.session.is_none() && last_load(d) == .Some("/s/mine.mkv")
 }
 
-test "a refused reconnect is retried and an explicit stop holds for the next film" {
+test "a refused reconnect is retried with the film it already has" {
     let d = guest_of(media_of("a", 10), "E1.mkv")
     d.view.file = .Some("E1.mkv")
     d.follow_stream()
@@ -241,9 +241,32 @@ test "a refused reconnect is retried and an explicit stop holds for the next fil
     assert d.stream.session.is_some() && d.view.file == .Some("E1.mkv")
     assert d.view.stream.phase is .Reconnecting
     assert d.stream.reconnect_at.is_some()
-    d.stream_stopped(d.stream.id, true)
-    assert d.stream.session.is_none() && d.view.file.is_none()
+    assert d.shelf.follows_stream
+}
+
+test "a guest that was receiving the film receives the next one by itself" {
+    let d = guest_of(media_of("a", 10), "E1.mkv")
+    d.view.file = .Some("E1.mkv")
+    d.ask_for_stream()
+    d.stream.session = .Some(Holding { media: media_of("a", 10), digest: "d", stats: CacheStats {} })
+    d.view.stream = Telemetry { active: true, phase: .Streaming }
+    let id = d.stream.id
+    d.streams.clear()
     told(mut d, media_of("b", 20), "E2.mkv", 2, false)
+    d.stream_stopped(id, true)
+    assert d.shelf.follows_stream
+    d.follow_host()
+    assert d.streams.any { o => o is .Offer { reuse, .. } && !reuse }
+}
+
+test "the host ending the stream on the same film stops following" {
+    let d = guest_of(media_of("a", 10), "E1.mkv")
+    d.view.file = .Some("E1.mkv")
+    d.follow_stream()
+    d.stream.session = .Some(Holding { media: media_of("a", 10), digest: "d", stats: CacheStats {} })
+    d.stream_stopped(d.stream.id, true)
+    assert !d.shelf.follows_stream
+    assert d.stream.session.is_none() && d.view.file.is_none()
     d.follow_host()
     assert !d.view.stream.active
 }

@@ -870,6 +870,24 @@ test "four pages play together, see each other and welcome a latecomer" {
     }
 }
 
+test "a room opened in a page jumps to where its film can start" {
+    provide { secure.Sodium } {
+        let g = group(["Ana"])?
+        g.host.control(.Seek(41.0), g.now)
+        turn(mut g, 300)
+        assert g.host.view().position == 41.0 && g.host.key_before(41.0) == 41.0
+        g.host.control(.Seek(0.0), g.now)
+        turn(mut g, 300)
+        g.host.use_index(room.data.encode_mse_index(segments(20)))
+        g.host.control(.Seek(41.0), g.now)
+        turn(mut g, 300)
+        assert g.host.view().position == 40.0 + room.KEY_NUDGE && drift(g, 0) < 0.05
+        assert g.host.key_before(39.0) == 36.0 + room.KEY_NUDGE
+        g.host.use_index([1, 2, 3])
+        assert g.host.key_before(39.0) == 36.0 + room.KEY_NUDGE
+    }
+}
+
 test "each page that streams from the host is served on its own" {
     provide { secure.Sodium } {
         let g = group(["Ana", "Bia"])?

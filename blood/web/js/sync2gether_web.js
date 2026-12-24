@@ -256,6 +256,8 @@ export class WebHost extends Room {
     this.ask("set_loading", { file_name: text(fileName), done: whole(done), total: whole(total), now });
   }
 
+  use_index(index) { this.ask("use_index", {}, index); }
+  key_before(position) { return float(this.bytes("key_before", { position: Number(position) || 0 })); }
   take_control_output() { return this.bytes("take_control_output"); }
   take_accept_output(id) { return this.bytes("take_accept_output", { id }); }
   room() { return this.text("room"); }

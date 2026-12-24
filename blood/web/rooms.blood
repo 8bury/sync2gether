@@ -56,6 +56,8 @@ priv enum HostCall {
     SetMedia { hash: Option<str>, bytes: u64, file_name: Option<str>, now: f64 }
     SetLoading { file_name: Option<str>, done: u64, total: u64, now: f64 }
     Generation
+    UseIndex
+    KeyBefore { position: f64 }
     PlayerStatus { now: f64 }
     PlayerPrepared { token: u64, now: f64 }
     PlayerStarted { token: u64, at: f64, now: f64 }
@@ -195,6 +197,8 @@ priv fn on_host(mut h: page.Host, move call: HostCall, data: [u8]) -> Reply need
             h.set_loading(file_name, .Some(room.Verification { bytes: done, total }), now)
         },
         .Generation => return .Number(h.generation()),
+        .UseIndex => h.use_index(data),
+        .KeyBefore { position } => return float(h.key_before(position)),
         .PlayerStatus { now } => {
             if (try std.json.decode_bytes<room.PlayerStatus>(data)) is .Ok(status) { h.player_status(status, now) }
         },

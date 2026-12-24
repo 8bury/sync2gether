@@ -120,6 +120,13 @@ pub fn Host.generation(h: Host) -> u64 { h.generation }
 
 pub fn Host.is_connected(h: Host) -> bool { h.core.is_connected() }
 
+pub fn Host.use_index(mut h: Host, index: [u8]) {
+    let segments = room.data.decode_mse_index(index) catch { _ => return }
+    h.core.use_keys(segments.map { segment => segment.start_ms.to_f64() / 1000.0 })
+}
+
+pub fn Host.key_before(h: Host, position: f64) -> f64 { h.core.session.key_before(position) }
+
 pub fn Host.take_control_output(mut h: Host) -> Vec<u8> { h.link.take_control_output() }
 
 pub fn Host.take_accept_output(mut h: Host, id: u64) -> Vec<u8> { h.link.take_accept_output(id) }

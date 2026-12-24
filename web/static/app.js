@@ -1218,6 +1218,9 @@ async function openHostFile(file, data, id) {
   }
   app.hostRemux = remux;
   const generation = offerHostFile(file, data, remux);
+  remux.index(0, remux).then((index) => {
+    if (app.hostRemux === remux) hostCtrl.call((h) => h.use_index(index));
+  }, () => {});
   if (probe.skippedAudio?.length) {
     setNotice(`O navegador não toca o áudio ${probe.skippedAudio.join(", ")} deste arquivo. Pelo app, todas as faixas tocam.`, NOTICE_MS);
   }
@@ -1244,8 +1247,10 @@ function minuteOfHost(view) {
     const at = app.resumeAt;
     app.resumeAt = null;
     if (at < status.duration) {
-      app.resumedFrom = at;
-      hostCtrl.call((h) => h.seek(at, now()));
+      hostCtrl.call((h) => {
+        app.resumedFrom = h.key_before(at);
+        h.seek(app.resumedFrom, now());
+      });
     }
     return;
   }

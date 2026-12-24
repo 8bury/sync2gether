@@ -21,8 +21,8 @@ pub const BOARDING_AFTER_MS: f64 = 700.0
 pub const BOARDING_LEAD_MS: f64 = 1500.0
 pub const MAX_BOARDING_LEAD_MS: f64 = 12_000.0
 pub const BOARDING_DRIFT_SECS: f64 = 2.0
-pub const WEB_SPEED_STEP: f64 = 0.005
-pub const WEB_SPEED_HOLD_MS: f64 = 500.0
+pub const SPEED_STEP: f64 = 0.005
+pub const SPEED_HOLD_MS: f64 = 500.0
 
 @derive(std.Json, Copy, Eq)
 pub struct PlayerStatus {
@@ -488,9 +488,9 @@ priv fn reconcile(mut d: PlayerDriver, paused: bool, duration: f64, target: f64,
 }
 
 priv fn stepped_speed(d: PlayerDriver, speed: f64, now: f64) -> f64 {
-    if !d.web || speed == 1.0 { return speed }
-    if (speed - d.speed).abs() < WEB_SPEED_STEP * 0.75 || now - d.speed_changed_ms < WEB_SPEED_HOLD_MS { return d.speed }
-    (speed / WEB_SPEED_STEP).round() * WEB_SPEED_STEP
+    if speed == 1.0 { return speed }
+    if (speed - d.speed).abs() < SPEED_STEP * 0.75 || now - d.speed_changed_ms < SPEED_HOLD_MS { return d.speed }
+    (speed / SPEED_STEP).round() * SPEED_STEP
 }
 
 priv fn set_speed(mut d: PlayerDriver, wanted: f64, now: f64, mut out: Vec<PlayerCommand>) {

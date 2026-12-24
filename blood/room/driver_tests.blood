@@ -210,27 +210,31 @@ test "boarding ends when the room pauses and when the film is about to end" {
     assert !late.any { c => c.command is .Prepare { .. } }
 }
 
-priv fn speeds_of(web: bool) -> Vec<f64> {
+priv fn speeds_of(web: bool) -> Vec<Timed> {
     let d = PlayerDriver.new(web)
     let commands = drive(mut d, playing_room(10.0), settled(), 3000.0, { now =>
         status_at(now, 10.0 + now / 1000.0 - (0.3 - 0.2 * (now / 3000.0).min(1.0)), false)
     })
-    let out: Vec<f64> = []
+    let out: Vec<Timed> = []
     for c in commands {
-        if c.command is .Speed(speed) { out.push(speed) }
-        if c.command is .Seek(_) { out.push(-1.0) }
+        if c.command is .Speed(_) { out.push(move c) }
     }
     out
 }
 
-test "web speed commands are quantized and sparse" {
-    assert speeds_of(false).len() > 20
-    let web = speeds_of(true)
-    assert web.len() >= 1 && web.len() <= 6
-    assert web[0] > 1.02
-    for speed in web {
-        let steps = speed / WEB_SPEED_STEP
-        assert (steps - steps.round()).abs() < 1e-6
-        assert speed >= 1.0 && speed <= 1.05
+test "speed commands are quantized and come at most one every half second" {
+    for web in [false, true] {
+        let commands = speeds_of(web)
+        assert commands.len() >= 1 && commands.len() <= 7
+        for i in 1..commands.len() {
+            assert commands[i].at - commands[i - 1].at >= SPEED_HOLD_MS
+        }
+        for c in commands {
+            if c.command is .Speed(speed) {
+                let steps = speed / SPEED_STEP
+                assert (steps - steps.round()).abs() < 1e-6
+                assert speed > 1.0 && speed <= 1.0 + WEB_MAX_SPEED_DEVIATION
+            }
+        }
     }
 }

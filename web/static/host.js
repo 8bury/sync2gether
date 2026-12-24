@@ -151,7 +151,7 @@ export class HostController {
         }
         this.closeAccept(command.id);
       } else if (command.kind === "web_stream_offer") {
-        this.onStreamOffer?.(command.id, command.sdp);
+        this.onStreamOffer?.(command.id, command.sdp, command.name || null);
       } else if (command.kind === "stream_stop") {
         this.onStreamStop?.(command.id);
       } else if (command.kind === "person_news") {

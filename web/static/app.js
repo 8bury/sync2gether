@@ -74,6 +74,7 @@ const app = {
   resumedFrom: null,
   hostRemux: null,
   hostLocalMse: null,
+  streamNames: new Map(),
   refused: null,
   hostEnded: false,
   hostHidden: false,
@@ -141,9 +142,14 @@ const hostStream = new HostStreamController({
     return ok;
   },
   onFail: (id) => {
+    const name = app.streamNames.get(id) || null;
+    app.streamNames.delete(id);
+    setToast(name ? `${name} não recebeu o filme. Peça para usar o próprio arquivo.` : "Um convidado não recebeu o filme. Peça para usar o próprio arquivo.");
     hostCtrl.call((h) => h.stop_stream(id, now()));
+    render(true);
   },
   onOver: (id) => {
+    app.streamNames.delete(id);
     hostCtrl.call((h) => h.stream_over(id, now()));
   },
   onStateChange: () => render(true),
@@ -156,8 +162,14 @@ const hostCtrl = new HostController({
     if (!view.ended) minuteOfHost(view);
     renderHostView(view, false);
   },
-  onStreamOffer: (id, sdp) => hostStream.handleOffer(id, sdp),
-  onStreamStop: (id) => hostStream.handleRemoteStop(id),
+  onStreamOffer: (id, sdp, name) => {
+    app.streamNames.set(id, name || null);
+    hostStream.handleOffer(id, sdp);
+  },
+  onStreamStop: (id) => {
+    app.streamNames.delete(id);
+    hostStream.handleRemoteStop(id);
+  },
   onPersonNews: showPersonNews,
   onTick: () => {
     hostStream.pump();
@@ -919,6 +931,7 @@ function freshRoom() {
   app.toast = null;
   app.refused = null;
   app.hostHidden = false;
+  app.streamNames.clear();
   setNotice(null);
 }
 

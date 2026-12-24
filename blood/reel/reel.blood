@@ -65,6 +65,7 @@ priv struct Sound {
 pub struct Reel {
     priv remuxer: remux.Remuxer
     priv video: u64
+    priv rate: u32
     priv sounds: Vec<Sound>
     priv default_audio: Option<u8>
     priv skipped: Vec<str>
@@ -181,11 +182,20 @@ priv fn choose(tracks: Vec<remux.Track>) -> Choice fails { Refused } {
     Choice { video: found, sounds: same_codec(move sounds), skipped: move skipped }
 }
 
+priv fn mux_rate(media: remux.Media, video: u64) -> u32 {
+    let base = media.tracks[video].time_base
+    if base.den == 0 { return 90_000 }
+    let exact = base.num == 1 && base.den <= 10_000_000 && 90_000 % base.den != 0
+    if media.container is .Matroska && !exact { return 90_000 }
+    base.den
+}
+
 pub fn Reel.open() -> Reel needs { remux.Source } fails { Refused } {
     let media = remux.open() catch { _ => fail .NotMatroska }
     if !(media.container is .Matroska) { fail .NotMatroska }
     let choice = choose(media.tracks)?
     let picture = media.tracks[choice.video].codec_id.clone()
+    let rate = mux_rate(media, choice.video)
     let tracks: Vec<u64> = [choice.video]
     for sound in choice.sounds { tracks.push(sound.track) }
     let remuxer = remux.Remuxer.new(move media, remux.RemuxOptions { tracks: move tracks, target_duration: TARGET_SECONDS, start_at_video: true }) catch {
@@ -197,6 +207,7 @@ pub fn Reel.open() -> Reel needs { remux.Source } fails { Refused } {
     Reel {
         remuxer: move remuxer,
         video: choice.video,
+        rate,
         default_audio: match preferred(choice.sounds) {
             .Some(i) => .Some(i.to_u8()),
             .None => .None,
@@ -245,7 +256,8 @@ pub fn Reel.init(r: Reel, track: u8) -> Vec<u8> fails { Failure } {
 
 pub fn Reel.segment(r: Reel, track: u8, index: u32) -> Vec<u8> needs { remux.Source } fails { Failure } {
     let tracks = r.pick(track)?
-    r.remuxer.segment_of(index.to_u64(), tracks) catch { e => fail failure(e) }
+    let bytes = r.remuxer.segment_of(index.to_u64(), tracks) catch { e => fail failure(e) }
+    split(bytes, PIECE_SECONDS, r.rate)
 }
 
 pub fn keyframes() -> Option<Vec<f64>> needs { remux.Source } {

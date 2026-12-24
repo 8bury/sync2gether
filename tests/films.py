@@ -60,6 +60,31 @@ def compare_sound(film, stream, first, whole, heard):
     return None
 
 
+def top_boxes(blob):
+    at, out = 0, []
+    while at + 8 <= len(blob):
+        size = int.from_bytes(blob[at:at + 4], "big")
+        if size < 8 or at + size > len(blob):
+            break
+        out.append(blob[at + 4:at + 8])
+        at += size
+    return out
+
+
+def pieces(name, parts, durations, bad):
+    for i, part in enumerate(parts):
+        kinds = top_boxes(part)
+        if not kinds or any(kind not in (b"moof", b"mdat") for kind in kinds):
+            bad.append(f"{name}: segment {i} has boxes {[kind.decode(errors='replace') for kind in kinds[:6]]}")
+            continue
+        moofs, mdats = kinds.count(b"moof"), kinds.count(b"mdat")
+        if moofs != mdats or kinds[0] != b"moof" or kinds[-1] != b"mdat":
+            bad.append(f"{name}: segment {i} has {moofs} moofs and {mdats} mdats")
+            continue
+        if moofs < (1 if durations[i] <= 750 else 2):
+            bad.append(f"{name}: segment {i} of {durations[i]} ms came in {moofs} piece(s)")
+
+
 def judge(film, folder, said):
     bad = []
     facts = {line.split(" ")[0]: line.split(" ", 1)[1] for line in said.splitlines() if line.split(" ")[0] in ("mse", "keys", "mkv-keys", "mp4-keys", "refused")}
@@ -74,6 +99,7 @@ def judge(film, folder, said):
     expected, _ = pictures(film, video)
     index = open(f"{folder}/index", "rb").read()
     starts = [int.from_bytes(index[at:at + 8], "big") for at in range(4, len(index), 12)]
+    durations = [int.from_bytes(index[at + 8:at + 12], "big") for at in range(4, len(index), 12)]
     for track in [255] + list(range(len(mse["audio_tracks"]))):
         name = f"track {track}"
         parts = []
@@ -82,6 +108,8 @@ def judge(film, folder, said):
                 parts.append(open(f"{folder}/segment-{track}-{i}", "rb").read())
             except FileNotFoundError:
                 bad.append(f"{name}: no segment {i}")
+        if track == 255:
+            pieces(name, parts, durations, bad)
         try:
             init = open(f"{folder}/init-{track}", "rb").read()
         except FileNotFoundError:

@@ -72,3 +72,174 @@ test "sound follows the exact grid of its packets unless there is a real gap" {
     put_sound(mut packets, track, 0, .Some(-1024), mut out)
     assert [p.pts for p in out] == [-1024i64, 0, 1024, 2048, 3072]
 }
+
+priv fn picture_mux() -> remux.MuxTrack {
+    remux.MuxTrack { kind: .Video, codec: .H264, codec_private: [1, 66, 0, 30, 0xff, 0xe1, 0, 3, 0x67, 66, 0, 1, 0, 2, 0x68, 1], timescale: 90_000, width: 320, height: 180 }
+}
+
+priv fn sound_mux() -> remux.MuxTrack {
+    remux.MuxTrack { kind: .Audio, codec: .Aac, codec_private: [0x11, 0x90], timescale: 48_000, sample_rate: 48_000, channels: 2 }
+}
+
+priv fn straight() -> Vec<i64> { [i.to_i64() * 7500 for i in 0..12u64] }
+
+priv fn jumbled() -> Vec<i64> {
+    let out: Vec<i64> = []
+    for i in 0..12u64 {
+        let shown: i64 = if i == 1 { 15_000 } else if i == 2 { 7500 } else { i.to_i64() * 7500 }
+        out.push(shown)
+    }
+    out
+}
+
+priv fn pictures(shown: Vec<i64>) -> Vec<remux.Packet> {
+    let out: Vec<remux.Packet> = []
+    for i in 0..shown.len() {
+        out.push(remux.Packet { track: 0, pts: shown[i], duration: .Some(7500), key: i == 0, data: [i.to_u8(), 7, 9] })
+    }
+    out
+}
+
+priv fn both(shown: Vec<i64>) -> Vec<remux.Packet> {
+    let out: Vec<remux.Packet> = pictures(shown)
+    for i in 0..47u64 {
+        out.push(remux.Packet { track: 1, pts: (i * 1024).to_i64(), duration: .Some(1024), key: true, data: [i.to_u8(), 5] })
+    }
+    out
+}
+
+priv fn packets_in(move file: Vec<u8>, track: u64) -> Vec<remux.Packet> fails { remux.Error } {
+    provide { remux.Source.Memory(move file) } {
+        let media = remux.open()?
+        let out: Vec<remux.Packet> = []
+        let p = media.packets_of([track])?
+        while p.next(media)? is .Some(packet) { out.push(packet) }
+        out
+    }
+}
+
+priv fn kinds_of(bytes: [u8]) -> Vec<str> {
+    let out: Vec<str> = []
+    let at: u64 = 0
+    while at + 8 <= bytes.len() {
+        let size = std.bytes.load_u32_be(bytes, at).to_u64()
+        if size < 8 || at + size > bytes.len() { break }
+        if kind_is(bytes, at, "moof") {
+            out.push("moof")
+        } else if kind_is(bytes, at, "mdat") {
+            out.push("mdat")
+        } else {
+            out.push("other")
+        }
+        at += size
+    }
+    out
+}
+
+priv fn pieces_of(bytes: [u8]) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let at: u64 = 0
+    while at + 8 <= bytes.len() {
+        let start = at
+        let moof = std.bytes.load_u32_be(bytes, at).to_u64()
+        if moof < 8 || at + moof + 8 > bytes.len() { break }
+        at += moof
+        let mdat = std.bytes.load_u32_be(bytes, at).to_u64()
+        if mdat < 8 || at + mdat > bytes.len() { break }
+        at += mdat
+        out.push((start, at))
+    }
+    out
+}
+
+priv fn sequence_at(bytes: [u8], at: u64) -> u32 { std.bytes.load_u32_be(bytes, at + 20) }
+
+test "a segment is cut into pieces of about the length asked for" {
+    let muxer = remux.Muxer.new([picture_mux(), sound_mux()], 0.0)?
+    let segment = muxer.fragment(3, both(straight()))?
+    assert kinds_of(segment.view_of()) == ["moof", "mdat"]
+    let cut = split(segment.clone(), 0.25, 90_000)
+    assert kinds_of(cut.view_of()) == ["moof", "mdat", "moof", "mdat", "moof", "mdat", "moof", "mdat"]
+    let pieces = pieces_of(cut.view_of())
+    assert pieces.len() == 4
+    assert sequence_at(cut.view_of(), pieces[0].0) == 768
+    assert sequence_at(cut.view_of(), pieces[3].0) == 771
+}
+
+test "a piece keeps every picture and every frame of sound exactly as it was" {
+    let muxer = remux.Muxer.new([picture_mux(), sound_mux()], 0.0)?
+    let segment = muxer.fragment(3, both(jumbled()))?
+    let before = muxer.init()
+    before.push_bytes(segment.view_of())
+    let after = muxer.init()
+    after.push_bytes(split(segment, 0.25, 90_000).view_of())
+    for track in 0..2u64 {
+        let was = packets_in(before.clone(), track)?
+        let now = packets_in(after.clone(), track)?
+        assert now.len() == was.len()
+        for i in 0..was.len() {
+            assert now[i].pts == was[i].pts && now[i].data == was[i].data && now[i].key == was[i].key
+            assert now[i].duration == was[i].duration && (now[i].dts ?? 0) == (was[i].dts ?? 0)
+        }
+    }
+}
+
+test "in the middle of a group of pictures a piece starts on a picture that is not a keyframe" {
+    let muxer = remux.Muxer.new([picture_mux()], 0.0)?
+    let init = muxer.init()
+    let cut = split(muxer.fragment(1, pictures(straight()))?, 0.25, 90_000)
+    let pieces = pieces_of(cut.view_of())
+    assert pieces.len() == 4
+    for i in 0..pieces.len() {
+        let one = init.clone()
+        one.push_bytes(cut.view_of()[pieces[i].0..pieces[i].1])
+        let found = packets_in(one, 0)?
+        assert found.len() == 3
+        assert found[0].key == (i == 0)
+    }
+}
+
+test "a piece holds the time asked for and the next one starts where it ended" {
+    let muxer = remux.Muxer.new([picture_mux(), sound_mux()], 0.0)?
+    let init = muxer.init()
+    let cut = split(muxer.fragment(1, both(straight()))?, 0.25, 90_000)
+    let pieces = pieces_of(cut.view_of())
+    assert pieces.len() == 4
+    let next: i64 = -1
+    let heard: i64 = 0
+    for i in 0..pieces.len() {
+        let one = init.clone()
+        one.push_bytes(cut.view_of()[pieces[i].0..pieces[i].1])
+        let shown = packets_in(one.clone(), 0)?
+        let sound = packets_in(one, 1)?
+        assert shown.len() == 3 && sound.len() > 0
+        assert shown[0].pts == next || next < 0
+        assert shown[shown.len() - 1].pts - shown[0].pts <= 3 * 7500
+        assert sound[0].pts >= heard
+        next = shown[shown.len() - 1].pts + 7500
+        heard = sound[sound.len() - 1].pts + 1024
+    }
+}
+
+test "a segment without sound is cut the same way" {
+    let muxer = remux.Muxer.new([picture_mux()], 0.0)?
+    let cut = split(muxer.fragment(1, pictures(straight()))?, 0.25, 90_000)
+    assert kinds_of(cut.view_of()).len() == 8
+    let pieces = pieces_of(cut.view_of())
+    for i in 0..pieces.len() {
+        let one = muxer.init()
+        one.push_bytes(cut.view_of()[pieces[i].0..pieces[i].1])
+        assert packets_in(one, 0)?.len() == 3
+    }
+}
+
+test "a segment that needs no cut, or was not written the way this reads, comes back untouched" {
+    let muxer = remux.Muxer.new([picture_mux(), sound_mux()], 0.0)?
+    let segment = muxer.fragment(1, both(straight()))?
+    let junk: Vec<u8> = [97, 98, 99]
+    assert split(segment.clone(), 4.0, 90_000) == segment
+    assert split(segment.clone(), 0.25, 0) == segment
+    assert split(muxer.init(), 0.25, 90_000) == muxer.init()
+    assert split(junk.clone(), 0.25, 90_000) == junk
+}
+

@@ -43,6 +43,9 @@ const PENDING_SEEK_MS = 800;
 const LAST_SECOND = 1;
 const DBLCLICK_MS = 250;
 const DBLCLICK_UNDO_MS = 700;
+const CONNECT_TRYING_MS = 8000;
+const CONNECT_TEXT = "Entrando…";
+const CONNECT_TRYING_TEXT = "Ainda tentando falar com a sala…";
 
 const app = {
   role: "guest",
@@ -78,6 +81,7 @@ const app = {
   refused: null,
   hostEnded: false,
   hostHidden: false,
+  connectingSince: null,
   rememberedText: null,
   lastActivity: 0,
   controlsVisible: true,
@@ -1338,6 +1342,17 @@ function setPlayerMode(active) {
   }
 }
 
+function showConnecting() {
+  app.connectingSince = now();
+  $("connecting-text").textContent = CONNECT_TEXT;
+  show("connecting");
+}
+
+function connectingText() {
+  const since = app.connectingSince ?? now();
+  return now() - since >= CONNECT_TRYING_MS ? CONNECT_TRYING_TEXT : CONNECT_TEXT;
+}
+
 export function show(id) {
   for (const section of ["entry", "join", "connecting", "ended", "room"]) {
     $(section).hidden = section !== id;
@@ -1530,6 +1545,7 @@ function render(force) {
   }
   if (!app.everConnected) {
     show("connecting");
+    $("connecting-text").textContent = connectingText();
     return;
   }
   followFilm(view);
@@ -1814,6 +1830,7 @@ export function bindEvents() {
   $("choose-other").addEventListener("click", () => openPicker());
   $("got-invite").addEventListener("click", () => askInvite("", ""));
   $("join-back").addEventListener("click", goHome);
+  $("connecting-back").addEventListener("click", goHome);
   for (const id of ["copy-invite", "popover-invite"]) {
     $(id).addEventListener("click", async () => {
       noteActivity();
@@ -1859,7 +1876,7 @@ export function bindEvents() {
     const code = value.includes("#") ? value.slice(value.indexOf("#") + 1) : value;
     saveName($("entry-name").value);
     player.unlock();
-    show("connecting");
+    showConnecting();
     join(safeDecode(code));
   });
   $("again").addEventListener("click", goHome);
@@ -2274,7 +2291,7 @@ function boot() {
   if (fragment) {
     history.replaceState(null, "", location.pathname + location.search);
     if (remembered()?.code === fragment) {
-      show("connecting");
+      showConnecting();
       join(fragment);
     } else {
       askInvite(fragment, "");
@@ -2288,7 +2305,7 @@ function boot() {
   }
   const saved = remembered();
   if (saved && saved.code) {
-    show("connecting");
+    showConnecting();
     join(saved.code);
     return;
   }

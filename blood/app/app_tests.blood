@@ -97,7 +97,8 @@ test "a scheduled start is watched by the control thread and never slept over" {
     assert turn_ms(1000.0, 0.0) == 10
     assert turn_ms(1000.0, 1200.0) == 10
     assert turn_ms(1000.0, 1000.5) == 1
-    assert turn_ms(1000.0, 900.0) == 1
+    assert turn_ms(1000.0, 990.0) == 1
+    assert turn_ms(1000.0, 800.0) == 10
     assert watch_start(desk.PlayerOrder.Schedule { id: 1, at_ms: 500.0 }, 0.0) == 500.0
     assert watch_start(desk.PlayerOrder.Pause(true), 500.0) == 500.0
 }

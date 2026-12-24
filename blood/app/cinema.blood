@@ -1,6 +1,7 @@
 namespace app
 
 priv const TURN_MS: i64 = 10
+priv const LATE_START_MS: f64 = 100.0
 priv const REST_MS: i64 = 50
 priv const DARK_MS: i64 = 15
 priv const PAUSE_NS: u64 = 100_000_000
@@ -24,8 +25,8 @@ priv fn gone(w: Wires, fault: desk.PlayerFault) {
 }
 
 priv fn turn_ms(now: f64, start_at: f64) -> i64 {
-    if start_at <= 0.0 { return TURN_MS }
     let left = start_at - now
+    if start_at <= 0.0 || left < -LATE_START_MS { return TURN_MS }
     if left <= 0.0 { return 1 }
     std.num.min(left.to_i64() + 1, TURN_MS)
 }

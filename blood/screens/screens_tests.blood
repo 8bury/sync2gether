@@ -306,6 +306,31 @@ test "a room with nobody else leaves at once, and one person is named in the sin
     assert shown(b).contains("The room also closes for Ana.")
 }
 
+test "escape closes the panel, then the menus, then full screen, then the room" {
+    let b = Bench.new()
+    b.see(.Watching)
+    b.a.room_panel = true
+    b.a.menu = Menu.Tracks
+    b.a.fullscreen = true
+    b.paint()
+    b.press(.Escape)
+    assert !b.a.room_panel
+    assert b.a.menu == Menu.Tracks
+    assert b.a.fullscreen
+    b.press(.Escape)
+    assert b.a.menu == Menu.Nothing
+    assert b.a.fullscreen
+    b.press(.Escape)
+    assert !b.a.fullscreen
+    assert b.asked() == ""
+    b.a.place = Place.Lobby
+    b.press(.Escape)
+    assert b.a.confirm
+    b.press(.Escape)
+    assert !b.a.confirm
+    assert b.asked() == ""
+}
+
 test "a visitor is let in or refused by the host" {
     let b = Bench.new()
     b.see(.Approval)

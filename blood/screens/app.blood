@@ -382,7 +382,7 @@ priv fn App.close_menu(mut a: App) {
 }
 
 priv fn App.escape(mut a: App) {
-    if a.menu != Menu.Nothing { a.close_menu() } else if a.confirm { a.confirm = false } else if a.watching() { a.fullscreen = false } else { a.back() }
+    if a.confirm { a.confirm = false } else if a.watching() && a.room_panel { a.room_panel = false } else if a.menu != Menu.Nothing { a.close_menu() } else if a.watching() { a.fullscreen = false } else { a.back() }
 }
 
 priv fn App.edit_code(mut a: App, change: ui.FieldChange) {

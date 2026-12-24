@@ -526,6 +526,38 @@ test "a group pauses when most of it is stuck" {
     assert s.state.resuming()
 }
 
+test "someone who stalled before is dropped at once when it happens again" {
+    let s = group(["Bia"])
+    start_group(mut s, 10.0)
+    stall(mut s, 1, true)
+    let _ = s.advance(1000.0)
+    let held = 1000.0 + BUFFER_DEBOUNCE_MS
+    let _ = s.advance(held)
+    assert s.state.waiting_buffer
+    let _ = s.advance(held + GROUP_WAIT_MS)
+    assert !s.seats[1].joined
+
+    stall(mut s, 1, false)
+    let back = held + GROUP_WAIT_MS + 500.0
+    start_group(mut s, back)
+    assert !s.state.paused && s.seats[1].joined
+
+    stall(mut s, 1, true)
+    let _ = s.advance(back + 500.0)
+    let _ = s.advance(back + 500.0 + BUFFER_DEBOUNCE_MS)
+    assert !s.state.paused && !s.seats[1].joined
+
+    stall(mut s, 1, false)
+    go_to(mut s, 1, 7000.0)
+    let _ = s.advance(7000.0)
+    assert s.seats[1].joined && !s.state.paused
+
+    stall(mut s, 1, true)
+    let _ = s.advance(185_800.0)
+    let _ = s.advance(185_800.0 + BUFFER_DEBOUNCE_MS)
+    assert !s.state.paused && !s.seats[1].joined
+}
+
 test "two people wait for each other for as long as it takes" {
     let s = ready_session()
     assert start(mut s)

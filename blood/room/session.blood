@@ -215,7 +215,7 @@ priv fn most_are_stuck(s: Session) -> bool {
 }
 
 priv fn leave_behind(mut s: Session, i: u64, now: f64) {
-    if s.seats[i].known && s.seats[i].slow_since.is_none() { s.seats[i].slow_since = .Some(now) }
+    if s.seats[i].known { s.seats[i].slow_since = .Some(now) }
     s.seats[i].joined = false
     s.state.revision += 1
 }

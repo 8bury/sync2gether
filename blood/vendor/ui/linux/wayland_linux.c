@@ -713,6 +713,10 @@ static void reg_global(void *d, struct wl_registry *reg, uint32_t name, const ch
         if (s->xdg_base) xdg_wm_base_add_listener(s->xdg_base, &wm_l, s);
     } else if (strcmp(iface, zxdg_decoration_manager_v1_interface.name) == 0 && !s->deco_mgr) {
         s->deco_mgr = wl_registry_bind(reg, name, &zxdg_decoration_manager_v1_interface, 1);
+#if UI_LINUX_HAS_IDLE_INHIBIT
+    } else if (strcmp(iface, zwp_idle_inhibit_manager_v1_interface.name) == 0 && !s->idle_mgr) {
+        s->idle_mgr = wl_registry_bind(reg, name, &zwp_idle_inhibit_manager_v1_interface, 1);
+#endif
 #if UI_LINUX_HAS_TEXT_INPUT
     } else if (strcmp(iface, zwp_text_input_manager_v3_interface.name) == 0 && !s->ti_mgr) {
         s->ti_mgr = wl_registry_bind(reg, name, &zwp_text_input_manager_v3_interface, 1);
@@ -791,6 +795,10 @@ UI_LINUX_INTERNAL void teardown_wayland(LinuxShell *s) {
     s->active_out = 0;
     s->has_active_out = false;
     if (s->deco_mgr) { zxdg_decoration_manager_v1_destroy(s->deco_mgr); s->deco_mgr = NULL; }
+#if UI_LINUX_HAS_IDLE_INHIBIT
+    if (s->idle_inh) { zwp_idle_inhibitor_v1_destroy(s->idle_inh); s->idle_inh = NULL; }
+    if (s->idle_mgr) { zwp_idle_inhibit_manager_v1_destroy(s->idle_mgr); s->idle_mgr = NULL; }
+#endif
     if (s->xdg_base) { xdg_wm_base_destroy(s->xdg_base); s->xdg_base = NULL; }
     if (s->wl_comp) { wl_compositor_destroy(s->wl_comp); s->wl_comp = NULL; }
     s->wl_comp_ver = 0u;
@@ -1007,6 +1015,39 @@ UI_LINUX_INTERNAL uint64_t wayland_toggle_fullscreen(LinuxShell *s) {
     else xdg_toplevel_set_fullscreen(s->xdg_top, NULL);
     wl_display_flush(s->wl_dpy);
     return 1;
+}
+
+UI_LINUX_INTERNAL bool wayland_idle_available(LinuxShell *s) {
+#if UI_LINUX_HAS_IDLE_INHIBIT
+    return s && s->idle_mgr != NULL;
+#else
+    (void)s;
+    return false;
+#endif
+}
+
+UI_LINUX_INTERNAL uint64_t wayland_set_idle_inhibit(LinuxShell *s, bool on) {
+#if UI_LINUX_HAS_IDLE_INHIBIT
+    if (!s || !s->wl_dpy) return 0u;
+    if (on) {
+        if (s->idle_inh) return 1u;
+        if (!s->idle_mgr || !s->wl_surf) return 0u;
+        s->idle_inh = zwp_idle_inhibit_manager_v1_create_inhibitor(s->idle_mgr, s->wl_surf);
+        if (!s->idle_inh) return 0u;
+        wl_display_flush(s->wl_dpy);
+        return 1u;
+    }
+    if (s->idle_inh) {
+        zwp_idle_inhibitor_v1_destroy(s->idle_inh);
+        s->idle_inh = NULL;
+        wl_display_flush(s->wl_dpy);
+    }
+    return 1u;
+#else
+    (void)s;
+    (void)on;
+    return 0u;
+#endif
 }
 
 UI_LINUX_INTERNAL uint64_t fill_wayland_display(const LinuxShell *s, UiDisplayMetrics *out) {

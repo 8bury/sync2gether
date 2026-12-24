@@ -10,6 +10,9 @@
 #if UI_LINUX_HAS_SHELL
 #include "third_party/xdg-shell-client-protocol.h"
 #include "third_party/xdg-decoration-unstable-v1-client-protocol.h"
+#if UI_LINUX_HAS_IDLE_INHIBIT
+#include "third_party/idle-inhibit-unstable-v1-client-protocol.h"
+#endif
 #if UI_LINUX_HAS_TEXT_INPUT
 #include "third_party/text-input-unstable-v3-client-protocol.h"
 #endif
@@ -62,6 +65,10 @@
 #define BENCH_MAX   512u
 #define MAX_OUTPUTS 8u
 #define TICK_NS     8333333uLL
+#define IDLE_HOLD_NS 300000000000uLL
+#define IDLE_REASON_CAP 160u
+
+typedef enum { UI_IDLE_NONE = 0, UI_IDLE_WAYLAND = 1, UI_IDLE_BUS = 2 } UiIdleWhere;
 #define WL_FRAME_WAIT_NS 100000000uLL
 
 #define EV_TICK   1u
@@ -104,6 +111,10 @@ typedef struct LinuxShell {
     bool          activating;
     uint64_t      next_tick_ns;
     char          title[256];
+    bool          idle_on;
+    uint64_t      idle_release_ns;
+    UiIdleWhere   idle_where;
+    char          idle_reason[IDLE_REASON_CAP];
 
     // Headless: the PNG close writes, and how many events the input script runs before it quits.
     bool          custom_headless;
@@ -142,6 +153,10 @@ typedef struct LinuxShell {
     struct wl_surface    *wl_surf;
     struct xdg_surface   *xdg_surf;
     struct xdg_toplevel  *xdg_top;
+#if UI_LINUX_HAS_IDLE_INHIBIT
+    struct zwp_idle_inhibit_manager_v1 *idle_mgr;
+    struct zwp_idle_inhibitor_v1       *idle_inh;
+#endif
 #if UI_LINUX_HAS_TEXT_INPUT
     struct zwp_text_input_manager_v3 *ti_mgr;
     struct zwp_text_input_v3         *ti;
@@ -267,6 +282,10 @@ UI_LINUX_INTERNAL void     ui_linux_wayland_gpu_dims(LinuxShell *s, float es, ui
 UI_LINUX_INTERNAL void     resize_gpu_for_shell(LinuxShell *s);
 UI_LINUX_INTERNAL void     set_size(LinuxShell *s, uint32_t w, uint32_t h);
 UI_LINUX_INTERNAL void     shell_die(LinuxShell *s);
+UI_LINUX_INTERNAL void     linux_idle_tick(LinuxShell *s);
+UI_LINUX_INTERNAL void     linux_idle_release(LinuxShell *s);
+UI_LINUX_INTERNAL bool     linux_idle_bus_start(const char *reason);
+UI_LINUX_INTERNAL void     linux_idle_bus_stop(void);
 UI_LINUX_INTERNAL uint32_t xkb_mods(struct xkb_state *st);
 UI_LINUX_INTERNAL void     key_down(LinuxShell *s, uint32_t key);
 UI_LINUX_INTERNAL void     key_down_sym_repeat(LinuxShell *s, xkb_keysym_t sym, uint32_t text_ch, bool is_repeat);
@@ -286,6 +305,8 @@ UI_LINUX_INTERNAL void     wayland_drop_frame(LinuxShell *s);
 UI_LINUX_INTERNAL bool     wayland_frame_ready(LinuxShell *s);
 UI_LINUX_INTERNAL uint64_t wayland_set_visible(LinuxShell *s);
 UI_LINUX_INTERNAL uint64_t wayland_toggle_fullscreen(LinuxShell *s);
+UI_LINUX_INTERNAL bool     wayland_idle_available(LinuxShell *s);
+UI_LINUX_INTERNAL uint64_t wayland_set_idle_inhibit(LinuxShell *s, bool on);
 UI_LINUX_INTERNAL void     wayland_set_title(LinuxShell *s);
 UI_LINUX_INTERNAL uint64_t fill_wayland_display(const LinuxShell *s, UiDisplayMetrics *out);
 #if UI_LINUX_HAS_TEXT_INPUT

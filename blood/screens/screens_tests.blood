@@ -473,6 +473,31 @@ test "a click in a room pauses once the click window has passed" {
     assert b.asked() == "pause"
 }
 
+test "the screen stays awake only for a film that is being shown" {
+    let b = Bench.new()
+    b.adopt(playing())
+    assert b.a.awake()
+    assert b.a.awake_words() == "Film playing"
+    let paused = playing()
+    paused.player.status.paused = true
+    b.adopt(paused)
+    assert !b.a.awake()
+    assert b.a.awake_words() == "Film playing"
+    let holding = playing()
+    holding.player.status.paused = true
+    holding.waiting_buffer = true
+    b.adopt(holding)
+    assert b.a.awake()
+    let ended = playing()
+    ended.player.status.ended = true
+    b.adopt(ended)
+    assert !b.a.awake()
+    b.adopt(desk.View {})
+    assert !b.a.awake()
+    b.a.view.language = words.Language.PtBr
+    assert b.a.awake_words() == "Filme em exibição"
+}
+
 test "settings change the theme and the language at once" {
     let b = Bench.new()
     b.paint()

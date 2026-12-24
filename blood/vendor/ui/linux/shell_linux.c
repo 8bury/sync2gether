@@ -28,6 +28,7 @@ UI_LINUX_DEP_LIB("xcb-randr");
 #include "../ui_clips.h"
 #include "../ui_host_table.h"
 #include "../ui_shell_core.h"
+#include <dlfcn.h>
 
 #ifndef UI_LINUX_SHELL_SEPARATE_TU
 #define UI_LINUX_SHELL_UNITY 1
@@ -423,6 +424,217 @@ UI_LINUX_INTERNAL void set_size(LinuxShell *s, uint32_t w, uint32_t h) {
     s->h_pt = h;
     resize_gpu_for_shell(s);
     push(s, (HostEvent){ .kind = EV_RESIZE, .a = (int32_t)(w * 16u), .b = (int32_t)(h * 16u), .t_ns = mono_ns() });
+}
+
+typedef struct sd_bus sd_bus;
+typedef struct sd_bus_message sd_bus_message;
+typedef struct { const char *name, *message; int need_free; } sd_bus_error;
+
+typedef struct {
+    int (*open_user)(sd_bus **);
+    int (*create)(sd_bus *, sd_bus_message **, const char *, const char *, const char *, const char *);
+    int (*append)(sd_bus_message *, const char *, ...);
+    void (*message_unref)(sd_bus_message *);
+    int (*call)(sd_bus *, sd_bus_message *, uint64_t, sd_bus_error *, sd_bus_message **);
+    int (*read)(sd_bus_message *, const char *, ...);
+    void (*error_free)(sd_bus_error *);
+} UiIdleBusSymbols;
+
+typedef struct {
+    pthread_mutex_t mu;
+    pthread_cond_t cv;
+    UiIdleBusSymbols sym;
+    bool loaded;
+    bool tried;
+    bool started;
+    bool want;
+    signed char applied;
+    char reason[IDLE_REASON_CAP];
+} UiIdleBus;
+
+static UiIdleBus g_idle_bus = {
+    .mu = PTHREAD_MUTEX_INITIALIZER,
+    .cv = PTHREAD_COND_INITIALIZER,
+    .applied = -1,
+};
+
+typedef struct {
+    const char *service;
+    const char *path;
+    const char *iface;
+} UiSaver;
+
+static const UiSaver k_savers[] = {
+    { "org.freedesktop.ScreenSaver", "/ScreenSaver", "org.freedesktop.ScreenSaver" },
+    { "org.gnome.ScreenSaver", "/org/gnome/ScreenSaver", "org.gnome.ScreenSaver" },
+};
+
+static void idle_bus_load(void) {
+    if (g_idle_bus.tried) return;
+    g_idle_bus.tried = true;
+    void *library = dlopen("libsystemd.so.0", RTLD_NOW | RTLD_LOCAL);
+    if (!library) return;
+    struct { const char *name; void *slot; } table[] = {
+        { "sd_bus_open_user", &g_idle_bus.sym.open_user },
+        { "sd_bus_message_new_method_call", &g_idle_bus.sym.create },
+        { "sd_bus_message_append", &g_idle_bus.sym.append },
+        { "sd_bus_message_unref", &g_idle_bus.sym.message_unref },
+        { "sd_bus_call", &g_idle_bus.sym.call },
+        { "sd_bus_message_read", &g_idle_bus.sym.read },
+        { "sd_bus_error_free", &g_idle_bus.sym.error_free },
+    };
+    for (size_t i = 0; i < sizeof table / sizeof *table; i++) {
+        void *found = dlsym(library, table[i].name);
+        if (!found) return;
+        memcpy(table[i].slot, &found, sizeof found);
+    }
+    g_idle_bus.loaded = true;
+}
+
+static sd_bus_message *idle_bus_message(sd_bus *bus, const UiSaver *saver, const char *method) {
+    sd_bus_message *m = NULL;
+    if (g_idle_bus.sym.create(bus, &m, saver->service, saver->path, saver->iface, method) < 0) return NULL;
+    return m;
+}
+
+static bool idle_bus_send(sd_bus *bus, sd_bus_message *m, sd_bus_message **reply) {
+    sd_bus_error error = { 0 };
+    *reply = NULL;
+    int sent = g_idle_bus.sym.call(bus, m, 2000000u, &error, reply);
+    g_idle_bus.sym.error_free(&error);
+    if (sent < 0 || !*reply) {
+        if (*reply) g_idle_bus.sym.message_unref(*reply);
+        *reply = NULL;
+        return false;
+    }
+    return true;
+}
+
+static bool idle_bus_hold(sd_bus **bus, const char *reason, uint32_t *cookie) {
+    if (!*bus && g_idle_bus.sym.open_user(bus) < 0) { *bus = NULL; return false; }
+    for (size_t i = 0; i < sizeof k_savers / sizeof *k_savers; i++) {
+        sd_bus_message *m = idle_bus_message(*bus, &k_savers[i], "Inhibit");
+        if (!m) continue;
+        if (g_idle_bus.sym.append(m, "ss", "sync2gether", reason) < 0) {
+            g_idle_bus.sym.message_unref(m);
+            continue;
+        }
+        sd_bus_message *reply = NULL;
+        bool sent = idle_bus_send(*bus, m, &reply);
+        g_idle_bus.sym.message_unref(m);
+        uint32_t got = 0u;
+        bool read = sent && g_idle_bus.sym.read(reply, "u", &got) >= 0;
+        if (reply) g_idle_bus.sym.message_unref(reply);
+        if (read) {
+            *cookie = got;
+            return true;
+        }
+    }
+    return false;
+}
+
+static void idle_bus_drop(sd_bus *bus, uint32_t cookie) {
+    if (!bus || cookie == 0u) return;
+    for (size_t i = 0; i < sizeof k_savers / sizeof *k_savers; i++) {
+        sd_bus_message *m = idle_bus_message(bus, &k_savers[i], "UnInhibit");
+        if (!m) continue;
+        if (g_idle_bus.sym.append(m, "u", cookie) < 0) {
+            g_idle_bus.sym.message_unref(m);
+            continue;
+        }
+        sd_bus_message *reply = NULL;
+        bool sent = idle_bus_send(bus, m, &reply);
+        g_idle_bus.sym.message_unref(m);
+        if (reply) g_idle_bus.sym.message_unref(reply);
+        if (sent) return;
+    }
+}
+
+static void *idle_bus_worker(void *arg) {
+    UiIdleBus *b = arg;
+    sd_bus *bus = NULL;
+    uint32_t cookie = 0u;
+    for (;;) {
+        pthread_mutex_lock(&b->mu);
+        while ((signed char)(b->want ? 1 : 0) == b->applied) pthread_cond_wait(&b->cv, &b->mu);
+        bool want = b->want;
+        char reason[IDLE_REASON_CAP];
+        memcpy(reason, b->reason, sizeof reason);
+        pthread_mutex_unlock(&b->mu);
+        if (want) {
+            uint32_t got = 0u;
+            if (idle_bus_hold(&bus, reason, &got)) cookie = got;
+        } else {
+            idle_bus_drop(bus, cookie);
+            cookie = 0u;
+        }
+        pthread_mutex_lock(&b->mu);
+        b->applied = want ? 1 : 0;
+        pthread_cond_broadcast(&b->cv);
+        pthread_mutex_unlock(&b->mu);
+    }
+    return NULL;
+}
+
+UI_LINUX_INTERNAL bool linux_idle_bus_start(const char *reason) {
+    idle_bus_load();
+    if (!g_idle_bus.loaded) return false;
+    pthread_mutex_lock(&g_idle_bus.mu);
+    if (reason) {
+        size_t len = strlen(reason);
+        if (len >= sizeof g_idle_bus.reason) len = sizeof g_idle_bus.reason - 1u;
+        memcpy(g_idle_bus.reason, reason, len);
+        g_idle_bus.reason[len] = 0;
+    }
+    if (!g_idle_bus.started) {
+        pthread_t worker;
+        g_idle_bus.started = pthread_create(&worker, NULL, idle_bus_worker, &g_idle_bus) == 0;
+    }
+    bool started = g_idle_bus.started;
+    if (started) {
+        g_idle_bus.want = true;
+        pthread_cond_broadcast(&g_idle_bus.cv);
+    }
+    pthread_mutex_unlock(&g_idle_bus.mu);
+    return started;
+}
+
+UI_LINUX_INTERNAL void linux_idle_bus_stop(void) {
+    if (!g_idle_bus.loaded) return;
+    pthread_mutex_lock(&g_idle_bus.mu);
+    g_idle_bus.want = false;
+    pthread_cond_broadcast(&g_idle_bus.cv);
+    pthread_mutex_unlock(&g_idle_bus.mu);
+}
+
+static void idle_hold(LinuxShell *s) {
+    if (s->idle_where != UI_IDLE_NONE) return;
+    if (s->kind == UI_SURFACE_WAYLAND) {
+        if (wayland_idle_available(s)) {
+            if (wayland_set_idle_inhibit(s, true) != 0u) s->idle_where = UI_IDLE_WAYLAND;
+            return;
+        }
+        if (linux_idle_bus_start(s->idle_reason)) s->idle_where = UI_IDLE_BUS;
+        return;
+    }
+    if (s->kind == UI_SURFACE_XCB && linux_idle_bus_start(s->idle_reason)) s->idle_where = UI_IDLE_BUS;
+}
+
+UI_LINUX_INTERNAL void linux_idle_release(LinuxShell *s) {
+    if (!s) return;
+    if (s->idle_where == UI_IDLE_WAYLAND) (void)wayland_set_idle_inhibit(s, false);
+    else if (s->idle_where == UI_IDLE_BUS) linux_idle_bus_stop();
+    s->idle_where = UI_IDLE_NONE;
+    s->idle_release_ns = 0u;
+    s->idle_on = false;
+}
+
+UI_LINUX_INTERNAL void linux_idle_tick(LinuxShell *s) {
+    if (!s || s->dead || s->kind == UI_SURFACE_HEADLESS) return;
+    if (s->idle_on) { idle_hold(s); return; }
+    if (s->idle_release_ns == 0u) return;
+    if (mono_ns() < s->idle_release_ns) return;
+    linux_idle_release(s);
 }
 
 // The compositor or X server has gone: tell the host to quit, once, and never poll the dead fd again.
@@ -876,6 +1088,7 @@ uint64_t blood_linux_poll(uint64_t host, uint64_t wait_ms, HostEvent *ev_buf, ui
         }
     }
     now = mono_ns();
+    linux_idle_tick(s);
     if (s->rep_active && now >= s->rep_next_ns) {
         if (s->rep_rate <= 0) {
             s->rep_active = false;
@@ -1599,6 +1812,7 @@ static void destroy_shell(LinuxShell *s, bool save_png) {
     pthread_mutex_unlock(&g_linux_a11y_mu);
 #endif
     ui_gpu_destroy(s->gpu);
+    linux_idle_release(s);
     teardown_wayland(s);
     teardown_x11(s);
     if (s->xkb_ctx) xkb_context_unref(s->xkb_ctx);
@@ -1826,6 +2040,24 @@ uint64_t blood_ui_set_cursor(uint64_t host, uint32_t kind) {
     BORROW_SHELL(s, host);
     if (!s || s->dead) return 0u;
     return s->kind == UI_SURFACE_HEADLESS ? 1u : 0u;
+}
+
+uint64_t blood_ui_set_idle_inhibit(uint64_t host, uint64_t on, const uint8_t *reason, uint64_t reason_len) {
+    BORROW_SHELL(s, host);
+    if (!s || s->dead) return 0u;
+    if (reason && reason_len > 0u && reason_len < IDLE_REASON_CAP) {
+        memcpy(s->idle_reason, reason, reason_len);
+        s->idle_reason[reason_len] = 0;
+    }
+    if (on != 0u) {
+        s->idle_on = true;
+        s->idle_release_ns = 0u;
+        idle_hold(s);
+        return s->idle_where != UI_IDLE_NONE ? 1u : 0u;
+    }
+    s->idle_on = false;
+    if (s->idle_where != UI_IDLE_NONE && s->idle_release_ns == 0u) s->idle_release_ns = mono_ns() + IDLE_HOLD_NS;
+    return 1u;
 }
 
 uint64_t blood_ui_set_overlay_hits(uint64_t host, const ClipRect *rects, uint64_t rects_len, uint64_t blocking_len) {
@@ -2298,6 +2530,9 @@ uint64_t blood_ui_set_min_size(uint64_t host, float min_w_pt, float min_h_pt) {
 }
 uint64_t blood_ui_set_cursor(uint64_t host, uint32_t kind) {
     (void)host; (void)kind; errno = ENOSYS; return 0u;
+}
+uint64_t blood_ui_set_idle_inhibit(uint64_t host, uint64_t on, const uint8_t *reason, uint64_t reason_len) {
+    (void)host; (void)on; (void)reason; (void)reason_len; errno = ENOSYS; return 0u;
 }
 uint64_t blood_ui_set_overlay_hits(uint64_t host, const ClipRect *rects, uint64_t rects_len, uint64_t blocking_len) {
     (void)host; (void)rects; (void)rects_len; (void)blocking_len; errno = ENOSYS; return 0uLL;

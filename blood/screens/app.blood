@@ -267,6 +267,14 @@ pub fn App.connecting_by_code(a: App) -> bool { a.joining && a.view.role == desk
 
 pub fn App.watching(a: App) -> bool { a.fullscreen || a.place == Place.Watching }
 
+pub fn App.awake(a: App) -> bool {
+    let p = a.view.player.status
+    if !a.view.watching || !p.loaded || p.ended { return false }
+    !p.paused || a.cancelling() || a.view.buffering || p.buffering
+}
+
+pub fn App.awake_words(a: App) -> str { a.view.language.text().player.playing_awake }
+
 pub fn App.body(a: App) -> Body {
     if a.connecting_by_code() || a.place == Place.Join { return .Join }
     if a.place == Place.Home { return .Home }

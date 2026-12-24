@@ -249,6 +249,7 @@ pub struct Player {
     pub film_stopped: str
     pub reconnect: str
     pub room_details: str
+    pub playing_awake: str
 }
 
 pub struct Episodes {

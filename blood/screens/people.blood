@@ -1,14 +1,63 @@
 namespace screens
 
-pub fn initial(name: str) -> str {
-    for c in std.text.chars(name.trim()) {
+priv const JOINER: u32 = 0x200D
+priv const KEYCAP: u32 = 0x20E3
+priv const REGIONAL_START: u32 = 0x1F1E6
+priv const REGIONAL_END: u32 = 0x1F1FF
+
+priv fn points(name: str) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for c in std.text.chars(name) {
         let code: u32 = c
-        let small = (code >= 97 && code <= 122) || (code >= 224 && code <= 254 && code != 247)
-        let out: str = ""
-        std.text.push_scalar(mut out, if small { code - 32 } else { code })
-        return out
+        out.push(code)
     }
-    "?"
+    out
+}
+
+priv fn regional(code: u32) -> bool { code >= REGIONAL_START && code <= REGIONAL_END }
+
+priv fn carried(code: u32) -> bool {
+    if code == JOINER || code == KEYCAP { return true }
+    if code >= 0x0300 && code <= 0x036F { return true }
+    if code >= 0x0483 && code <= 0x0489 { return true }
+    if code >= 0x0591 && code <= 0x05BD { return true }
+    if code >= 0x0610 && code <= 0x061A { return true }
+    if code >= 0x064B && code <= 0x065F { return true }
+    if code >= 0x0900 && code <= 0x0903 { return true }
+    if code >= 0x0E31 && code <= 0x0E3A { return true }
+    if code >= 0x0E47 && code <= 0x0E4E { return true }
+    if code >= 0x1AB0 && code <= 0x1AFF { return true }
+    if code >= 0x1DC0 && code <= 0x1DFF { return true }
+    if code >= 0x20D0 && code <= 0x20F0 { return true }
+    if code >= 0xFE00 && code <= 0xFE0F { return true }
+    if code >= 0xFE20 && code <= 0xFE2F { return true }
+    if code >= 0x1F3FB && code <= 0x1F3FF { return true }
+    if code >= 0xE0020 && code <= 0xE007F { return true }
+    if code >= 0xE0100 && code <= 0xE01EF { return true }
+    false
+}
+
+pub fn initial(name: str) -> str {
+    let signs = points(name.trim())
+    if signs.is_empty() { return "?" }
+    let first = signs[0]
+    let small = (first >= 97 && first <= 122) || (first >= 224 && first <= 254 && first != 247)
+    let out: str = ""
+    std.text.push_scalar(mut out, if small { first - 32 } else { first })
+    let taken: u64 = 1
+    if regional(first) && signs.len() > 1 && regional(signs[1]) {
+        std.text.push_scalar(mut out, signs[1])
+        taken = 2
+    }
+    while taken < signs.len() && carried(signs[taken]) {
+        std.text.push_scalar(mut out, signs[taken])
+        taken += 1
+        if signs[taken - 1] == JOINER && taken < signs.len() {
+            std.text.push_scalar(mut out, signs[taken])
+            taken += 1
+        }
+    }
+    out
 }
 
 pub fn joined(t: words.Strings, names: Vec<str>) -> str {

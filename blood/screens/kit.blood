@@ -325,12 +325,13 @@ pub fn icon_button(mut v: ui.View<Msg>, key: str, which: Glyph, label: str, box:
     }
 }
 
-pub fn quiet_text(mut v: ui.View<Msg>, key: str, words: str, name: str, font: ui.Font, pad: f32, c: Palette, msg: Msg) {
+pub fn quiet_text(mut v: ui.View<Msg>, key: str, words: str, name: str, mark: Option<Glyph>, font: ui.Font, pad: f32, c: Palette, msg: Msg) {
     let box = v.style(ui.Style { radius: 6.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(if pad > 0.0 { c.hover } else { ui.Color.clear() }), pad: ui.Insets.xy(pad, 0.0) })
     let label = v.style(ui.Style { font, color: .Some(c.muted), hover_color: .Some(c.text), inherit_hover: true })
-    v.row(key, ui.Box { style: box, w: .Hug, h: pt(32.0), align: .Center }) { mut v =>
+    v.row(key, ui.Box { style: box, w: .Hug, h: pt(32.0), gap: 6.0, align: .Center }) { mut v =>
         v.on_click(msg.clone())
         v.describe(0, name)
+        if mark is .Some(which) { glyph(mut v, "mark", which, 14.0, 12.0, c.muted) }
         v.text("words", words, label)
     }
 }

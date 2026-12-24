@@ -117,9 +117,10 @@ priv fn setting(mut v: ui.View<Msg>, key: str, label: str, f: ui.TextField, live
 
 priv fn shortcuts(a: App, mut v: ui.View<Msg>, c: Palette) {
     let t = a.text().settings
+    if !a.watching() { return }
     let cap = v.style(ui.Style { bg: .Some(c.inset), border_w: 1.0, border: .Some(c.border), radius: 6.0 })
     text(mut v, "shortcuts", t.shortcuts, sans(13.0), c.muted)
-    let rows: [(str, str); 6] = [(t.space_key, t.play_pause), ("← / →", t.seek), ("Shift+P", t.previous_episode), ("Shift+N", t.next_episode), ("F", t.fullscreen), ("M", t.mute)]
+    let rows: [(str, str); 7] = [(t.space_key, t.play_pause), ("← / →", t.seek), ("Shift+P", t.previous_episode), ("Shift+N", t.next_episode), ("F", t.fullscreen), ("Esc", t.exit), ("M", t.mute)]
     for (key, action) in rows {
         v.row("key-${key}", ui.Box { w: .Fill, h: pt(22.0), gap: 12.0, align: .Center }) { mut v =>
             v.row("cap", ui.Box { style: cap, w: pt(68.0), h: pt(22.0), align: .Center, justify: .Center }) { mut v => text(mut v, "key", key, mono(12.0), c.text) }

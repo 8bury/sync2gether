@@ -53,6 +53,8 @@ priv fn Bench.named(b: Bench, name: str) -> Option<ui.Rect> {
 
 priv fn Bench.has(b: Bench, name: str) -> bool { b.named(name).is_some() }
 
+priv fn shown(b: Bench) -> str { std.text.from_utf8_lossy(b.scene.slab.v.decl.bytes[..]) }
+
 priv fn Bench.mouse(mut b: Bench, x: f32, y: f32) { b.scene.input(mut b.a, .Move { x, y }) }
 
 priv fn Bench.click_at(mut b: Bench, x: f32, y: f32) {
@@ -278,11 +280,55 @@ test "leaving asks first only when someone is there" {
     b.press(.Escape)
     assert b.asked() == ""
     assert b.a.confirm
+    assert shown(b).contains("The room also closes for Ana, Léo and Bia.")
     b.press(.Escape)
     assert !b.a.confirm
     b.see(.Waiting)
     assert b.click("End room")
     assert b.asked() == "leave"
+}
+
+test "a room with nobody else leaves at once, and one person is named in the singular" {
+    let b = Bench.new()
+    let solo = example(.Waiting)
+    solo.connected = true
+    solo.peer_ready = true
+    b.adopt(solo)
+    b.press(.Escape)
+    assert !b.a.confirm
+    assert b.asked() == "leave"
+    let two = example(.Waiting)
+    two.connected = true
+    two.people = [room.Person { id: 0, name: "Rafa", mood: .Here }, room.Person { id: 1, name: "Ana", mood: .Here }]
+    b.adopt(two)
+    b.press(.Escape)
+    assert b.a.confirm
+    assert shown(b).contains("The room also closes for Ana.")
+}
+
+test "escape closes the panel, then the menus, then full screen, then the room" {
+    let b = Bench.new()
+    b.see(.Watching)
+    b.a.room_panel = true
+    b.a.menu = Menu.Tracks
+    b.a.fullscreen = true
+    b.paint()
+    b.press(.Escape)
+    assert !b.a.room_panel
+    assert b.a.menu == Menu.Tracks
+    assert b.a.fullscreen
+    b.press(.Escape)
+    assert b.a.menu == Menu.Nothing
+    assert b.a.fullscreen
+    b.press(.Escape)
+    assert !b.a.fullscreen
+    assert b.asked() == ""
+    b.a.place = Place.Lobby
+    b.press(.Escape)
+    assert b.a.confirm
+    b.press(.Escape)
+    assert !b.a.confirm
+    assert b.asked() == ""
 }
 
 test "a visitor is let in or refused by the host" {
@@ -322,6 +368,25 @@ test "controls hide after three quiet seconds and any movement brings them back"
     b.adopt(paused)
     b.wait(3100)
     assert b.a.controls
+}
+
+test "tab brings back controls that faded and then moves between them" {
+    let b = Bench.new()
+    b.adopt(playing())
+    b.mouse(320.0, 130.0)
+    b.wait(3100)
+    assert !b.a.controls
+    assert !b.has("Pause · Space")
+    b.press(.Tab)
+    assert b.a.controls
+    assert b.has("Pause · Space")
+    assert b.asked() == ""
+    b.wait(3100)
+    assert !b.a.controls
+    b.scene.input(mut b.a, .Key { key: .Tab, mods: ui.Mods { shift: true } })
+    b.paint()
+    assert b.a.controls
+    assert b.asked() == ""
 }
 
 test "player keys act on playback only when the room allows it" {
@@ -411,6 +476,19 @@ test "settings change the theme and the language at once" {
     assert b.a.menu == Menu.Nothing
 }
 
+test "the shortcut list shows only during the film and names escape" {
+    let b = Bench.new()
+    b.paint()
+    assert b.click("Settings")
+    assert !shown(b).contains("Player shortcuts")
+    b.press(.Escape)
+    b.adopt(playing())
+    b.a.reveal("settings")
+    b.paint()
+    assert shown(b).contains("Player shortcuts")
+    assert shown(b).contains("exit full screen")
+}
+
 test "tracks are chosen by name" {
     let b = Bench.new()
     let view = playing()
@@ -468,6 +546,15 @@ test "initials are upper case, accents included" {
     assert initial("ana") == "A"
     assert initial(" érica") == "É"
     assert initial("") == "?"
+}
+
+test "initials keep the first whole character, even when it is several code points" {
+    assert initial("李雷") == "李"
+    assert initial("😀 ana") == "😀"
+    assert initial("👨\u{200D}👩\u{200D}👧 ana") == "👨\u{200D}👩\u{200D}👧"
+    assert initial("👍\u{1F3FD} ana") == "👍\u{1F3FD}"
+    assert initial("🇧🇷 ana") == "🇧🇷"
+    assert initial("e\u{301}rica") == "E\u{301}"
 }
 
 test "whoever is not following stands apart in the row" {
@@ -694,6 +781,29 @@ test "the position counts from one, out of the whole list" {
         let .Some(queue) = view.episodes else { fail Missing {} }
         assert position_text(language.text(), queue) == .Some(if language is .En { "Episode 2 of 4" } else { "Episódio 2 de 4" })
     }
+}
+
+test "the host changes the film even with an episode queue, which is replaced" {
+    let b = Bench.sized(.En, 960.0, 900.0)
+    b.see(.Episodes)
+    assert b.click("Change movie")
+    assert b.asked() == "clear, open"
+    b.see(.Ready)
+    assert b.click("Change movie")
+    assert b.asked() == "open"
+}
+
+test "copying a local address says so for a moment, like the invite" {
+    let b = Bench.new()
+    b.see(.Approval)
+    assert b.has("Copy address")
+    assert !b.has("Copied")
+    assert b.click("Copy address")
+    assert b.a.clipboard == .Some("192.168.1.10:7842")
+    assert b.has("Copied")
+    b.wait(2100)
+    assert !b.has("Copied")
+    assert shown(b).contains("192.168.1.10:7842")
 }
 
 test "a guest opens a subtitle just for this computer" {

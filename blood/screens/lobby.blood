@@ -208,9 +208,9 @@ priv fn lobby_choices(a: App, mut v: ui.View<Msg>, c: Palette) {
             let resumed = status.position >= 1.0
             button(mut v, "from", Button { kind: .Ghost, label: if resumed { t.lobby.from_start.clone() } else { words.fill(t.lobby.back_to, timestamp(at)) }, scale: .Small }, c, .Order(.Control(room.Control.Seek(if resumed { 0.0 } else { at }))))
         }
-        if hosting && idle && view.file.is_some() && !queued(view) {
-            button(mut v, "change", Button { kind: .Ghost, label: t.lobby.change_film, scale: .Small }, c, .Order(.Open))
-            button(mut v, "episodes", Button { kind: .Ghost, label: t.episodes.add_files, scale: .Small }, c, .Order(.AddEpisodes))
+        if hosting && idle && view.file.is_some() {
+            button(mut v, "change", Button { kind: .Ghost, label: t.lobby.change_film, scale: .Small }, c, .ChangeFilm)
+            if !queued(view) { button(mut v, "episodes", Button { kind: .Ghost, label: t.episodes.add_files, scale: .Small }, c, .Order(.AddEpisodes)) }
         }
         if hosting && idle && view.file.is_none() { button(mut v, "several", Button { kind: .Ghost, label: t.episodes.choose_several, scale: .Small }, c, .Order(.AddEpisodes)) }
         if view.role == desk.Role.Guest && idle && !queued(view) && view.peer_file.is_some() && (view.stream.active || view.can_stream) {
@@ -223,7 +223,12 @@ priv fn lobby_warnings(a: App, mut v: ui.View<Msg>, r: Room, c: Palette) {
     let strings = a.text()
     let view = a.view
     let alone = others(view).is_empty()
-    if view.role == desk.Role.Host && !view.internet { for address in room_addresses(view) { quiet_text(mut v, "address-${address}", address, strings.common.copy_address, mono(14.0), 10.0, c, .Copy(address.clone())) } }
+    if view.role == desk.Role.Host && !view.internet {
+        for address in room_addresses(view) {
+            let done = a.was_copied(address)
+            quiet_text(mut v, "address-${address}", if done { strings.common.copied } else { address.clone() }, strings.common.copy_address, if done { .Some(Glyph.Check) } else { .None }, mono(14.0), 10.0, c, .Copy(address.clone()))
+        }
+    }
     if view.role == desk.Role.Host && view.internet && a.link.is_none() && view.room_code is .Some(code) {
         space(mut v, "code-gap", 10.0)
         text(mut v, "code", code, mono(20.0), c.text)

@@ -32,6 +32,8 @@ trocado em **Configurações → Seu nome**. Quem chega depois do começo entra 
 ponto em que os outros estão, sem interrompê-los.
 
 Abaixo do filme, quem abriu a sala tem **Trocar filme** e **Adicionar episódios**.
+**Trocar filme** continua ali mesmo com uma fila de episódios montada, e a fila dá
+lugar ao filme escolhido.
 Enquanto o arquivo é conferido, aparece a porcentagem com **Cancelar**, que restaura o
 arquivo anterior. Se a conexão de quem recebe for mais lenta que o filme, a tela sugere
 quantos minutos esperar para evitar pausas.
@@ -191,8 +193,9 @@ Falhas de descoberta mantêm a conexão manual disponível. A demo continua offl
 Os controles ficam sobre o vídeo e aparecem ao mover o mouse. Durante a
 reprodução, somem após três segundos sem atividade. Permanecem visíveis na
 pausa, durante operações pendentes, com um menu aberto, ao arrastar a barra
-ou ao manter o mouse sobre os controles. A navegação por Tab também mantém
-os controles visíveis. Volume, áudio e legendas afetam somente este PC;
+ou ao manter o mouse sobre os controles. Quando os controles somem, **Tab** os
+traz de volta e o Tab seguinte passa de um controle para o outro. Volume, áudio
+e legendas afetam somente este PC;
 play, pause e mudanças de posição continuam passando pelo coordenador da sala.
 O menu de faixas mostra os títulos e idiomas fornecidos pelo arquivo.
 
@@ -201,7 +204,8 @@ principais claras e um único tom de alerta, sem gradientes decorativos. O tema
 claro inverte os mesmos neutros. A tipografia é Geist, com Geist Mono em códigos,
 nomes de arquivo e tempos, incorporada ao executável. Os dois temas
 ficam no menu **Configurações**, aberto pelo ícone de engrenagem no cabeçalho,
-inclusive durante a conexão; o menu também reúne o idioma, as opções avançadas de rede e os atalhos.
+inclusive durante a conexão; o menu também reúne o idioma, as opções avançadas de
+rede e, durante o filme, a lista de atalhos de reprodução.
 O idioma (português do Brasil ou inglês) muda a interface na hora e fica salvo em
 `~/.config/sync2gether/preferences.json`. Sem preferência salva, o app usa o idioma
 do sistema, com inglês para idiomas sem tradução. `--lang en` ou `--lang pt-BR`

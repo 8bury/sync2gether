@@ -38,6 +38,7 @@ pub enum Msg {
     Stay
     Open(Menu)
     CloseMenu
+    ChangeFilm
     Lan(bool)
     Light(bool)
     Speak(words.Language)
@@ -292,7 +293,7 @@ pub fn App.must_show_controls(a: App) -> bool {
 priv fn App.do(mut a: App, move order: desk.Command) { if a.scenario.is_none() { a.orders.push(order) } }
 
 priv fn App.request_leave(mut a: App) {
-    if a.view.role != desk.Role.Local && a.view.connected {
+    if a.view.role != desk.Role.Local && a.view.connected && !others(a.view).is_empty() {
         a.confirm = true
         return
     }
@@ -382,7 +383,7 @@ priv fn App.close_menu(mut a: App) {
 }
 
 priv fn App.escape(mut a: App) {
-    if a.menu != Menu.Nothing { a.close_menu() } else if a.confirm { a.confirm = false } else if a.watching() { a.fullscreen = false } else { a.back() }
+    if a.confirm { a.confirm = false } else if a.watching() && a.room_panel { a.room_panel = false } else if a.menu != Menu.Nothing { a.close_menu() } else if a.watching() { a.fullscreen = false } else { a.back() }
 }
 
 priv fn App.edit_code(mut a: App, change: ui.FieldChange) {
@@ -513,6 +514,13 @@ impl ui.App<Msg> for App {
             .Stay => a.confirm = false,
             .Open(menu) => if a.menu == menu { a.close_menu() } else { a.menu = menu },
             .CloseMenu | .NameDone => a.close_menu(),
+            .ChangeFilm => {
+                a.menu = .Nothing
+                a.room_panel = false
+                a.fullscreen = false
+                if queued(a.view) { a.do(.ClearEpisodes) }
+                a.do(.Open)
+            },
             .Lan(on) => a.lan = on,
             .Light(on) => a.light = on,
             .Speak(language) => {

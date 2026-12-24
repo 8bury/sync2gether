@@ -60,6 +60,7 @@ pub struct Settings {
     pub mute: str
     pub previous_episode: str
     pub next_episode: str
+    pub exit: str
 }
 
 pub struct Home {
@@ -337,12 +338,9 @@ pub struct Demo {
 }
 
 pub struct Errors {
-    pub runtime_start: str
-    pub player_unavailable: str
     pub code_hint: str
     pub invalid_address: str
     pub address_format: str
-    pub app_busy: str
     pub pick_title: str
     pub pick_moved_title: str
     pub pick_subtitle_title: str
@@ -356,29 +354,20 @@ pub struct Errors {
     pub episodes_full: str
     pub episode_failed: str
     pub no_matching_copies: str
-    pub verification_cancelled: str
-    pub app_closed: str
     pub verify_failed: str
     pub port_range: str
     pub open_room_failed: str
     pub discovery_failed: str
-    pub open_room_at_failed: str
     pub room_key_format: str
     pub wrong_code_attempt: str
     pub reconnected: str
     pub discovery_unavailable: str
     pub start_cancelled: str
     pub start_timeout: str
-    pub message_too_large: str
-    pub invalid_message_size: str
     pub room_refused: str
     pub outdated: str
     pub tls_error: str
-    pub invalid_ca: str
-    pub no_ca_found: str
-    pub no_valid_ca: str
     pub relay_format: str
-    pub invalid_tls_name: str
     pub no_room: str
     pub wrong_code: str
     pub relay_busy: str
@@ -392,25 +381,19 @@ pub struct Errors {
     pub not_regular_file: str
     pub file_changed: str
     pub local_file: str
-    pub other_computer: str
-    pub no_interface: str
 }
 
 pub struct StreamErrors {
-    pub ended: str
     pub negotiation_timeout: str
     pub hash_table_size: str
     pub hash_table_integrity: str
-    pub file_changed_indexing: str
     pub invalid_chunk_size: str
     pub hash_table_mismatch: str
     pub cache_closed: str
-    pub chunk_out_of_file: str
     pub invalid_chunk_index: str
     pub unexpected_chunk_size: str
     pub chunk_integrity: str
     pub chunk_receive_failed: str
-    pub unexpected_eof: str
     pub write_failed: str
     pub no_udp_port: str
     pub open_cache: str
@@ -418,15 +401,12 @@ pub struct StreamErrors {
     pub interrupted: str
     pub hash_mismatch: str
     pub content_mismatch: str
-    pub cache_verify: str
     pub integrity_failed: str
     pub guest_nat: str
     pub table_timeout: str
     pub table_receive: str
     pub table_invalid: str
     pub open_file: str
-    pub invalid_http_header: str
-    pub http_header_too_large: str
     pub web_answer: str
     pub dropped: str
     pub stalled: str
@@ -447,17 +427,12 @@ pub struct PlayerErrors {
     pub start: str
     pub config: str
     pub decoder_config: str
-    pub framebuffer_config: str
     pub init: str
-    pub renderer_ended: str
     pub non_utf8: str
     pub cannot_play: str
-    pub init_ended: str
     pub no_gl_context: str
     pub no_gl_loader: str
-    pub no_blit: str
     pub gl_renderer: str
     pub no_framebuffer: str
     pub gl_render: str
-    pub window_closed: str
 }

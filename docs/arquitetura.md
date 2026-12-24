@@ -21,7 +21,11 @@ calculado em segundo plano. Arquivos grandes podem levar algum tempo para
 ficarem prontos. Cópias com remux ou metadados diferentes são consideradas
 arquivos diferentes, mesmo quando o conteúdo audiovisual parece igual.
 
-A perda de conexão, um erro de reprodução ou fim do filme pausa a sessão.
+Um erro de reprodução ou o fim do filme pausa a sessão. Uma queda de conexão curta
+não: por até 15 s os dois lados continuam o filme sozinhos, porque cada um já tem os
+próximos segundos e os relógios quase não divergem nesse tempo. Se a conexão volta
+antes disso, ninguém percebe; se não volta, ou se alguém usa um controle enquanto está
+sem conexão, vale a regra de perda de conexão abaixo.
 Quando um player precisa aguardar cache (`paused-for-cache`), a sessão entra em
 espera de buffer (`waiting_buffer`) com indicador de carregamento em todos os PCs e
 retoma automaticamente após a estabilização do cache (ou permanece pausada se o
@@ -84,10 +88,20 @@ O vídeo vai direto de quem abriu a sala para cada pessoa por canais de dados We
 byte de vídeo passa pelo relay. As impressões digitais DTLS são trocadas pelo canal
 cifrado da sala.
 
-- `stream` envia fragmentos de 16 KiB, ajusta a janela à vazão medida e cancela pedidos
-  ao saltar. No convidado, guarda blocos de 256 KiB conferidos por BLAKE3 num cache em
+- `stream` envia fragmentos de 16 KiB e cancela pedidos ao saltar. Quem recebe confirma,
+  a cada 50 ms, os bytes que já leu e quantos segundos de filme tem à frente (`Ack`).
+  Com isso quem envia mede a vazão e o menor atraso, e mantém a caminho só o necessário:
+  entre 128 KiB e 8 MiB (`room/pace.blood`). Assim um salto não espera uma fila longa na
+  rede, e um enlace rápido e distante não fica ocioso. Com várias pessoas, quem está
+  prestes a ficar sem filme é atendido primeiro.
+- No convidado, `stream` guarda blocos de 256 KiB conferidos por BLAKE3 num cache em
   disco e os entrega ao libmpv por um proxy HTTP em `127.0.0.1` com token aleatório. Em
-  quedas curtas, o cache e o proxy continuam ativos enquanto o túnel reconecta.
+  quedas curtas, o cache e o proxy continuam ativos enquanto o túnel reconecta. Antes de
+  receber um filme, o app apaga os mais antigos do cache até caber (no máximo 20 GiB
+  guardados, com 1 GiB sempre livre no disco); se ainda faltar espaço, diz quanto liberar.
+- A libdatachannel é compilada com `blood/rtc/steady.patch`, que troca o controle de
+  congestionamento do SCTP: a perda isolada de um pacote, comum em Wi-Fi, não derruba
+  mais a vazão pela metade.
 - Cada pessoa tem a própria transmissão, com início, fim e falhas independentes. Os
   trechos convertidos ficam num cache comum (24 trechos no app, 64 MB na página), então
   quem está no mesmo ponto recebe a mesma conversão. O envio de quem abriu a sala
@@ -162,8 +176,10 @@ pausar e saltar. Quem chega com a sala cheia recebe um aviso.
 - **Internet ruim com três ou mais:** a sala espera até 4 s e segue. Quem ficou para trás
   alcança os outros sozinho. Se a mesma pessoa travar de novo em menos de 3 minutos, a
   sala não para por ela. Se mais da metade travar ao mesmo tempo, a sala espera.
-- **Queda de conexão:** o lugar fica guardado por 60 s, e a pessoa volta para ele com uma
-  chave própria. Sair de propósito libera o lugar na hora.
+- **Queda de conexão:** por até 15 s o filme continua para todos. Depois disso, com duas
+  pessoas a sala pausa e espera; com três ou mais, segue sem quem caiu. O lugar fica
+  guardado por 60 s, e a pessoa volta para ele com uma chave própria. Sair de propósito
+  libera o lugar na hora.
 - **Fim da sala:** a sala é efêmera e termina quando quem abriu a encerra. O código deixa
   de valer.
 - **Últimas sessões** (`desk/sitting.blood` no app, `sittings.js` na página): só quem abriu
@@ -201,7 +217,7 @@ A sincronização usa preparação confirmada e início agendado:
 2. Os players pausam, ajustam a posição e confirmam a preparação após
    o evento `playback-restart` do libmpv, com posição verificada.
 3. Para reproduzir, o anfitrião escolhe um instante futuro comum. A margem é
-   calculada a partir do atraso e da incerteza da conexão, entre 350 ms e 5 s.
+   calculada a partir do atraso e da incerteza da conexão, entre 250 ms e 5 s.
    O convidado anuncia em `rtt_ms` uma estimativa alta do atraso (percentil 90,
    pelo posto mais próximo, das amostras recentes de ping, que descarta um único
    pico isolado), e não o menor atraso, para que um uplink congestionado do
@@ -212,17 +228,22 @@ A sincronização usa preparação confirmada e início agendado:
    heartbeat da rede ou um frame da interface.
 
 Seek durante reprodução passa pela mesma preparação e retoma no horário
-comum; seek em uma sessão pausada permanece pausado. Um seek que cai no fim do
+comum; seek em uma sessão pausada permanece pausado. O anfitrião lê os quadros-chave do
+índice do arquivo (`kitchen/keys.blood`) e leva o salto para o mais próximo do ponto
+pedido, sem passar de um quarto do salto nem de 8 s de diferença. Um player que começa
+num quadro-chave não precisa baixar e decodificar tudo desde o anterior, então o salto
+fica mais rápido em todas as telas. **Continuar** uma sessão usa o quadro-chave anterior
+ao minuto guardado. Um seek que cai no fim do
 filme vai para o último segundo, porque vários players não confirmam uma posição sem
 imagem; se ele já terminar ali nos dois lados, a sala não espera uma retomada. A tela final
 aparece quando o player termina ou quando a sala para sozinha nesse último segundo. Pause é imediato e
 cancela preparações e agendamentos. A interface mostra essas fases e permite
 cancelar a operação. Um novo seek substitui a operação anterior; confirmações
 antigas não iniciam reprodução. A preparação expira após 10 s. Um agendamento
-recebido tarde, não confirmado ou executado com atraso local superior a 80 ms
+recebido tarde, não confirmado ou executado com atraso local superior a 100 ms
 é cancelado. Se a operação era uma retomada (play, seek durante reprodução ou
 retomada automática) e falhou por buffer, por confirmação tardia ou por início
-atrasado, a sala volta para a espera de buffer e tenta de novo após 1 s
+atrasado, a sala volta para a espera de buffer e tenta de novo após 500 ms
 estável, com 500 ms a mais de margem a cada tentativa; depois de três novas
 tentativas sem sucesso ela fica pausada de verdade e mostra o aviso de início
 cancelado. O anfitrião ignora `Failed` de uma operação que já começou (a sala
@@ -241,11 +262,11 @@ válidas são necessárias antes de iniciar. Uma medição vale por 10 s: relóg
 monotônicos divergem menos de 0,1 ms por segundo, então uma retenção curta da
 rede não invalida a estimativa nem pausa o filme. A conexão é considerada
 perdida após 5 s sem receber nada do parceiro, que envia algo a cada 200 ms;
-só então o convidado pausa e tenta reconectar, e a sala segue a regra da seção
-anterior. Se a sala estava
+só então o convidado tenta reconectar. O filme continua nos dois lados por até 15 s, e
+depois disso a sala segue a regra da seção anterior. Se a sala estava
 tocando (ou retomando), a sessão do anfitrião guarda a intenção de retomar por
 60 s e mantém `waiting_buffer`; quando o convidado volta, o anfitrião não faz a
-busca de recuperação e, com todos prontos por 1 s, inicia a retomada normal.
+busca de recuperação e, com todos prontos por 500 ms, inicia a retomada normal.
 Um pedido de pause, de seek (que então permanece pausado), outro arquivo do
 convidado, a saída explícita (`Bye`) ou o fim do prazo cancelam essa retomada.
 Assimetria de
@@ -255,7 +276,10 @@ O player informa posição, instante da medição e velocidade efetiva a cada
 50 ms. O controlador extrapola a posição para o instante atual e monitora a
 sessão a cada 20 ms; posições com mais de 350 ms não provocam correções.
 Desvios filtrados acima de 80 ms iniciam correção proporcional de velocidade,
-limitada a ±2%; abaixo de 35 ms ela termina. Desvios acima de 600 ms que
+limitada a ±4%; abaixo de 35 ms ela termina. A velocidade muda em passos de 0,005, só
+quando o valor desejado se afasta pelo menos 0,75 passo do atual e no máximo a cada
+500 ms (voltar a 1,0 é imediato), para o som não oscilar.
+Desvios acima de 600 ms que
 persistem por 500 ms usam seek. Pausado, o limite é 100 ms por 200 ms.
 Nos 2,5 s seguintes a um início ou a outra operação, o limite de seek cai para
 150 ms por 300 ms.
@@ -267,11 +291,8 @@ No convidado do navegador o seek é caro (um seek exato em vídeo com GOP longo
 leva de 200 a 800 ms e o elemento `<video>` para enquanto isso), e o
 `playbackRate` preserva o tom por padrão, então uma velocidade de 5% não é
 audível como mudança de tom. Por isso, nesse modo, o limite de seek após o
-início sobe para 450 ms, desvios menores são corrigidos com velocidade de até
-±5% (ganho dobrado), e os comandos de velocidade são arredondados para passos
-de 0,005, só mudam quando o valor desejado se afasta pelo menos 0,75 passo do
-atual e no máximo a cada 500 ms (voltar a 1,0 é imediato). O app mantém ±2% e
-os limites acima.
+início sobe para 450 ms, e desvios menores são corrigidos com velocidade de até
+±5%. O app mantém ±4% e os limites acima.
 
 Reconciliação: fora de transições, sem preparação ou agendamento pendente, com
 os dois arquivos iguais, relógio pronto e player pronto e sem buffer, se o
@@ -301,18 +322,17 @@ WebRTC só conta como travamento quando o tempo de reprodução à frente (o
 cache P2P que o libmpv ainda não leu, convertidos em segundos pela taxa média
 do arquivo) fica abaixo de 2 s, e a trava pode liberar durante a reconexão
 quando esse tempo chega a 3 s. Essa conta é refeita durante toda a tentativa de
-reconexão. O anfitrião só pausa a sala por buffer de um dos lados depois que ele
-persiste por 350 ms, mais que o intervalo de 200 ms entre presenças, o que
-filtra a oscilação de uma única presença sem atrasar um travamento real de
-forma perceptível.
+reconexão. Quem trava avisa na hora, sem esperar a próxima presença. O anfitrião só
+pausa a sala por buffer de um dos lados depois que ele persiste por 350 ms, o que filtra
+uma oscilação sem atrasar um travamento real de forma perceptível.
 
-Heartbeats e posições dos participantes são enviados a cada 200 ms; mudanças
-de operação são enviadas imediatamente. A interface distingue o desvio contra
+As presenças, com a posição de cada pessoa, são enviadas a cada 200 ms. O estado da sala
+é enviado imediatamente quando muda e repetido uma vez por segundo. A interface distingue o desvio contra
 a linha do tempo da sala da diferença estimada entre os players, quando
 existem medições recentes. Esses valores não medem o instante físico em que
 cada monitor ou dispositivo de áudio apresentou o conteúdo.
 
-O protocolo agora é versão 5, incluindo nomes, progresso de verificação, estado
+O protocolo agora é versão 6, incluindo nomes, progresso de verificação, estado
 de buffer (`buffering`, `waiting_buffer`), telemetria compacta de cache P2P
 (`stream_progress`, com intervalos em cache em permille de bytes) e negociação
 de streaming P2P direto por WebRTC (`WebStreamOffer`, `WebStreamAnswer`,
@@ -324,8 +344,7 @@ versões antigas, que ainda mostram um convite. `StreamStop` leva `ended` quando
 esse fim vale para qualquer identificador de sessão e não é seguido de
 reconexão, ao contrário das recusas e falhas de transporte. `web_host` e
 `web_stream` na presença indicam quando o anfitrião está no navegador e pronto
-para enviar por WebRTC. Esses campos têm valor padrão, então versões anteriores
-do mesmo protocolo continuam compatíveis.
+para enviar por WebRTC.
 
 Salas na rede local recusam no handshake quem usa outro número de protocolo.
 Salas pela internet não comparam esse número. O streaming tem número próprio:

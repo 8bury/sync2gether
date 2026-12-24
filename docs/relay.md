@@ -56,8 +56,10 @@ A digitação aceita maiúsculas, acentos e espaços no lugar dos hífens.
   ChaCha20-Poly1305 e nonces sequenciais: quadros alterados, repetidos ou
   reordenados encerram a conexão.
 - O nome do computador é trocado já dentro do canal cifrado.
-- Três tentativas com código errado fecham a sala. Quem acerta o código entra
-  sem aprovação; há uma vaga de convidado por vez.
+- Três tentativas com código errado travam as entradas novas por 10 s. O tempo dobra a
+  cada nova trava, até 5 minutos, e volta ao início quando alguém acerta. Quem já está
+  na sala não é afetado e pode reconectar. Quem acerta o código entra sem aprovação,
+  até completar 8 pessoas.
 - As reconexões repetem apenas o Noise com a chave guardada em memória. Uma
   nova entrada com o código substitui essa chave.
 - O relay vê endereços IP, horários, tamanhos de pacote e o número da sala.
@@ -67,13 +69,15 @@ A digitação aceita maiúsculas, acentos e espaços no lugar dos hífens.
 
 ## Reconexão
 
-- O convidado reconecta sozinho a cada segundo, sem pedir o código de novo.
+- O convidado reconecta sozinho, sem pedir o código de novo: na hora, depois de 0,5, 1
+  e 2 s, e então a cada 3 s, com até 250 ms de variação para que várias pessoas não
+  voltem juntas.
 - O anfitrião mantém uma conexão de controle com mensagens de vida a cada 15 s.
   Se ela cair, a sala fica reservada por 2 minutos e o anfitrião a retoma com o
   mesmo número.
 - Se o relay reiniciar, o anfitrião recria a sala com o mesmo número e segredo,
   e o convidado volta a entrar com a chave guardada. Durante essa janela, o
-  convidado tolera até 45 s de "sala inexistente" antes de avisar que a sala
+  convidado tolera até 130 s de "sala inexistente" antes de avisar que a sala
   foi encerrada.
 - Fechar o app do anfitrião ou clicar em **Encerrar sala** fecha a sala no
   relay imediatamente.

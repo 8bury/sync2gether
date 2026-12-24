@@ -451,16 +451,26 @@ test "the volume bar takes the arrows when focused" {
     assert b.asked() == "volume 55"
 }
 
-test "a click on the picture pauses, and one on the controls does not" {
+test "a click on the picture pauses at once, and one on the controls does not" {
     let b = Bench.new()
     b.adopt(playing())
     b.click_at(480.0, 300.0)
-    assert b.asked() == ""
-    b.wait(310)
     assert b.asked() == "pause"
     let name = b.a.text().player.fullscreen.clone()
     assert b.click(name)
     assert "${b.a.fullscreen} ${b.asked()}" == "true "
+}
+
+test "a click in a room pauses once the click window has passed" {
+    let b = Bench.new()
+    let room = playing()
+    room.role = .Guest
+    room.connected = true
+    b.adopt(room)
+    b.click_at(480.0, 300.0)
+    assert b.asked() == ""
+    b.wait(410)
+    assert b.asked() == "pause"
 }
 
 test "settings change the theme and the language at once" {
@@ -633,12 +643,26 @@ test "no example leaks the room key and english has no portuguese left" {
     }
 }
 
-test "a double click changes the screen size without pausing" {
+test "a double click goes full screen and undoes the pause it asked for" {
     let b = Bench.new()
     b.adopt(playing())
     b.wait(10)
     b.click_at(480.0, 300.0)
-    b.wait(100)
+    b.wait(350)
+    b.click_at(480.0, 300.0)
+    b.wait(400)
+    assert "${b.a.fullscreen} ${b.asked()}" == "true pause, play"
+}
+
+test "a slow double click in a room goes full screen without pausing the room" {
+    let b = Bench.new()
+    let room = playing()
+    room.role = .Guest
+    room.connected = true
+    b.adopt(room)
+    b.wait(10)
+    b.click_at(480.0, 300.0)
+    b.wait(350)
     b.click_at(480.0, 300.0)
     b.wait(400)
     assert "${b.a.fullscreen} ${b.asked()}" == "true "
@@ -652,15 +676,11 @@ test "the click that brings the window back does not pause" {
     b.a.refocused = false
     b.wait(310)
     assert b.asked() == ""
-    b.click_at(480.0, 300.0)
     b.a.refocus()
+    b.click_at(480.0, 300.0)
     b.a.refocused = false
     b.wait(310)
     assert b.asked() == ""
-    b.wait(1000)
-    b.click_at(480.0, 300.0)
-    b.wait(310)
-    assert b.asked() == "pause"
 }
 
 test "the episode list plays, moves and removes, but never removes the current one" {

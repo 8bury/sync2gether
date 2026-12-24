@@ -338,7 +338,7 @@ pub enum FileJob {
     LoadSubtitle { path: Option<str>, id: u64 }
     ExtractSubtitle { track: u8, id: u64 }
     SavePreferences { language: words.Language, name: str }
-    SaveSittings(Vec<Sitting>)
+    SaveSittings { sittings: Vec<Sitting>, at: f64 }
 }
 
 @derive(Copy, Eq)

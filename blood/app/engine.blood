@@ -315,7 +315,7 @@ pub fn engine(w: Wires, language: words.Language, known: Known, origin: u64) nee
         }
     }
     e.d.close_sitting()
-    if known.config is .Some(dir) { let _ = try jobs.save_sittings(dir, e.d.view.sittings) }
+    if known.config is .Some(dir) { let _ = try jobs.save_sittings(dir, e.d.view.sittings, net.clock_ms(origin)) }
     hang_up(mut e)
     let until = net.clock_ms(origin) + 400.0
     while !e.leaving.is_empty() && net.clock_ms(origin) < until {

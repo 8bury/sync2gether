@@ -1,7 +1,11 @@
 namespace jobs
 
 @derive(std.Json)
-priv struct SavedSittings { sittings: Vec<desk.Sitting> }
+priv struct SavedSittings {
+    sittings: Vec<desk.Sitting>
+    run: u64 = 0
+    at: f64 = 0.0
+}
 
 pub fn sittings_of(text: str) -> Vec<desk.Sitting> {
     let saved = std.json.decode<SavedSittings>(text) catch { _ => return [] }
@@ -14,12 +18,20 @@ pub fn load_sittings(dir: str) -> Vec<desk.Sitting> needs { std.sys.Fs } {
     sittings_of(std.sys.Fs.read_text("${dir}/sessions.json") catch { _ => return [] })
 }
 
-pub fn save_sittings(dir: str, sittings: Vec<desk.Sitting>) needs { std.sys.Fs } fails { std.sys.IoError } {
+pub fn save_sittings(dir: str, sittings: Vec<desk.Sitting>, at: f64) needs { std.sys.Fs } fails { std.sys.IoError } {
     std.sys.Fs.make_dir_all(dir)?
     let path = "${dir}/sessions.json"
     if sittings.is_empty() {
         let _ = try std.sys.Fs.remove(path)
         return
     }
-    std.sys.Fs.write_atomic(path, std.bytes.of_str(std.json.encode(SavedSittings { sittings: sittings.clone() })))?
+    let run = std.os.current_pid().to_u64()
+    if saved_after(path, run, at) { return }
+    std.sys.Fs.write_atomic(path, std.bytes.of_str(std.json.encode(SavedSittings { sittings: sittings.clone(), run: run, at: at })))?
+}
+
+priv fn saved_after(path: str, run: u64, at: f64) -> bool needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(path) catch { _ => return false }
+    let saved = std.json.decode<SavedSittings>(text) catch { _ => return false }
+    saved.run == run && saved.at > at
 }

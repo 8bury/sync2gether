@@ -89,7 +89,7 @@ test "leaving a film halfway keeps the minute and the people" {
     assert d.view.sittings.len() == 1
     let kept = d.view.sittings[0].clone()
     assert kept.name == "aurora.mkv" && kept.position == 754.0 && kept.people == ["Ana"] && kept.day == 20_100
-    assert d.files.any { job => job is .SaveSittings(all) && all.len() == 1 }
+    assert d.files.any { job => job is .SaveSittings { sittings: all, .. } && all.len() == 1 }
 }
 
 test "a film barely started or already over leaves nothing behind" {
@@ -186,7 +186,7 @@ test "a session is removed from the list only when asked" {
     d.use_sittings([sitting(1, "a.mkv", 100.0), sitting(2, "b.mkv", 100.0)])
     d.command(.ForgetSitting(1))
     assert d.view.sittings.len() == 1 && d.view.sittings[0].id == 2
-    assert d.files.any { job => job is .SaveSittings(all) && all.len() == 1 }
+    assert d.files.any { job => job is .SaveSittings { sittings: all, .. } && all.len() == 1 }
 }
 
 test "a guest asks for the film as soon as the host has it" {

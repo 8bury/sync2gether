@@ -67,7 +67,7 @@ pub fn kept_sittings(old: Vec<Sitting>, s: Sitting) -> Vec<Sitting> {
 
 pub fn Desk.use_sittings(mut d: Desk, sittings: Vec<Sitting>) { d.view.sittings = sittings.clone() }
 
-priv fn save_sittings(mut d: Desk) { d.files.push(FileJob.SaveSittings(d.view.sittings.clone())) }
+priv fn save_sittings(mut d: Desk) { d.files.push(FileJob.SaveSittings { sittings: d.view.sittings.clone(), at: d.now }) }
 
 pub fn Desk.forget_sitting(mut d: Desk, id: u64) {
     d.view.sittings.retain { each => each.id != id }

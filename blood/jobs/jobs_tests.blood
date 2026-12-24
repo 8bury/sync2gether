@@ -167,6 +167,20 @@ test "files are verified ahead until another one is wanted" {
     }
 }
 
+test "an older snapshot never replaces a newer one" {
+    provide { std.sys.Host } {
+        let dir = scratch("sessions")
+        let newer = desk.Sitting { id: 1, name: "Aurora.mkv", files: ["/films/Aurora.mkv"], position: 900.0, duration: 6000.0, day: 20_000, people: ["Ana"] }
+        save_sittings(dir, [newer.clone()], 5_000.0)?
+        save_sittings(dir, [desk.Sitting { position: 700.0, ..newer.clone() }], 4_000.0)?
+        assert load_sittings(dir) == [newer.clone()]
+        let newer_still = desk.Sitting { position: 950.0, ..newer.clone() }
+        save_sittings(dir, [newer_still.clone()], 6_000.0)?
+        assert load_sittings(dir) == [newer_still]
+        assert load_sittings(scratch("none")) == []
+    }
+}
+
 test "the last sessions survive a round trip and broken ones are dropped" {
     let good = desk.Sitting { id: 1, name: "Aurora.mkv", files: ["/films/Aurora.mkv"], position: 754.5, duration: 6000.0, day: 20_000, people: ["Ana"] }
     let broken = desk.Sitting { at: 3, id: 2, ..good.clone() }

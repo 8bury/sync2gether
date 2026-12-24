@@ -113,7 +113,7 @@ test "the canvas is the film's own rectangle inside the picture area" {
 
 test "a status that only moves the clock leaves a hidden window alone" {
     let here = desk.View {}
-    let later = desk.View { player: desk.Playing { status: room.PlayerStatus { measured_ms: 1234.0, position: 12.5 }, cached_until: 30.0 } }
+    let later = desk.View { player: desk.Playing { status: room.PlayerStatus { measured_ms: 1234.0, position: 12.5, cache_time: 30.0 } } }
     assert quiet_change(here, later, false, false)
     assert quiet_change(here, later, true, true)
     assert !quiet_change(here, later, true, false)

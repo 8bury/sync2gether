@@ -406,10 +406,10 @@ test "the sender hears how many seconds the player has ahead" {
     d.stream.running = true
     d.view.player.status.loaded = true
     d.view.player.status.position = 10.0
-    d.view.player.cached_until = 25.7
+    d.view.player.status.cache_time = 25.7
     d.check_stream()
     assert d.streams.len() == 1 && d.streams[0] is .Ahead(seconds) && seconds == 15.0
-    d.view.player.cached_until = 25.9
+    d.view.player.status.cache_time = 25.9
     d.check_stream()
     assert d.streams.len() == 1
     d.view.player.status.loaded = false

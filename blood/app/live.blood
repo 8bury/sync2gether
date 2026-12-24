@@ -7,7 +7,6 @@ priv fn without_clock(view: desk.View) -> desk.View {
     calm.player.status.measured_ms = 0.0
     calm.player.status.position = 0.0
     calm.player.status.cache_time = 0.0
-    calm.player.cached_until = 0.0
     calm
 }
 

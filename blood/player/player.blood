@@ -364,8 +364,8 @@ priv fn measure(mut p: Player, now: f64) -> desk.Playing needs { Mpv } {
             buffering,
             blocked: buffering || ended,
             ended,
+            cache_time: Mpv.number(p.raw, c"demuxer-cache-time"),
         },
-        cached_until: Mpv.number(p.raw, c"demuxer-cache-time"),
         tracks: tracks(p),
     }
 }

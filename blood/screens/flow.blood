@@ -27,8 +27,8 @@ pub fn cached_spans(v: desk.View) -> Vec<(f64, f64)> {
         if !out.is_empty() { return out }
     }
     let p = v.player.status
-    if p.loaded && p.duration > 0.0 && v.player.cached_until > p.position {
-        join_span(mut out, p.position / p.duration, v.player.cached_until / p.duration)
+    if p.loaded && p.duration > 0.0 && p.cache_time > p.position {
+        join_span(mut out, p.position / p.duration, p.cache_time / p.duration)
     }
     out
 }

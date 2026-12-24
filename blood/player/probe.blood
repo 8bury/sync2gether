@@ -64,6 +64,8 @@ priv fn rehearse(mut b: Bench, film: str, subtitle: str) -> bool needs { player.
     if b.last.status.generation != 3 || !b.last.status.paused || b.last.tracks.len() < 2 { return false }
     b.player.obey(.Prepare { id: 1, position: 2.5 }, now(b))
     if !wait(mut b, "prepared 1") || (b.last.status.position - 2.5).abs() > 0.2 { return false }
+    std.sys.Stdio.eprintln("holds the film up to ${b.last.status.cache_time} s")
+    if b.last.status.cache_time < 3.0 { return false }
     b.player.obey(.Schedule { id: 9, at_ms: now(b) + 100.0 }, now(b))
     if !wait(mut b, "missed 9") { return false }
     b.player.obey(.Schedule { id: 1, at_ms: now(b) + 200.0 }, now(b))

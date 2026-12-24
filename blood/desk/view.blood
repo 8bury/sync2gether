@@ -28,7 +28,6 @@ pub fn Track.label(t: Track, untitled: str) -> str {
 @derive(Eq)
 pub struct Playing {
     pub status: room.PlayerStatus = room.PlayerStatus {}
-    pub cached_until: f64 = 0.0
     pub tracks: Vec<Track> = []
 }
 

@@ -230,7 +230,7 @@ pub fn Desk.stream_stopped(mut d: Desk, id: u64, ended: bool) {
 priv fn tell_ahead(mut d: Desk) {
     if !d.stream.running { return }
     let status = d.view.player.status
-    let seconds = if status.loaded { std.num.max(d.view.player.cached_until - status.position, 0.0).floor() } else { 0.0 }
+    let seconds = if status.loaded { std.num.max(status.cache_time - status.position, 0.0).floor() } else { 0.0 }
     if seconds == d.stream.told_ahead { return }
     d.stream.told_ahead = seconds
     d.streams.push(StreamOrder.Ahead(seconds))

@@ -37,8 +37,17 @@ test "segments follow keyframes four seconds apart" {
     let many = plan([0.5, 2.5, 4.5, 6.5, 8.5], 0.5, 10.0)
     assert many.len() == 3
     assert many[0].start_ms == 0 && many[0].duration_ms == 4000 && many[0].end == .Some(4.5)
-    assert many[2].start_ms == 8000 && many[2].duration_ms == 2000 && many[2].end == .None
+    assert many[2].start_ms == 8000 && many[2].duration_ms == 1500 && many[2].end == .None
     assert plan([0.0], 0.0, 0.0)[0].duration_ms == 1
+}
+
+test "the last segment ends where the film ends, not where its first keyframe is" {
+    let late = plan([2.0, 6.0], 2.0, 11.021)
+    assert late.len() == 2
+    assert late[0].start_ms == 0 && late[0].duration_ms == 4000
+    assert late[1].start_ms == 4000 && late[1].duration_ms == 5021
+    let begun = plan([1.483, 5.483, 9.483], 1.483, 10.483)
+    assert begun.len() == 3 && begun[2].start_ms == 8000 && begun[2].duration_ms == 1000
 }
 
 test "a film whose one segment would be the whole film is not planned" {

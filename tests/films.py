@@ -105,6 +105,16 @@ def judge(film, folder, said):
     index = open(f"{folder}/index", "rb").read()
     starts = [int.from_bytes(index[at:at + 8], "big") for at in range(4, len(index), 12)]
     durations = [int.from_bytes(index[at + 8:at + 12], "big") for at in range(4, len(index), 12)]
+    _, whole, _ = call("ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", film)
+    try:
+        known = float(whole.strip() or 0)
+    except ValueError:
+        known = 0
+    if kind == "kitchen" and starts and known > 0:
+        end = max(at for at, _, _ in stored[video]) - first
+        reached = (starts[-1] + durations[-1]) / 1000
+        if abs(reached - end) > 0.5:
+            bad.append(f"the index ends at {reached:.3f} s of {end:.3f} s")
     for track in [255] + list(range(len(mse["audio_tracks"]))):
         name = f"track {track}"
         parts = []

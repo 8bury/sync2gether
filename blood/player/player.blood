@@ -21,6 +21,9 @@ pub shareable extern service Mpv {
     priv fn text(p: u64, name: std.ffi.CStr, mut out: [u8]) -> u64 = "s2g_mpv_text"
     priv fn event(p: u64) -> i32 = "s2g_mpv_event"
     priv fn has_frame(p: u64) -> i32 = "s2g_mpv_has_frame"
+    priv fn frame_due(p: u64) -> i64 = "s2g_mpv_frame_due"
+    priv fn wait(p: u64, timeout_ns: u64) -> i32 = "s2g_mpv_wait"
+    priv fn nudge(p: u64) = "s2g_mpv_nudge"
     priv fn draw(p: u64, mut pixels: [u8], width: i32, height: i32) -> i32 = "s2g_mpv_draw"
 }
 
@@ -97,6 +100,22 @@ pub fn close_render(raw: u64) needs { Mpv } { Mpv.close_render(raw) }
 pub fn on_card(raw: u64) -> bool needs { Mpv } { Mpv.on_card(raw) == 1 }
 
 pub fn has_frame(raw: u64) -> bool needs { Mpv } { Mpv.has_frame(raw) == 1 }
+
+pub fn frame_due(raw: u64) -> Option<u64> needs { Mpv } {
+    let due = Mpv.frame_due(raw)
+    if due < 0 { .None } else { .Some(due.to_u64()) }
+}
+
+pub fn wait(raw: u64, timeout_ns: u64) -> bool needs { Mpv } { Mpv.wait(raw, timeout_ns) == 1 }
+
+pub fn nudge(raw: u64) needs { Mpv } { Mpv.nudge(raw) }
+
+pub fn film(raw: u64) -> (u64, u64) needs { Mpv } {
+    let wide = Mpv.number(raw, c"dwidth").to_u64()
+    let high = Mpv.number(raw, c"dheight").to_u64()
+    if wide == 0 || high == 0 { return (0, 0) }
+    (wide, high)
+}
 
 pub fn draw(raw: u64, mut pixels: Vec<u8>, width: u64, height: u64) -> bool needs { Mpv } {
     Mpv.draw(raw, mut pixels, width.to_i32(), height.to_i32()) >= 0

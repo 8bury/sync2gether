@@ -1043,6 +1043,13 @@ uint64_t blood_linux_post_event(uint64_t host, uint64_t kind, uint64_t mods, int
     return ok ? 1u : 0u;
 }
 
+uint64_t blood_ui_wake_host(uint64_t host) {
+    BORROW_SHELL(s, host);
+    if (!s) return 0u;
+    signal_wake(s);
+    return 1u;
+}
+
 uint64_t blood_linux_poll(uint64_t host, uint64_t wait_ms, HostEvent *ev_buf, uint64_t ev_cap) {
     BORROW_SHELL(s, host);
     if (!s || !ev_buf || ev_cap == 0) return 0;
@@ -2436,6 +2443,12 @@ uint64_t blood_linux_set_visible(uint64_t host, uint64_t visible) {
 
 uint64_t blood_linux_post_event(uint64_t host, uint64_t kind, uint64_t mods, int64_t a, int64_t b) {
     (void)host; (void)kind; (void)mods; (void)a; (void)b;
+    errno = ENOSYS;
+    return 0;
+}
+
+uint64_t blood_ui_wake_host(uint64_t host) {
+    (void)host;
     errno = ENOSYS;
     return 0;
 }

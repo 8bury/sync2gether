@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -16,10 +17,13 @@
 #define FIND(library, name) ((void *)GetProcAddress((HMODULE)(library), name))
 #else
 #include <dlfcn.h>
+#include <pthread.h>
 #include <unistd.h>
 #define OPEN(path) dlopen(path, RTLD_NOW | RTLD_LOCAL)
 #define FIND(library, name) dlsym(library, name)
 #endif
+
+#define AHEAD_NS 250000000LL
 
 enum fault { MISSING = 1, INCOMPATIBLE, START, CONFIG, INIT, RENDERER };
 
@@ -35,8 +39,10 @@ static struct {
     typeof(&mpv_render_context_create) render_create;
     typeof(&mpv_render_context_render) render;
     typeof(&mpv_render_context_update) update;
+    typeof(&mpv_render_context_get_info) info;
     typeof(&mpv_render_context_set_update_callback) callback;
     typeof(&mpv_render_context_free) render_free;
+    typeof(&mpv_get_time_ns) time_ns;
 } api;
 
 static void *beside_program(const char *name) {
@@ -86,8 +92,10 @@ static int load_api(void) {
         {"mpv_render_context_create", &api.render_create},
         {"mpv_render_context_render", &api.render},
         {"mpv_render_context_update", &api.update},
+        {"mpv_render_context_get_info", &api.info},
         {"mpv_render_context_set_update_callback", &api.callback},
         {"mpv_render_context_free", &api.render_free},
+        {"mpv_get_time_ns", &api.time_ns},
     };
     for (size_t i = 0; i < sizeof symbols / sizeof *symbols; i++) {
         void *found = FIND(library, symbols[i].name);
@@ -103,10 +111,81 @@ struct player {
     struct card *card;
     bool entered;
     atomic_bool changed;
+#ifdef _WIN32
+    CRITICAL_SECTION lock;
+    CONDITION_VARIABLE cond;
+#else
+    pthread_mutex_t lock;
+    pthread_cond_t cond;
+#endif
 };
 
+static int64_t monotonic_ns(void) {
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (int64_t)now.tv_sec * 1000000000LL + (int64_t)now.tv_nsec;
+}
+
+static void gate_init(struct player *p) {
+#ifdef _WIN32
+    InitializeCriticalSection(&p->lock);
+    InitializeConditionVariable(&p->cond);
+#else
+    pthread_mutex_init(&p->lock, NULL);
+    pthread_cond_init(&p->cond, NULL);
+#endif
+}
+
+static void gate_drop(struct player *p) {
+#ifdef _WIN32
+    DeleteCriticalSection(&p->lock);
+#else
+    pthread_cond_destroy(&p->cond);
+    pthread_mutex_destroy(&p->lock);
+#endif
+}
+
+static void gate_open(struct player *p) {
+#ifdef _WIN32
+    EnterCriticalSection(&p->lock);
+    atomic_store(&p->changed, true);
+    WakeAllConditionVariable(&p->cond);
+    LeaveCriticalSection(&p->lock);
+#else
+    pthread_mutex_lock(&p->lock);
+    atomic_store(&p->changed, true);
+    pthread_cond_broadcast(&p->cond);
+    pthread_mutex_unlock(&p->lock);
+#endif
+}
+
+static bool gate_wait(struct player *p, uint64_t timeout_ns) {
+    if (timeout_ns == 0 || atomic_load(&p->changed)) return atomic_load(&p->changed);
+#ifdef _WIN32
+    DWORD ms = timeout_ns > 2000000000ull ? 2000000000u : (DWORD)((timeout_ns + 999999ull) / 1000000ull);
+    EnterCriticalSection(&p->lock);
+    if (!atomic_load(&p->changed)) SleepConditionVariableCS(&p->cond, &p->lock, ms);
+    LeaveCriticalSection(&p->lock);
+#else
+    struct timespec until;
+    clock_gettime(CLOCK_REALTIME, &until);
+    until.tv_sec += (time_t)(timeout_ns / 1000000000ull);
+    until.tv_nsec += (long)(timeout_ns % 1000000000ull);
+    if (until.tv_nsec >= 1000000000L) {
+        until.tv_sec += 1;
+        until.tv_nsec -= 1000000000L;
+    }
+    pthread_mutex_lock(&p->lock);
+    while (!atomic_load(&p->changed)) {
+        if (pthread_cond_timedwait(&p->cond, &p->lock, &until) != 0) break;
+    }
+    pthread_mutex_unlock(&p->lock);
+#endif
+    return atomic_load(&p->changed);
+}
+
 static void wake(void *data) {
-    atomic_store(&((struct player *)data)->changed, true);
+    gate_open((struct player *)data);
 }
 
 static int prepare_card(struct player *p) {
@@ -133,10 +212,9 @@ static int prepare_software(struct player *p) {
     return api.render_create(&p->render, p->mpv, params);
 }
 
-static int prepare_render(struct player *p, bool decode_on_card) {
+static int prepare_render(struct player *p) {
     p->card = card_open();
     if (p->card && prepare_card(p) >= 0) {
-        if (decode_on_card) api.option(p->mpv, "hwdec", "auto-safe");
         card_leave(p->card);
         return 0;
     }
@@ -160,7 +238,8 @@ static int configure(struct player *p, const char *hwdec) {
         {"keep-open", "yes"},
         {"pause", "yes"},
         {"hwdec", hwdec},
-        {"video-timing-offset", "0"},
+        {"video-timing-offset", "0.05"},
+        {"network-timeout", "0"},
     };
     const char *scripts[] = {
         "load-scripts", "osc", "ytdl", "load-stats-overlay", "load-osd-console", "load-console",
@@ -169,10 +248,11 @@ static int configure(struct player *p, const char *hwdec) {
     for (size_t i = 0; i < sizeof options / sizeof *options; i++)
         if (api.option(p->mpv, options[i][0], options[i][1]) < 0) return CONFIG;
     for (size_t i = 0; i < sizeof scripts / sizeof *scripts; i++) api.option(p->mpv, scripts[i], "no");
+    api.option(p->mpv, "deinterlace", "auto");
     const char *output = getenv("SYNC2GETHER_AUDIO_OUTPUT");
     if (output && *output) api.option(p->mpv, "ao", output);
     if (api.initialize(p->mpv) < 0) return INIT;
-    if (prepare_render(p, strcmp(hwdec, "no") != 0) < 0) return RENDERER;
+    if (prepare_render(p) < 0) return RENDERER;
     api.callback(p->render, wake, p);
     return 0;
 }
@@ -189,9 +269,11 @@ uint64_t s2g_mpv_open(const char *hwdec, int *fault, size_t size) {
         return 0;
     }
     atomic_init(&p->changed, true);
+    gate_init(p);
     *fault = configure(p, hwdec);
     if (*fault) {
         api.destroy(p->mpv);
+        gate_drop(p);
         free(p);
         return 0;
     }
@@ -215,8 +297,10 @@ int s2g_mpv_on_card(uint64_t raw) { return player(raw)->card != NULL; }
 
 void s2g_mpv_close(uint64_t raw) {
     s2g_mpv_close_render(raw);
-    api.destroy(player(raw)->mpv);
-    free(player(raw));
+    struct player *p = player(raw);
+    api.destroy(p->mpv);
+    gate_drop(p);
+    free(p);
 }
 
 int s2g_mpv_command(uint64_t raw, const char *a, const char *b, const char *c, const char *d) {
@@ -260,6 +344,26 @@ int s2g_mpv_has_frame(uint64_t raw) {
     if (!atomic_exchange(&p->changed, false)) return 0;
     enter(p);
     return (api.update(p->render) & MPV_RENDER_UPDATE_FRAME) != 0;
+}
+
+int s2g_mpv_wait(uint64_t raw, uint64_t timeout_ns) { return gate_wait(player(raw), timeout_ns) ? 1 : 0; }
+
+void s2g_mpv_nudge(uint64_t raw) { gate_open(player(raw)); }
+
+int64_t s2g_mpv_frame_due(uint64_t raw) {
+    struct player *p = player(raw);
+    if (!atomic_exchange(&p->changed, false)) return -1;
+    enter(p);
+    if (!(api.update(p->render) & MPV_RENDER_UPDATE_FRAME)) return -1;
+    mpv_render_frame_info info = {0};
+    mpv_render_param param = {MPV_RENDER_PARAM_NEXT_FRAME_INFO, &info};
+    if (api.info(p->render, param) < 0) return 0;
+    if (!(info.flags & MPV_RENDER_FRAME_INFO_PRESENT) || info.target_time <= 0) return 0;
+    int64_t now = api.time_ns(p->mpv);
+    int64_t ahead = info.target_time - now;
+    if (ahead > AHEAD_NS || ahead < -AHEAD_NS) ahead = info.target_time * 1000 - now;
+    if (ahead > AHEAD_NS) return 0;
+    return monotonic_ns() + ahead;
 }
 
 static int draw_on_card(struct player *p, uint8_t *pixels, int width, int height) {

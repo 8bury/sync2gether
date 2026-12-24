@@ -1,26 +1,41 @@
 namespace app
 
-priv const STEP_WAIT_MS: u64 = 4
-priv const QUIET_WAIT_MS: u64 = 16
-priv const LIVELY_TURNS: u64 = 60
+priv const FLOWING_NS: u64 = 200_000_000
 
-priv fn adopt(w: Wires, mut a: screens.App) -> bool {
+priv fn without_clock(view: desk.View) -> desk.View {
+    let calm = view.clone()
+    calm.player.status.measured_ms = 0.0
+    calm.player.status.position = 0.0
+    calm.player.status.cache_time = 0.0
+    calm.player.cached_until = 0.0
+    calm
+}
+
+pub fn quiet_change(here: desk.View, there: desk.View, shown: bool, flowing: bool) -> bool {
+    if !shown { return without_clock(here) == without_clock(there) }
+    flowing && without_clock(here) == without_clock(there)
+}
+
+priv fn adopt(w: Wires, mut a: screens.App, flowing: bool) -> bool {
     let changed = false
     while true {
         let view = w.views.try_recv() catch { _ => break }
+        let shown = a.controls || a.must_show_controls()
+        let quiet = quiet_change(a.view, view, shown, flowing)
         a.adopt(view)
-        changed = true
+        if !quiet { changed = true }
     }
     changed
 }
 
-priv fn show_picture(w: Wires, mut sh: ui.Window, mut a: screens.App) -> bool needs { ui.WindowHost } {
+priv fn show_picture(w: Wires, mut sh: ui.Window, mut a: screens.App) -> Option<u64> needs { ui.WindowHost } {
     let latest: Option<Picture> = .None
     while true {
         let picture = w.pictures.try_recv() catch { _ => break }
         if std.mem.replace(mut latest, .Some(picture)) is .Some(old) { let _ = w.spares.try_send(old) }
     }
-    let .Some(picture) = latest else { return false }
+    let .Some(picture) = latest else { return .None }
+    let due = picture.due_ns
     if a.view.player.status.loaded {
         let image = match a.video {
             .Some(video) => sh.replace_image(video.image, picture.pixels, picture.width, picture.height),
@@ -29,7 +44,7 @@ priv fn show_picture(w: Wires, mut sh: ui.Window, mut a: screens.App) -> bool ne
         a.video = .Some(screens.Video { image, width: picture.width.to_f32(), height: picture.height.to_f32() })
     }
     let _ = w.spares.try_send(picture)
-    true
+    .Some(due)
 }
 
 priv fn pixels_of(sh: ui.Window, stage: Stage) -> ui.PixelSize needs { ui.WindowHost } {
@@ -39,7 +54,22 @@ priv fn pixels_of(sh: ui.Window, stage: Stage) -> ui.PixelSize needs { ui.Window
     ui.PixelSize { w: seen.w.to_u32(), h: seen.h.to_u32() }
 }
 
-priv fn run_window(w: Wires, o: Options, language: words.Language, origin: u64, move commands: Vec<desk.Command>) -> u8 needs { ui.WindowHost, Assets, std.sys.Clock, std.sys.Stdio } {
+pub fn film_pixels(film: (u64, u64), wide: f32, high: f32) -> (u64, u64) {
+    let (film_w, film_h) = film
+    if film_w == 0 || film_h == 0 { return fit_pixels(wide.to_u64(), high.to_u64()) }
+    let fit = std.num.min<f32>(wide / film_w.to_f32(), high / film_h.to_f32())
+    fit_pixels((film_w.to_f32() * fit).to_u64(), (film_h.to_f32() * fit).to_u64())
+}
+
+priv fn canvas_size(a: screens.App, stage: Stage, pixels: ui.PixelSize, film: (u64, u64)) -> (u64, u64) {
+    let seen = stage.scene.vp()
+    let scale = if seen.w > 0.0 { pixels.w.to_f32() / seen.w } else { 1.0 }
+    film_pixels(film, (screens.watching_width(a, seen.w) * scale).max(0.0), pixels.h.to_f32())
+}
+
+priv fn unpack_size(packed: u64) -> (u64, u64) { (packed >> 32, packed & 0xffff_ffff) }
+
+priv fn run_window(w: Wires, o: Options, language: words.Language, origin: u64, move commands: Vec<desk.Command>) -> u8 needs { ui.WindowHost, Assets, player.Mpv, std.sys.Clock, std.sys.Stdio } {
     let (wide, high) = o.size ?? (WIDTH, HEIGHT)
     let sh = open_window("sync2gether", wide, high, o.light)
     if !sh.is_open() {
@@ -51,26 +81,39 @@ priv fn run_window(w: Wires, o: Options, language: words.Language, origin: u64, 
     a.use_relay(o.relay, o.web_url)
     a.start(commands)
     let stage = Stage.new(wide, high, o.light)
-    let lively: u64 = LIVELY_TURNS
-    while stage.turn(mut sh, mut a, if lively > 0 { STEP_WAIT_MS } else { QUIET_WAIT_MS }) {
+    w.host.store(ui.Window.host_handle(sh), .Release)
+    let due: u64 = 0
+    let drawn_at: u64 = 0
+    while true {
+        if !stage.pause(mut sh, mut a, due) { break }
+        due = 0
+        if !stage.turn(mut sh, mut a, 0) { break }
         w.shown.notify_all()
         w.pulse.beat(.Window)
         copy_out(mut sh, mut a)
-        lively = if !a.orders.is_empty() || !(a.view.role is .Local) || a.view.player.status.loaded { LIVELY_TURNS } else { std.u64.saturating_sub(lively, 1) }
         for order in move std.mem.take(mut a.orders) {
             let _ = w.commands.try_send(order)
             w.ring()
+            w.alert()
         }
         let pixels = pixels_of(sh, stage)
-        let (width, height) = fit_pixels(pixels.w.to_u64(), pixels.h.to_u64())
-        w.size.store(if a.view.player.status.loaded { pack_size(width, height) } else { 0 }, .Release)
-        let fresh = adopt(w, mut a)
-        let drawn = show_picture(w, mut sh, mut a)
-        let position = a.view.player.status.position_at(net.clock_ms(origin))
-        let moved = (position - a.position).abs() >= 0.1
-        if moved || fresh { a.position = position }
-        if fresh || drawn || moved { stage.scene.invalidate() }
+        let (width, height) = canvas_size(a, stage, pixels, unpack_size(w.film.load(.Acquire)))
+        let size = if a.view.player.status.loaded { pack_size(width, height) } else { 0 }
+        if size != w.size.load(.Acquire) {
+            w.size.store(size, .Release)
+            let raw = w.mpv.load(.Acquire)
+            if raw != 0 { player.nudge(raw) }
+        }
+        let now = std.sys.Clock.now()
+        let flowing = drawn_at != 0 && std.u64.saturating_sub(now, drawn_at) < FLOWING_NS
+        let fresh = adopt(w, mut a, flowing)
+        let picture = show_picture(w, mut sh, mut a)
+        a.position = a.view.player.status.position_at(net.clock_ms(origin))
+        due = picture ?? 0u64
+        if picture is .Some(_) { drawn_at = now }
+        if fresh || due != 0 { stage.scene.invalidate() }
     }
+    w.host.store(0u64, .Release)
     sh.close()
     0
 }

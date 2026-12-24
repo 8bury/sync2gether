@@ -167,7 +167,7 @@ test "a local seek at the end of the film stops one second before it" {
     let room_end = Snapshot { paused: true, position: 7200.0, ..playing_room(7200.0) }
     let last = 7200.0 - END_SLACK
     let drifter = PlayerDriver.new(false)
-    let drift = seeks(drive(mut drifter, room_end.clone(), settled(), 2000.0, { now => status_at(now, 7199.85, true) }))
+    let drift = seeks(drive(mut drifter, room_end.clone(), settled(), 2000.0, { now => status_at(now, 7198.4, true) }))
     assert !drift.is_empty()
     assert drift.all { to => (to - last).abs() < 1e-9 }
 
@@ -175,6 +175,21 @@ test "a local seek at the end of the film stops one second before it" {
     let ending = seeks(drive(mut paused_player, playing_room(7198.0), settled(), 2000.0, { now => status_at(now, 7198.0, true) }))
     assert !ending.is_empty()
     assert ending.all { to => (to - last).abs() < 1e-9 }
+}
+
+test "nobody is pulled back from the last second of the film" {
+    let room_end = Snapshot { paused: true, position: 7199.7, ..playing_room(7199.7) }
+    for at in [7199.0f64, 7199.3, 7199.96, 7200.0] {
+        for ended in [false, true] {
+            for leads in [false, true] {
+                let d = if leads { PlayerDriver.leader() } else { PlayerDriver.new(false) }
+                let commands = drive(mut d, room_end.clone(), settled(), 4000.0, { now => PlayerStatus { ended, ..status_at(now, at, true) } })
+                assert seeks(commands).is_empty()
+            }
+        }
+    }
+    let behind = PlayerDriver.new(false)
+    assert seeks(drive(mut behind, Snapshot { position: 7190.0, ..room_end }, settled(), 2000.0, { now => status_at(now, 7199.9, true) })) == [7190.0]
 }
 
 test "a player paused while the room plays is resumed once and rate limited" {

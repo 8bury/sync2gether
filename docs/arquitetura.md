@@ -274,7 +274,8 @@ conta.
 Um seek que cai no fim do filme vai para o último segundo, porque vários players não
 confirmam uma posição sem imagem; se ele já terminar ali nos dois lados, a sala não espera
 uma retomada. A tela final aparece quando o player termina ou quando a sala para sozinha
-nesse último segundo.
+nesse último segundo. Quem já está no último segundo não é corrigido: voltar um player que
+terminou apagaria o fim do filme, e o próximo episódio não começaria.
 
 Pause é imediato e cancela preparações e agendamentos. A interface mostra essas fases e
 permite cancelar a operação. Um novo seek substitui a operação anterior; confirmações

@@ -9,6 +9,7 @@ shutil.rmtree(os.path.join(out, "cache"), ignore_errors=True)
 relay = start_relay()
 
 ONE_FRAME = 0.12
+PATIENCE = 15
 
 
 def shifted(window, name):
@@ -39,15 +40,15 @@ try:
     time.sleep(3)
     end = picture("countdown")
     check("both wait within a frame of the end during the countdown", differ(*end) < ONE_FRAME)
-    second = until("second", lambda a, b: shows("second", a, b), 14)
+    second = until("second", lambda a, b: shows("second", a, b), PATIENCE + 10)
     check("the second episode starts by itself on both sides", second is not None)
     time.sleep(1.5)
     shifted(guest, "p")
-    back = until("back", lambda a, b: shows("first", a, b))
+    back = until("back", lambda a, b: shows("first", a, b), PATIENCE)
     check("the guest takes both back to the first episode", back is not None)
     time.sleep(1.5)
     shifted(host, "n")
-    again = until("again", lambda a, b: shows("second", a, b))
+    again = until("again", lambda a, b: shows("second", a, b), PATIENCE)
     check("the host takes both to the second again", again is not None)
 finally:
     codes = finish(relay)

@@ -82,7 +82,7 @@ export class HostController {
   }
 
   start(name, saved) {
-    this.closeAll();
+    this.close();
     if (saved && saved.secret && Array.isArray(saved.words) && saved.words.length === 2) {
       this.host = WebHost.restore(
         name,
@@ -102,6 +102,19 @@ export class HostController {
 
   active() {
     return this.host !== null;
+  }
+
+  close() {
+    this.closeAll();
+    this.forget();
+  }
+
+  forget() {
+    const host = this.host;
+    this.host = null;
+    if (host) {
+      try { host.free(); } catch {}
+    }
   }
 
   call(action) {
@@ -246,7 +259,7 @@ export class HostController {
         }
       }
       this.closeAll();
-      this.host = null;
+      this.forget();
     }
     clearSavedHost();
   }

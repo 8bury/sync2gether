@@ -939,7 +939,7 @@ function createRoom(saved) {
   forget();
   closeSocket();
   freshRoom();
-  app.guest = null;
+  closeGuest();
   app.role = "host";
   app.code = null;
   app.wantStream = false;
@@ -955,8 +955,7 @@ function join(code) {
   freshRoom();
   app.stream?.stop();
   app.stream = null;
-  hostCtrl.closeAll();
-  hostCtrl.host = null;
+  hostCtrl.close();
   closeHostMedia();
   setAudioTracks([], null);
   subtitles.clearAll();
@@ -968,6 +967,7 @@ function join(code) {
     askInvite("", String(error && error.message || error));
     return;
   }
+  closeGuest();
   app.guest = guest;
   app.code = code;
   app.everConnected = false;
@@ -976,6 +976,14 @@ function join(code) {
   if (saved && saved.code === code && saved.key) guest.resume_with(unhex(saved.key));
   guest.start(now());
   pump();
+}
+
+function closeGuest() {
+  const guest = app.guest;
+  app.guest = null;
+  if (guest) {
+    try { guest.free(); } catch {}
+  }
 }
 
 function closeHostMedia() {
@@ -1016,8 +1024,10 @@ function leave() {
 
 function goHome() {
   closeSocket();
+  app.stream?.stop();
+  app.stream = null;
   freshRoom();
-  app.guest = null;
+  closeGuest();
   app.role = "guest";
   app.view = null;
   app.everConnected = false;
@@ -1462,7 +1472,7 @@ function renderHostView(view, force) {
       clearSavedHost();
       hostCtrl.closeAll();
       closeHostMedia();
-      hostCtrl.host = null;
+      hostCtrl.forget();
     }
     if (!$("ended").hidden) return;
     exitFullscreenIfActive();

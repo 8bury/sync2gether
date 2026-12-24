@@ -237,7 +237,7 @@ async function scenario() {
     host.act("play");
     await together("tocando de novo");
     host.act("leave");
-    await until("fim", () => guest.view().ended && guest.view().player_paused);
+    await until("fim", () => guest.view().ended && guest.view().player_paused && host.view().people.length === 1);
     snap(notes, "fim", host, guest);
     return notes;
   } finally {

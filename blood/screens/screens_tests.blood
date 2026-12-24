@@ -387,6 +387,61 @@ test "controls hide by themselves when the film starts without a mouse" {
     assert !b.a.controls && b.a.hides_pointer()
 }
 
+test "the controls stay while the pointer moves along the bar" {
+    let b = Bench.new()
+    b.adopt(playing())
+    let .Some(bar) = b.named(timestamp(20.0)) else { fail Missing {} }
+    let y = bar.y + bar.h * 0.5
+    for step in 0u32..6 {
+        b.mouse(bar.x + 100.0 + 10.0 * step.to_f32(), y)
+        b.wait(2000)
+    }
+    assert b.a.controls
+    b.wait(4000)
+    assert b.a.controls
+    b.click_at(bar.x + bar.w * 0.5, y)
+    assert b.asked() == "seek 60"
+}
+
+test "a pointer left on the controls does not keep them over the film" {
+    let b = Bench.new()
+    b.adopt(playing())
+    let .Some(bar) = b.named(timestamp(20.0)) else { fail Missing {} }
+    let y = bar.y + bar.h * 0.5
+    b.mouse(bar.x + 100.0, y)
+    assert b.a.hover.is_some()
+    b.wait(7900)
+    assert b.a.controls
+    b.wait(200)
+    assert !b.a.controls && b.a.hides_pointer()
+    b.mouse(480.0, 300.0)
+    assert b.a.controls && b.a.hover.is_none()
+    b.paint()
+    b.click_at(bar.x + bar.w * 0.5, y)
+    assert b.asked() == "seek 60"
+    b.wait(3100)
+    assert !b.a.controls
+    b.mouse(480.0, 300.0)
+    b.paint()
+    assert b.click(b.a.text().player.fullscreen.clone())
+    b.wait(3100)
+    assert b.a.fullscreen && !b.a.controls
+}
+
+test "the volume can be held still without losing the controls" {
+    let b = Bench.new()
+    b.adopt(playing())
+    let .Some(bar) = b.named(b.a.text().common.volume_here) else { fail Missing {} }
+    let y = bar.y + bar.h * 0.5
+    b.mouse(bar.x + bar.w * 0.5, y)
+    b.scene.input(mut b.a, .Down { x: bar.x + bar.w * 0.5, y })
+    b.wait(10_000)
+    assert b.a.controls
+    b.scene.input(mut b.a, .Up { x: bar.x + bar.w * 0.5, y })
+    b.wait(3100)
+    assert !b.a.controls
+}
+
 test "tab brings back controls that faded and then moves between them" {
     let b = Bench.new()
     b.adopt(playing())

@@ -301,7 +301,7 @@ pub fn App.cancelling(a: App) -> bool { a.view.preparing || a.view.scheduled || 
 
 pub fn App.must_show_controls(a: App) -> bool {
     let v = a.view
-    a.room_panel || centre(v) != Centre.Nothing || v.player.status.paused || v.player.status.blocked || v.preparing || v.scheduled || a.seek.is_some() || a.menu != Menu.Nothing || a.held
+    a.room_panel || centre(v) != Centre.Nothing || v.player.status.paused || v.player.status.blocked || v.preparing || v.scheduled || a.seek.is_some() || a.held_volume || a.menu != Menu.Nothing
 }
 
 priv fn App.do(mut a: App, move order: desk.Command) { if a.scenario.is_none() { a.orders.push(order) } }
@@ -440,6 +440,7 @@ pub fn App.lan_port(a: App) -> Option<u16> {
 }
 
 priv const QUIET_NS: u64 = 3_000_000_000
+priv const AIMING_NS: u64 = 8_000_000_000
 priv const COPIED_MS: i64 = 2000
 priv const SETTLE_MS: i64 = 200
 
@@ -456,8 +457,10 @@ pub fn App.rest(mut a: App, now_ns: u64) -> bool {
     }
     let since = a.calm_since ?? now_ns
     a.calm_since = .Some(since)
-    if now_ns.saturating_sub(since) < QUIET_NS { return false }
+    if now_ns.saturating_sub(since) < (if a.held { AIMING_NS } else { QUIET_NS }) { return false }
     a.controls = false
+    a.held = false
+    a.hover = .None
     a.calm_since = .None
     true
 }
@@ -520,7 +523,10 @@ priv fn App.handle_player(mut a: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Skip(delta) => if a.can_seek() {
             a.do(.Control(room.Control.Seek((a.position + delta).clamp(0.0, a.view.player.status.duration))))
         },
-        .SeekHover(at) => a.hover = at,
+        .SeekHover(at) => {
+            a.hover = at
+            return a.stir(at.is_some())
+        },
         .SeekDrag(at) => if a.can_seek() { a.seek = .Some(at) },
         .SeekEnd(at) => {
             a.seek = .None
@@ -538,7 +544,7 @@ priv fn App.handle_player(mut a: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Stir(held) => return a.stir(held),
         _ => return,
     }
-    if !(msg is .SeekHover(_)) { a.stir(a.held) }
+    a.stir(false)
 }
 
 impl ui.App<Msg> for App {

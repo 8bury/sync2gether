@@ -27,6 +27,7 @@ priv fn load_film(mut d: Desk, name: str) {
 priv fn plays(mut d: Desk, position: f64, ended: bool) {
     let status = room.PlayerStatus { generation: d.generation, loaded: true, paused: true, position, duration: 6000.0, ended, measured_ms: d.now }
     d.played(.Status { playing: Playing { status } })
+    d.refresh()
     d.heartbeat()
 }
 

@@ -39,6 +39,7 @@ pub struct Desk {
     priv kept: Option<Kept>
     priv fatal_error: Option<str>
     priv player_error: Option<str>
+    priv roster: Option<RosterKey>
     priv notice_seen: Option<str>
     priv notice_until: f64
     priv local_media: Option<LocalMedia>
@@ -83,6 +84,7 @@ pub fn Desk.new(language: words.Language, seed: u64) -> Desk {
         kept: .None,
         fatal_error: .None,
         player_error: .None,
+        roster: .None,
         notice_seen: .None,
         notice_until: 0.0,
         local_media: .None,
@@ -310,6 +312,5 @@ pub fn Desk.heartbeat(mut d: Desk) {
     }
     d.pump_hashing()
     d.warm_next()
-    d.refresh()
     d.note_sitting()
 }

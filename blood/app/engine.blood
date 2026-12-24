@@ -236,9 +236,14 @@ priv fn take_news(w: Wires, mut e: Engine) needs { std.sys.Clock } {
 }
 
 priv fn send_view(w: Wires, mut e: Engine) {
+    let paused = e.d.view.player.status.paused
+    let measured = e.d.view.player.status.measured_ms
+    if paused { e.d.view.player.status.measured_ms = 0.0 }
+    let same = e.shown is .Some(last) && last == e.d.view
+    e.d.view.player.status.measured_ms = measured
+    if same { return }
     let view = e.d.view.clone()
-    if view.player.status.paused { view.player.status.measured_ms = 0.0 }
-    if e.shown is .Some(last) && last == view { return }
+    if paused { view.player.status.measured_ms = 0.0 }
     e.shown = .Some(view.clone())
     let _ = w.views.try_send(view)
 }

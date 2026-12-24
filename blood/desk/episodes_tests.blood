@@ -190,6 +190,22 @@ test "the next files are verified ahead, one at a time and never during a load" 
     assert d.view.episodes is .Some(shown) && shown.rows[2].copy == .Some(.Unreadable) && shown.rows[1].copy == .Some(.Ready)
 }
 
+test "the episode list follows the queue and the shelf across refreshes" {
+    let d = host_with_queue()
+    verify(mut d, verified("a", "E1.mkv", 10), "E1.mkv")
+    d.refresh()
+    assert d.view.episodes is .Some(shown) && shown.rows.len() == 3 && shown.rows[0].copy == .Some(.Ready)
+    d.refresh()
+    assert d.view.episodes is .Some(shown) && shown.rows.len() == 3 && shown.current() == .Some(0)
+    let third = d.host.episodes.entries[2].episode.id
+    d.remove_episode(third)
+    d.refresh()
+    assert d.view.episodes is .Some(shown) && shown.rows.len() == 2
+    d.play_episode(d.host.episodes.entries[1].episode.id)
+    d.refresh()
+    assert d.view.episodes is .Some(shown) && shown.rows[1].copy is .Some(.Checking(_))
+}
+
 test "hashing keeps to the gentle pace while this computer plays, even alone" {
     let d = host_with_queue()
     verify(mut d, verified("a", "E1.mkv", 10), "E1.mkv")

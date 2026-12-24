@@ -29,11 +29,19 @@ priv struct Plan {
     moved: bool = false
 }
 
+@derive(Copy, Eq)
+priv struct QueueKey {
+    revision: u64
+    shelf: u64
+}
+
 priv struct Table {
     plan: Option<Plan> = .None
     sitting: Option<Sitting> = .None
     resume_at: Option<f64> = .None
     kept_at: f64 = 0.0
+    queue_key: Option<QueueKey> = .None
+    queue: Vec<str> = []
 }
 
 pub fn file_title(path: str) -> str {
@@ -133,9 +141,15 @@ priv fn next_id(d: Desk) -> u64 {
     last + 1
 }
 
-priv fn queue_paths(d: Desk) -> Vec<str> {
+priv fn queue_key(d: Desk) -> QueueKey { QueueKey { revision: d.host.episodes.revision, shelf: d.shelf.tally() } }
+
+priv fn queue_paths(mut d: Desk) -> Vec<str> {
+    let key = queue_key(d)
+    if d.table.queue_key == .Some(key) { return d.table.queue.clone() }
     let out: Vec<str> = []
     for entry in d.host.episodes.entries { if d.shelf.at(entry.episode.id) is .Some(at) { out.push(d.shelf.files[at].path.clone()) } }
+    d.table.queue_key = .Some(key)
+    d.table.queue = out.clone()
     out
 }
 
@@ -165,11 +179,11 @@ pub fn Desk.note_sitting(mut d: Desk) {
     let .Some(film) = d.local_media else { return }
     let status = d.view.player.status
     if d.view.loading || !status.loaded || status.seeking || d.table.resume_at.is_some() || d.switching_episode() { return }
-    let queue = queue_paths(d)
+    let queue = queue_paths(mut d)
     let files: Vec<str> = [film.path.clone()]
     if queue.any({ path => path == film.path }) { files = queue }
     let sitting = d.table.sitting.clone() ?? Sitting { id: next_id(d), name: "", files: [] }
-    if !sitting.files.is_empty() && !sitting.files.any({ path => files.any { each => each == path } }) {
+    if !sitting.files.is_empty() && sitting.files != files && !sitting.files.any({ path => files.any { each => each == path } }) {
         keep_sitting(mut d)
         sitting = Sitting { id: next_id(d), name: "", files: [] }
         d.view.resumed_from = .None

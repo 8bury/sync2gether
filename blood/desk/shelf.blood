@@ -64,6 +64,22 @@ pub fn Shelf.local_files(s: Shelf) -> Vec<room.LocalFile> {
     out
 }
 
+pub fn Shelf.tally(s: Shelf) -> u64 {
+    let out: u64 = 17
+    for file in s.files {
+        out = out.wrapping_mul(1_000_003).wrapping_add(file.key)
+        out = out.wrapping_mul(1_000_003).wrapping_add(file.stamp.bytes)
+        out = out.wrapping_mul(1_000_003).wrapping_add(if file.failed { 1 } else { 0 })
+        out = out.wrapping_mul(1_000_003).wrapping_add(file.wanted ?? 0)
+        let known: u64 = match file.identity {
+            .Some(identity) => identity.media.bytes.wrapping_add(1),
+            .None => 0,
+        }
+        out = out.wrapping_mul(1_000_003).wrapping_add(known)
+    }
+    out.wrapping_mul(1_000_003).wrapping_add(s.files.len())
+}
+
 pub fn Shelf.reconsider(mut s: Shelf) {
     s.handled = .None
     s.stream_attempts = 0

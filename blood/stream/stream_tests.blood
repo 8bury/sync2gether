@@ -251,39 +251,12 @@ test "a check of a resumed film finds the damaged block and asks for it again" {
     }
 }
 
-test "a guest asks for about a second of film at a time" {
-    let mega: f64 = 1_000_000.0
-    assert pipeline([], 262_144) == 8
-    assert pipeline([5.0 * mega], 262_144) == 8
-    assert pipeline([20.0 * mega, 50.0 * mega, 30.0 * mega], 262_144) == 28
-    assert pipeline([2000.0 * mega], 262_144) == 96
-}
-
-test "a jump is only worth it for a block that is not about to arrive" {
-    assert !must_jump([], .Some(9u32))
-    assert !must_jump([1, 2, 3], .None)
-    assert !must_jump([9, 10, 11, 12], .Some(9u32))
-    assert !must_jump([7, 8, 9, 10], .Some(9u32))
-    assert must_jump([6, 7, 8, 9], .Some(9u32))
-    assert must_jump([1], .Some(9u32))
-}
-
 test "the seconds ahead add what the player has and what the disk has" {
     assert seconds_ahead(4.0, 0, 1000, 100.0) == 4
     assert seconds_ahead(4.5, 250, 1000, 100.0) == 29
     assert seconds_ahead(0.0, 10, 0, 100.0) == 0
     assert seconds_ahead(0.0, 10, 100, 0.0) == 0
     assert seconds_ahead(90_000.0, 1000, 1000, 9_000_000.0) == 65_534
-}
-
-test "who has plenty waits for who has little" {
-    assert !must_wait(.None, .Some(0u64), false)
-    assert !must_wait(.Some(0u64), .Some(0u64), false)
-    assert must_wait(.Some(20u64), .Some(3u64), false)
-    assert !must_wait(.Some(12u64), .Some(3u64), false)
-    assert must_wait(.Some(12u64), .Some(3u64), true)
-    assert !must_wait(.Some(8u64), .Some(3u64), true)
-    assert !must_wait(.Some(500u64), .Some(30u64), false)
 }
 
 test "an address from outside is enough to describe the connection" {

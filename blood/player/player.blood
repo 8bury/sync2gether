@@ -1,6 +1,7 @@
 namespace player
 
 priv const PREPARED_WITHIN: f64 = 0.15
+priv const THERE_ALREADY: f64 = 0.03
 priv const LATE_MS: f64 = 80.0
 priv const STATUS_MS: f64 = 50.0
 priv const EVENT_NONE: i32 = 0
@@ -32,6 +33,12 @@ priv struct Seeking {
 }
 
 @derive(Copy)
+priv struct Gap {
+    from: f64
+    until: f64
+}
+
+@derive(Copy)
 priv struct Due {
     id: u64
     at_ms: f64
@@ -49,6 +56,8 @@ pub struct Player {
     priv wanted: bool = false
     priv generation: u64 = 0
     priv seeking: Option<Seeking> = .None
+    priv held: Option<desk.PlayerOrder> = .None
+    priv gap: Option<Gap> = .None
     priv prepared: Option<u64> = .None
     priv due: Option<Due> = .None
     priv waiting: Vec<WaitingSubtitle> = []
@@ -137,16 +146,33 @@ priv fn add_subtitle(mut p: Player, path: str, title: str, select: bool) needs {
 
 priv fn forget(mut p: Player) {
     p.seeking = .None
+    p.held = .None
     p.prepared = .None
     p.due = .None
 }
 
-priv fn seek(mut p: Player, position: f64) -> bool needs { Mpv } { run(mut p, "seek", "${position}", "absolute+exact") }
+priv fn seek(mut p: Player, position: f64) -> bool needs { Mpv } {
+    p.gap = .None
+    run(mut p, "seek", "${position}", "absolute+exact")
+}
+
+priv fn prepare(mut p: Player, id: u64, position: f64) needs { Mpv } {
+    if !run(mut p, "set", "pause", "yes") || !run(mut p, "set", "speed", "1") { return }
+    let still = !is(p, c"seeking") && !is(p, c"paused-for-cache") && !is(p, c"eof-reached")
+    if still && (place(mut p) - position).abs() <= THERE_ALREADY {
+        p.prepared = .Some(id)
+        p.news.push(desk.PlayerNews.Prepared { id })
+        return
+    }
+    p.seeking = .Some(Seeking { id, target: position, seen: false, restarted: false })
+    let _done = seek(mut p, position)
+}
 
 pub fn Player.obey(mut p: Player, order: desk.PlayerOrder, now: f64) needs { Mpv } {
     match order {
         .Load { path, generation } => {
             forget(mut p)
+            p.gap = .None
             p.generation = generation
             p.wanted = true
             p.loaded = false
@@ -166,14 +192,17 @@ pub fn Player.obey(mut p: Player, order: desk.PlayerOrder, now: f64) needs { Mpv
             forget(mut p)
             let _done = run(mut p, "set", "pause", if paused { "yes" } else { "no" })
         },
+        .Seek(_) | .Prepare { .. } if !p.loaded => {
+            forget(mut p)
+            if p.wanted { p.held = .Some(order.clone()) }
+        },
         .Seek(position) => {
             forget(mut p)
             let _done = seek(mut p, position)
         },
         .Prepare { id, position } => {
             forget(mut p)
-            p.seeking = .Some(Seeking { id, target: position, seen: false, restarted: false })
-            let _done = run(mut p, "set", "pause", "yes") && run(mut p, "set", "speed", "1") && seek(mut p, position)
+            prepare(mut p, id, position)
         },
         .Schedule { id, at_ms } => {
             if p.prepared == .Some(id) && now < at_ms {
@@ -205,7 +234,7 @@ pub fn Player.obey(mut p: Player, order: desk.PlayerOrder, now: f64) needs { Mpv
     }
 }
 
-priv fn take_events(mut p: Player) needs { Mpv } {
+priv fn take_events(mut p: Player, now: f64) needs { Mpv } {
     loop {
         let event = Mpv.event(p.raw)
         if event == EVENT_NONE { return }
@@ -216,6 +245,7 @@ priv fn take_events(mut p: Player) needs { Mpv } {
         if event == EVENT_FILE_LOADED {
             p.loaded = true
             for each in std.mem.take(mut p.waiting) { add_subtitle(mut p, each.path, each.title, each.select) }
+            if std.mem.take(mut p.held) is .Some(order) { p.obey(order, now) }
         }
         if event == EVENT_END_FILE {
             p.loaded = false
@@ -226,12 +256,25 @@ priv fn take_events(mut p: Player) needs { Mpv } {
 
 priv fn is(p: Player, name: std.ffi.CStr) -> bool needs { Mpv } { Mpv.flag(p.raw, name) != 0 }
 
+priv fn place(mut p: Player) -> f64 needs { Mpv } {
+    let picture = Mpv.number(p.raw, c"time-pos")
+    let .Some(gap) = p.gap else { return picture }
+    if picture > gap.until {
+        p.gap = .None
+        return picture
+    }
+    let sound = Mpv.number(p.raw, c"audio-pts")
+    if sound > gap.from && sound < gap.until { sound } else { gap.from }
+}
+
 priv fn settle(mut p: Player) needs { Mpv } {
     let .Some(seeking) = p.seeking else { return }
     if !seeking.restarted || !p.loaded { return }
     if is(p, c"seeking") || !is(p, c"pause") || is(p, c"paused-for-cache") { return }
     if is(p, c"eof-reached") && seeking.target < Mpv.number(p.raw, c"duration") - PREPARED_WITHIN { return }
-    if (Mpv.number(p.raw, c"time-pos") - seeking.target).abs() > PREPARED_WITHIN { return }
+    let landed = Mpv.number(p.raw, c"time-pos")
+    if landed < seeking.target - PREPARED_WITHIN { return }
+    if landed > seeking.target + PREPARED_WITHIN { p.gap = .Some(Gap { from: seeking.target, until: landed }) }
     p.seeking = .None
     p.prepared = .Some(seeking.id)
     p.news.push(desk.PlayerNews.Prepared { id: seeking.id })
@@ -284,14 +327,14 @@ priv fn tracks(p: Player) -> Vec<desk.Track> needs { Mpv } {
     found
 }
 
-priv fn measure(p: Player, now: f64) -> desk.Playing needs { Mpv } {
+priv fn measure(mut p: Player, now: f64) -> desk.Playing needs { Mpv } {
     let buffering = is(p, c"paused-for-cache")
     let ended = is(p, c"eof-reached")
     desk.Playing {
         status: room.PlayerStatus {
             generation: p.generation,
             measured_ms: now,
-            position: Mpv.number(p.raw, c"time-pos"),
+            position: place(mut p),
             duration: Mpv.number(p.raw, c"duration"),
             speed: Mpv.number(p.raw, c"speed"),
             paused: is(p, c"pause"),
@@ -307,10 +350,11 @@ priv fn measure(p: Player, now: f64) -> desk.Playing needs { Mpv } {
 }
 
 pub fn Player.turn(mut p: Player, now: f64) needs { Mpv } {
-    take_events(mut p)
+    take_events(mut p, now)
     settle(mut p)
     start_due(mut p, now)
     if now - p.status_at < STATUS_MS { return }
     p.status_at = now
-    p.news.push(desk.PlayerNews.Status { playing: measure(p, now) })
+    let playing = measure(mut p, now)
+    p.news.push(desk.PlayerNews.Status { playing })
 }

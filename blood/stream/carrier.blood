@@ -3,8 +3,6 @@ namespace stream
 priv const GATHER_MS: f64 = 2000.0
 priv const LOOK_MS: f64 = 20.0
 priv const STATS_MS: f64 = 400.0
-priv const NEEDY_SECS: u64 = 30
-priv const MARGIN_SECS: u64 = 10
 priv const LIVELY_MS: f64 = 60.0
 priv const CALM_MS: f64 = 1000.0
 
@@ -138,12 +136,6 @@ pub fn Carrier.pause_ms(c: Carrier) -> u64 {
 }
 
 pub fn Carrier.is_current(c: Carrier, turn: u64) -> bool { c.seats.any({ seat => seat.turn == turn }) }
-
-pub fn must_wait(own: Option<u64>, least: Option<u64>, waited: bool) -> bool {
-    let .Some(seconds) = own else { return false }
-    let low = least ?? seconds
-    low < NEEDY_SECS && seconds > low + (if waited { MARGIN_SECS / 2 } else { MARGIN_SECS })
-}
 
 priv fn Seat.need(s: Seat) -> Option<u64> { if s.table is .Serving { host, .. } { host.need() } else { .None } }
 
@@ -330,7 +322,7 @@ priv fn attend(mut c: Carrier, move seat: Seat, least: Option<u64>, now: f64) ne
         },
         .Serving { host, path } => {
             let text = c.language.text()
-            waits = must_wait(host.need(), least, waits)
+            waits = room.pace.must_wait(host.need(), least, waits)
             let news = host.pump(now, mut c.scratch, waits, text)
             if host.take_busy() { c.moved_at = now }
             if host.take_cancel() {

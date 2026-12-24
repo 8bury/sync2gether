@@ -3,11 +3,7 @@ namespace stream
 priv const CONNECT_MS: f64 = 12_000.0
 priv const SILENCE_MS: f64 = 15_000.0
 priv const TELEMETRY_MS: f64 = 400.0
-priv const LEAST_PIPELINE: u64 = 8
-priv const MOST_PIPELINE: u64 = 96
-priv const SPARE_REQUESTS: f64 = 4.0
 priv const SPEEDS: u64 = 8
-priv const PATIENCE: u64 = 2
 priv const MAX_TABLE: u64 = 16 * 1024 * 1024
 priv const MESSAGES: u64 = 512
 
@@ -304,26 +300,13 @@ priv fn drain(mut g: Guest, mut c: Cache, now: f64, mut scratch: Vec<u8>, text: 
     .Fine
 }
 
-pub fn pipeline(speeds: Vec<f64>, chunk_size: u32) -> u64 {
-    let best = 0.0
-    for speed in speeds { best = std.num.max(best, speed) }
-    let second = (best / 8.0 / chunk_size.to_f64() + SPARE_REQUESTS).ceil()
-    std.num.clamp(second.to_u64(), LEAST_PIPELINE, MOST_PIPELINE)
-}
-
-pub fn must_jump(flights: Vec<u32>, awaited: Option<u32>) -> bool {
-    let .Some(index) = awaited else { return false }
-    let place = flights.find_index({ each => each == index }) ?? flights.len()
-    place > PATIENCE || (place == flights.len() && place > 0)
-}
-
 priv fn request(mut g: Guest, mut c: Cache, now: f64) -> bool needs { rtc.Native } {
-    if must_jump(g.flights, c.awaited()) {
+    if room.pace.must_jump(g.flights, c.awaited()) {
         if !ask(g, .Cancel) { return false }
         c.give_all_back()
         g.flights.clear()
     }
-    let most = pipeline(g.speeds, c.chunk_size())
+    let most = room.pace.pipeline(g.speeds, c.chunk_size())
     while g.flights.len() < most {
         let .Some(index) = c.next() else { break }
         if !ask(g, .Chunk(index)) {

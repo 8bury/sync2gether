@@ -6,6 +6,12 @@ pub const MOST: u64 = 8 * 1024 * 1024
 pub const REPORT_MS: f64 = 50.0
 pub const STALL_MS: f64 = 20_000.0
 
+priv const NEEDY_SECS: u64 = 30
+priv const MARGIN_SECS: u64 = 10
+priv const LEAST_PIPELINE: u64 = 8
+priv const MOST_PIPELINE: u64 = 96
+priv const SPARE_REQUESTS: f64 = 4.0
+priv const PATIENCE: u64 = 2
 priv const SLOTS: u64 = 8
 priv const SLOT_MS: f64 = 400.0
 priv const FIRST_SLOT_MS: f64 = 60.0
@@ -97,3 +103,22 @@ pub fn Pace.on_the_way(p: Pace) -> u64 { p.sent - p.heard }
 pub fn Pace.has_room(p: Pace) -> bool { p.on_the_way() < p.window() }
 
 pub fn Pace.is_stalled(p: Pace, now: f64) -> bool { p.sent > p.heard && now - p.moved_at >= STALL_MS }
+
+pub fn must_wait(own: Option<u64>, least: Option<u64>, waited: bool) -> bool {
+    let .Some(seconds) = own else { return false }
+    let low = least ?? seconds
+    low < NEEDY_SECS && seconds > low + (if waited { MARGIN_SECS / 2 } else { MARGIN_SECS })
+}
+
+pub fn pipeline(speeds: Vec<f64>, chunk_size: u32) -> u64 {
+    let best = 0.0
+    for speed in speeds { best = std.num.max(best, speed) }
+    let second = (best / 8.0 / chunk_size.to_f64() + SPARE_REQUESTS).ceil()
+    std.num.clamp(second.to_u64(), LEAST_PIPELINE, MOST_PIPELINE)
+}
+
+pub fn must_jump(flights: Vec<u32>, awaited: Option<u32>) -> bool {
+    let .Some(index) = awaited else { return false }
+    let place = flights.find_index({ each => each == index }) ?? flights.len()
+    place > PATIENCE || (place == flights.len() && place > 0)
+}

@@ -98,3 +98,30 @@ test "a link that stops moving is noticed, an idle one is not" {
     p.heard(2000, 25_000.0)
     assert !p.is_stalled(1.0e9)
 }
+
+test "a guest asks for about a second of film at a time" {
+    let mega: f64 = 1_000_000.0
+    assert pipeline([], 262_144) == 8
+    assert pipeline([5.0 * mega], 262_144) == 8
+    assert pipeline([20.0 * mega, 50.0 * mega, 30.0 * mega], 262_144) == 28
+    assert pipeline([2000.0 * mega], 262_144) == 96
+}
+
+test "a jump is only worth it for a block that is not about to arrive" {
+    assert !must_jump([], .Some(9u32))
+    assert !must_jump([1, 2, 3], .None)
+    assert !must_jump([9, 10, 11, 12], .Some(9u32))
+    assert !must_jump([7, 8, 9, 10], .Some(9u32))
+    assert must_jump([6, 7, 8, 9], .Some(9u32))
+    assert must_jump([1], .Some(9u32))
+}
+
+test "who has plenty waits for who has little" {
+    assert !must_wait(.None, .Some(0u64), false)
+    assert !must_wait(.Some(0u64), .Some(0u64), false)
+    assert must_wait(.Some(20u64), .Some(3u64), false)
+    assert !must_wait(.Some(12u64), .Some(3u64), false)
+    assert must_wait(.Some(12u64), .Some(3u64), true)
+    assert !must_wait(.Some(8u64), .Some(3u64), true)
+    assert !must_wait(.Some(500u64), .Some(30u64), false)
+}

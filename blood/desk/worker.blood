@@ -38,6 +38,7 @@ pub struct Desk {
     priv next_generation: u64
     priv kept: Option<Kept>
     priv fatal_error: Option<str>
+    priv player_error: Option<str>
     priv local_media: Option<LocalMedia>
     priv leftover: bool
     priv next_id: u64
@@ -79,6 +80,7 @@ pub fn Desk.new(language: words.Language, seed: u64) -> Desk {
         next_generation: 0,
         kept: .None,
         fatal_error: .None,
+        player_error: .None,
         local_media: .None,
         leftover: false,
         next_id: seed | 1,

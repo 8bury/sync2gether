@@ -90,6 +90,33 @@ test "a guest player error lasts until the player is healthy" {
     assert !d.guest.is_player_failed()
 }
 
+test "a player fault leaves the screen when the player is healthy again" {
+    let d = guest_with_film()
+    d.played(.Fault(.CannotPlay))
+    d.refresh()
+    assert d.view.error == .Some(d.text().player_errors.cannot_play)
+    d.played(.Status { playing: Playing { status: room.PlayerStatus { generation: 1, duration: 60.0, loaded: true } } })
+    d.refresh()
+    assert d.view.error.is_none()
+}
+
+test "a fault that never heals keeps its notice" {
+    let d = guest_with_film()
+    d.played(.Fault(.CannotPlay))
+    d.played(.Status { playing: Playing { status: room.PlayerStatus { generation: 1, duration: 60.0, loaded: true, blocked: true } } })
+    assert d.view.error.is_some()
+}
+
+test "a player fault does not clear an error that is not its own" {
+    let d = guest_with_film()
+    d.played(.TrackRefused(.Refused))
+    assert d.view.error.is_some()
+    d.view.error = .Some(d.text().errors.verify_failed)
+    d.played(.Status { playing: Playing { status: room.PlayerStatus { generation: 1, duration: 60.0, loaded: true } } })
+    d.refresh()
+    assert d.view.error == .Some(d.text().errors.verify_failed)
+}
+
 priv fn opening(watching: bool) -> Desk {
     let d = Desk.new(.En, 7)
     d.view.file = .Some("original.mkv")

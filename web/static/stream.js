@@ -470,6 +470,16 @@ class Stream {
       return;
     }
     this.reconnectAttempts = 0;
+    this.error = null;
+    if (this.phase === "reconnecting") {
+      this.lookAt = null;
+      if (this.reconnectTimer !== null) {
+        clearTimeout(this.reconnectTimer);
+        this.reconnectTimer = null;
+      }
+      this.attempt();
+      return;
+    }
     const silent = this.silentFor();
     if (this.phase === "streaming" && this.waitingForBytes() && silent >= SILENT_MS) {
       this.lookAt = this.now() + LOOK_AGAIN_MS;

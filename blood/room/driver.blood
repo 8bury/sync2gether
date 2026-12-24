@@ -452,7 +452,7 @@ priv fn correction(
     if d.leads || state.paused { d.disagree_since = .None }
     match d.controller.update(actual, target, state.paused, now) {
         .Seek(position) => {
-            out.push(.Seek(position.min(player.duration)))
+            out.push(.Seek(position.min(end_of(player.duration))))
             1.0
         }
         .Speed(speed) => speed,
@@ -481,11 +481,13 @@ priv fn reconcile(mut d: PlayerDriver, paused: bool, duration: f64, target: f64,
         out.push(.Pause(true))
         return
     }
-    if (target - actual).abs() > RECONCILE_SEEK_SECS { out.push(.Seek(target.min(duration))) }
+    if (target - actual).abs() > RECONCILE_SEEK_SECS { out.push(.Seek(target.min(end_of(duration)))) }
     out.push(.Pause(false))
     d.controller.reset(now)
     d.settle_until = now + POST_START_MS
 }
+
+priv fn end_of(duration: f64) -> f64 { (duration - END_SLACK).max(0.0) }
 
 priv fn stepped_speed(d: PlayerDriver, speed: f64, now: f64) -> f64 {
     if speed == 1.0 { return speed }

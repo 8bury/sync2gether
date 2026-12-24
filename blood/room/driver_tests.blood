@@ -82,6 +82,28 @@ test "a stream reconnect with minutes buffered is not a stall" {
     assert !latch.update(low, cached, true, 200.0)
 }
 
+priv fn seeks(commands: Vec<Timed>) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for c in commands {
+        if c.command is .Seek(to) { out.push(to) }
+    }
+    out
+}
+
+test "a local seek at the end of the film stops one second before it" {
+    let room_end = Snapshot { paused: true, position: 7200.0, ..playing_room(7200.0) }
+    let last = 7200.0 - END_SLACK
+    let drifter = PlayerDriver.new(false)
+    let drift = seeks(drive(mut drifter, room_end.clone(), settled(), 2000.0, { now => status_at(now, 7199.85, true) }))
+    assert !drift.is_empty()
+    assert drift.all { to => (to - last).abs() < 1e-9 }
+
+    let paused_player = PlayerDriver.leader()
+    let ending = seeks(drive(mut paused_player, playing_room(7198.0), settled(), 2000.0, { now => status_at(now, 7198.0, true) }))
+    assert !ending.is_empty()
+    assert ending.all { to => (to - last).abs() < 1e-9 }
+}
+
 test "a player paused while the room plays is resumed once and rate limited" {
     let d = PlayerDriver.leader()
     let commands = drive(mut d, playing_room(10.0), settled(), 3900.0, { now => status_at(now, 10.0, true) })

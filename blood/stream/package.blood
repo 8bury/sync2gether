@@ -6,5 +6,8 @@ Package {
         Dep { name: "rtc", allow_ffi: true }
         Dep { name: "words" }
     ]
-    ffi: Ffi { symbols: ["s2g_rtc_*"] }
+    ffi: Ffi {
+        symbols: ["s2g_rtc_*", "s2g_space_*"]
+        common: Link { c_sources: ["space.c"], c_flags: ["-std=c23", "-Wall", "-Wextra", "-O2"] }
+    }
 }

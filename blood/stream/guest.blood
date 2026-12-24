@@ -202,11 +202,13 @@ priv fn gather(mut g: Guest, now: f64, mut scratch: Vec<u8>) -> Gathered needs {
     .Coming
 }
 
-priv fn receive_table(g: Guest, raw: Vec<u8>, base: str, text: words.Strings) -> Held needs { std.sys.Fs, std.sys.Net, std.sys.Random } fails { Fault } {
+priv fn receive_table(g: Guest, raw: Vec<u8>, base: str, text: words.Strings) -> Held needs { Disk, std.sys.Fs, std.sys.Net, std.sys.Random } fails { Fault } {
     let hashes = room.verify_table(raw, g.answer.hash_table_digest, g.answer.media.bytes, g.answer.chunk_size) catch {
         room.TableError.WrongSize => fail Fault { why: words.fill(text.stream_errors.table_invalid, text.stream_errors.hash_table_size) },
         room.TableError.WrongDigest => fail Fault { why: words.fill(text.stream_errors.table_invalid, text.stream_errors.hash_table_integrity) },
     }
+    let missing = make_room(base, g.answer.media)
+    if missing > 0 { fail Fault { why: words.fill(text.stream_errors.disk_full, gigabytes(missing)) } }
     let cache = Cache.open(base, g.answer.media, g.answer.hash_table_digest, g.answer.chunk_size, hashes, text) catch { broken => fail Fault { why: words.fill(text.stream_errors.open_cache, broken.why) } }
     if has_tail_index(g.answer.file_name) { cache.want_tail() }
     let opened = try Proxy.open(g.answer.file_name)
@@ -236,7 +238,7 @@ priv fn announce(mut g: Guest, h: Held, mut out: Vec<desk.StreamNews>) {
     out.push(.Stats(stats))
 }
 
-pub fn Guest.start(mut g: Guest, base: str, now: f64, mut scratch: Vec<u8>, text: words.Strings, mut out: Vec<desk.StreamNews>) -> (Step, Option<Held>) needs { rtc.Native, std.sys.Fs, std.sys.Net, std.sys.Random } {
+pub fn Guest.start(mut g: Guest, base: str, now: f64, mut scratch: Vec<u8>, text: words.Strings, mut out: Vec<desk.StreamNews>) -> (Step, Option<Held>) needs { Disk, rtc.Native, std.sys.Fs, std.sys.Net, std.sys.Random } {
     if g.stage == .Opening { return (opening(mut g, .None, now, text, mut out), .None) }
     match gather(mut g, now, mut scratch) {
         .Bad => (fails(g, words.fill(text.stream_errors.table_receive, text.stream_errors.interrupted), mut out), .None),

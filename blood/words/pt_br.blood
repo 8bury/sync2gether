@@ -362,6 +362,7 @@ pub const PT_BR: Strings = Strings {
         chunk_integrity: "Um trecho do filme chegou corrompido.",
         chunk_receive_failed: "Falha ao receber o trecho {} do filme: {}",
         write_failed: "Não foi possível gravar o filme no disco.",
+        disk_full: "Não há espaço no disco para este filme. Libere {} e tente de novo.",
         no_udp_port: "Não foi possível obter uma porta UDP local.",
         open_cache: "Não foi possível abrir a cópia temporária do filme: {}",
         start_proxy: "Não foi possível abrir o filme para a reprodução: {}",

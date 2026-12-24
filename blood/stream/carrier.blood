@@ -271,7 +271,7 @@ priv fn begin(mut c: Carrier, move reply: Reply, sdp: str, menu: Menu, now: f64)
     }
 }
 
-priv fn watch(mut c: Carrier, move guest: Guest, now: f64) needs { rtc.Native, std.sys.Fs, std.sys.Net, std.sys.Random } {
+priv fn watch(mut c: Carrier, move guest: Guest, now: f64) needs { Disk, rtc.Native, std.sys.Fs, std.sys.Net, std.sys.Random } {
     let text = c.language.text()
     let step = match std.mem.replace(mut c.held, Option<Held>.None) {
         .Some(held) => {
@@ -291,7 +291,7 @@ priv fn watch(mut c: Carrier, move guest: Guest, now: f64) needs { rtc.Native, s
     guest.close()
 }
 
-priv fn step_link(mut c: Carrier, now: f64) needs { rtc.Native, std.sys.Fs, std.sys.Net, std.sys.Random } {
+priv fn step_link(mut c: Carrier, now: f64) needs { Disk, rtc.Native, std.sys.Fs, std.sys.Net, std.sys.Random } {
     match std.mem.replace(mut c.link, Link.Off) {
         .Off => {},
         .Offering { id, peer, since, looked } => {
@@ -337,7 +337,7 @@ priv fn attend(mut c: Carrier, move seat: Seat, least: Option<u64>, now: f64) ne
     }
 }
 
-pub fn Carrier.pump(mut c: Carrier, now: f64) -> Vec<desk.StreamNews> needs { rtc.Native, std.sys.Fs, std.sys.Net, std.sys.Random } {
+pub fn Carrier.pump(mut c: Carrier, now: f64) -> Vec<desk.StreamNews> needs { Disk, rtc.Native, std.sys.Fs, std.sys.Net, std.sys.Random } {
     c.now = now
     step_link(mut c, now)
     let least: Option<u64> = .None

@@ -1,7 +1,6 @@
 namespace stream
 
 priv const MAX_RETRIES: u8 = 4
-priv const MAX_TOTAL_BYTES: u64 = 20 * 1024 * 1024 * 1024
 priv const MAX_RANGES: u64 = 48
 priv const CHECK_STEP: u64 = 16
 priv const TAIL: u32 = 2
@@ -58,35 +57,6 @@ pub fn chunk_len(bytes: u64, chunk_size: u32, index: u32) -> u64 {
     if start >= bytes { 0 } else { std.num.min(bytes - start, chunk_size.to_u64()) }
 }
 
-priv struct Old {
-    path: str
-    bytes: u64
-    at: i64
-}
-
-pub fn evict(parent: str, keep: str, limit: u64) needs { std.sys.Fs } {
-    let entries = std.sys.Fs.list(parent) catch { _ => return }
-    let old: Vec<Old> = []
-    let total: u64 = 0
-    for entry in entries {
-        if entry.kind != std.sys.FileKind.Dir || entry.name == keep { continue }
-        let path = "${parent}/${entry.name}"
-        match (try std.sys.Fs.stat("${path}/data.bin")) {
-            .Ok(seen) => {
-                total += seen.len
-                old.push(Old { path, bytes: seen.len, at: seen.modified.ns })
-            },
-            .Err(_) => old.push(Old { path, bytes: 0, at: 0 }),
-        }
-    }
-    if total <= limit { return }
-    old.sort_by_key { each => each.at }
-    for each in old {
-        if total <= limit { return }
-        if (try std.sys.Fs.remove_tree(each.path)).is_ok() { total -= each.bytes }
-    }
-}
-
 priv fn length_is(path: str, bytes: u64) -> bool needs { std.sys.Fs } {
     match (try std.sys.Fs.stat(path)) {
         .Ok(seen) => seen.len == bytes,
@@ -99,9 +69,7 @@ pub fn Cache.open(base: str, media: room.Media, digest: str, chunk_size: u32, mo
     if hashes.len() != room.chunk_count(media.bytes, chunk_size) { fail fault(text.stream_errors.hash_table_mismatch) }
     let unusable = text.stream_errors.write_failed
     let total = hashes.len().to_u32()
-    let streams = "${base}/streams"
-    let dir = "${streams}/${media.hash}"
-    evict(streams, media.hash, MAX_TOTAL_BYTES)
+    let dir = "${base}/streams/${media.hash}"
     std.sys.Fs.make_dir_all(dir) catch { _ => fail fault(unusable) }
     let size = (hashes.len() + 7) / 8
     let expected = "${media.hash}:${media.bytes}:${chunk_size}:${digest}"

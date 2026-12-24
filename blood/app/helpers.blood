@@ -34,7 +34,7 @@ pub fn lookups(w: Wires) needs { std.sys.Dns } {
     }
 }
 
-pub fn streaming(w: Wires, base: str, language: words.Language, origin: u64) needs { rtc.Native, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Clock } {
+pub fn streaming(w: Wires, base: str, language: words.Language, origin: u64) needs { stream.Disk, rtc.Native, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Clock } {
     let carrier = stream.Carrier.new(base, language)
     let labels: Option<kitchen.Labels> = .None
     while !w.is_stopped() {

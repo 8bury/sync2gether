@@ -396,6 +396,7 @@ pub struct StreamErrors {
     pub chunk_integrity: str
     pub chunk_receive_failed: str
     pub write_failed: str
+    pub disk_full: str
     pub no_udp_port: str
     pub open_cache: str
     pub start_proxy: str

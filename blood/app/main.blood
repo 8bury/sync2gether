@@ -24,7 +24,7 @@ priv fn saved() -> jobs.Preferences needs { std.sys.Env, std.sys.Fs } {
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, ui.WindowHost, Assets, player.Mpv, rtc.Native, net.LanSys, secure.Sodium, peer.PeerName, dialog.Portal } {
+    provide { std.sys.Host, ui.WindowHost, Assets, player.Mpv, rtc.Native, stream.Disk, net.LanSys, secure.Sodium, peer.PeerName, dialog.Portal } {
         let o = options() catch { stopped => return explain(stopped.asked) }
         if o.demo { return demo(o, o.language ?? words.Language.from_system()) }
         let known = saved()

@@ -362,6 +362,7 @@ pub const EN: Strings = Strings {
         chunk_integrity: "A piece of the movie arrived corrupted.",
         chunk_receive_failed: "Failed to receive movie piece {}: {}",
         write_failed: "Couldn't write the movie to disk.",
+        disk_full: "There isn't enough disk space for this movie. Free up {} and try again.",
         no_udp_port: "Couldn't get a local UDP port.",
         open_cache: "Couldn't open the temporary copy of the movie: {}",
         start_proxy: "Couldn't open the movie for playback: {}",

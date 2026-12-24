@@ -91,7 +91,7 @@ priv fn start_log() -> Option<std.os.Fd> needs { std.sys.Env, std.sys.Fs, std.sy
 priv fn close_log(move log: Option<std.os.Fd>) needs { std.sys.Fs } { if move log is .Some(fd) { std.sys.Fs.close_quiet(move fd) } }
 
 pub fn live(o: Options, language: words.Language, known: Known, move commands: Vec<desk.Command>) -> u8
-    needs { ui.WindowHost, Assets, player.Mpv, rtc.Native, net.LanSys, secure.Sodium, peer.PeerName, dialog.Portal, std.tasks.Tasks, std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Stdio, std.sys.TlsRoots }
+    needs { ui.WindowHost, Assets, player.Mpv, rtc.Native, stream.Disk, net.LanSys, secure.Sodium, peer.PeerName, dialog.Portal, std.tasks.Tasks, std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Stdio, std.sys.TlsRoots }
 {
     let origin = std.sys.Clock.now()
     let header = if o.diagnostics { log_header() } else { "" }

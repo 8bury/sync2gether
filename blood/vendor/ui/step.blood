@@ -568,9 +568,27 @@ priv fn hover_cause<Msg>(w: ui.Scene<Msg>) -> ui.engine.Cause {
     if w.slab.v.springs.slides() || w.draft.springs.slides() { .Motion } else { .Msg }
 }
 
+/// How long a frame that only a drifting stroke asks for waits before it is drawn again.
+priv const DRIFT_NS: u64 = 33_000_000
+
+@budget(max_heap_allocs: 0)
+priv fn drifting<Msg>(w: ui.Scene<Msg>) -> bool { w.slab.v.decl.drifting() }
+
+/// Whether something other than a drifting stroke has to be drawn again at the next tick.
+@budget(max_heap_allocs: 0)
+priv fn turning<Msg>(w: ui.Scene<Msg>) -> bool {
+    springing(w) || w.motion.busy(w.shown_ns) || w.eph.scroll_busy(w.shown_ns) || w.eph.scroll_clock != w.last_commit_scroll_clock
+}
+
+/// Whether the drift of the shown frame is old enough to be drawn at its own pace.
+@budget(max_heap_allocs: 0)
+priv fn drift_due<Msg>(w: ui.Scene<Msg>) -> bool {
+    w.shown_ns == 0u64 || w.now_ns >= sat_add_u64(w.shown_ns, ui.DRIFT_NS)
+}
+
 @budget(max_heap_allocs: 0)
 priv fn moving<Msg>(w: ui.Scene<Msg>) -> bool {
-    springing(w) || w.motion.busy(w.shown_ns) || w.eph.scroll_busy(w.shown_ns) || w.eph.scroll_clock != w.last_commit_scroll_clock || w.slab.v.decl.drifting()
+    turning(w) || drifting(w)
 }
 
 /// Internal to `pkg/ui`: swaps `w.slab.v` and `w.draft` so single-site inline pump loops always
@@ -3759,7 +3777,7 @@ fn pop_due_timer<Msg>(mut w: ui.Scene<Msg>, now_ns: u64, mut i: u64, mut rem: u6
 fn input_tick_need<Msg>(w: ui.Scene<Msg>) -> ui.engine.FrameKind {
     if springing(w) { ui.engine.FrameKind.Rebuild { cause: ui.engine.Cause.Motion } }
     else if w.motion.sizing_busy(w.shown_ns) { ui.engine.FrameKind.Relayout }
-    else { paint_if(moving(w)) }
+    else { paint_if(turning(w) || (drifting(w) && drift_due(w))) }
 }
 
 fn input_begin<Msg: std.Clone>(mut w: Scene<Msg>, ev: Input, serial: u64) -> InputPlan<Msg> {

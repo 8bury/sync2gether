@@ -221,6 +221,7 @@ pub const EN: Strings = Strings {
         film_stopped: "The movie stopped arriving",
         reconnect: "Try again",
         room_details: "Room details",
+        playing_awake: "Film playing",
     },
     episodes: Episodes {
         title: "Episodes",

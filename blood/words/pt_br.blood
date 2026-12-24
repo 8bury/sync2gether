@@ -221,6 +221,7 @@ pub const PT_BR: Strings = Strings {
         film_stopped: "O filme parou de chegar",
         reconnect: "Tentar de novo",
         room_details: "Detalhes da sala",
+        playing_awake: "Filme em exibição",
     },
     episodes: Episodes {
         title: "Episódios",

@@ -43,6 +43,7 @@
 #define UI_CURSOR_TEXT      2u
 #define UI_CURSOR_RESIZE_EW 3u
 #define UI_CURSOR_RESIZE_NS 4u
+#define UI_CURSOR_HIDDEN    5u
 
 // blood_ui_present_frame flag bits: synchronous subview transaction, or offscreen-only render.
 #ifndef UI_PRESENT_SYNC_TX
@@ -216,7 +217,7 @@
 #define UI_CAP_IME               (1uLL << 14)
 #endif
 
-// Prototype contracts for ui_host_abi_gen.h (59 WindowHost functions + Blood-side callback
+// Prototype contracts for ui_host_abi_gen.h (60 WindowHost functions + Blood-side callback
 // blood_ui_live_relayout_cb of type UiLiveEventFn; capability-gated fns return 0 cleanly when
 // their UI_CAP_* bit is unset):
 // - blood_ui_now_ns: returns monotonic host nanoseconds on the same clock domain as HostEvent.t_ns
@@ -227,6 +228,9 @@
 //   UI_CLOSE_WRONG_THREAD without closing it. Linux still closes on the calling thread and returns
 //   0. Headless shells may be closed from any thread when operations on the handle are externally
 //   serialized.
+// - blood_ui_set_idle_inhibit: holds the screen and the session awake (Wayland idle inhibitor when
+//   the compositor has one, else org.freedesktop.ScreenSaver.Inhibit on its own thread) and releases
+//   them IDLE_HOLD_NS after the app stops asking, with reason as the desktop's explanation text.
 // - blood_ui_set_theme: sets native window chrome appearance (light: 0 = dark, 1 = light; rejects > 1
 //   or invalid host with 0; returns 1 when applied or headless, 0 when unsupported, e.g. Linux X11/Wayland).
 // - blood_ui_present_frame: clips is FrameBuffers.clips (StrokeInst.meta[0] / TriInst.meta[0]

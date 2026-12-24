@@ -105,6 +105,8 @@ pub enum PointerCursor {
     ResizeEW
     /// Vertical north-south resize cursor for horizontal splitters (`UI_CURSOR_RESIZE_NS`).
     ResizeNS
+    /// No pointer image at all, for a player whose controls have faded (`UI_CURSOR_HIDDEN`).
+    Hidden
 }
 
 /// Base surface kind discriminants in `WindowHost.open` (`UI_WINDOW_*`, bits 0..6).
@@ -356,6 +358,7 @@ pub fn PointerCursor.raw(c: ui.PointerCursor) -> u32 {
         ui.PointerCursor.Text => 2u32
         ui.PointerCursor.ResizeEW => 3u32
         ui.PointerCursor.ResizeNS => 4u32
+        ui.PointerCursor.Hidden => 5u32
     }
 }
 
@@ -368,6 +371,7 @@ pub fn PointerCursor.from_raw(raw: u32) -> Option<ui.PointerCursor> {
         2u32 => Option.Some(ui.PointerCursor.Text)
         3u32 => Option.Some(ui.PointerCursor.ResizeEW)
         4u32 => Option.Some(ui.PointerCursor.ResizeNS)
+        5u32 => Option.Some(ui.PointerCursor.Hidden)
         _ => Option.None
     }
 }
@@ -422,6 +426,9 @@ pub extern service WindowHost {
     fn set_logical_size(host: u64, w_pt: u32, h_pt: u32) = "blood_ui_set_logical_size"
     fn set_min_size(host: u64, min_w_pt: f32, min_h_pt: f32) -> u64 = "blood_ui_set_min_size"
     fn set_cursor(host: u64, kind: u32) -> u64 = "blood_ui_set_cursor"
+    /// Holds the screen and the session awake while `on` is `1`, showing `reason` as the desktop's
+    /// explanation, and releases them a few minutes after the last hold; `1` when the host took it.
+    fn set_idle_inhibit(host: u64, on: u64, reason: [u8]) -> u64 = "blood_ui_set_idle_inhibit"
     /// Publishes projected logical-point overlay hit rects (`rects[i].rect = [x, y, w, h]`, `radii`
     /// ignored), partitioned so `rects[0..blocking_len]` are `blocks_input: true` containers (which
     /// also block keyboard/drag delivery to covered hosted sibling views) and `rects[blocking_len..]`

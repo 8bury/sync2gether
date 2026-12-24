@@ -9,6 +9,9 @@ pub enum Body { Home, Join, Browse, Connecting, Lobby }
 @derive(Copy, Eq)
 pub enum Menu { Nothing, Settings, Tracks, Volume, Scenarios }
 
+@derive(Copy, Eq)
+priv enum Touch { Waiting, Paused, Played, AfterFocus }
+
 @derive(Copy)
 pub struct Video {
     pub image: ui.ImageId
@@ -103,7 +106,7 @@ pub struct App {
     priv seek: Option<f64>
     priv hover: Option<f64>
     priv stirs: u64
-    priv touch: Option<bool>
+    priv touch: Option<Touch>
     priv touches: u64
     priv followed: Option<Followed>
     priv held: bool
@@ -264,6 +267,18 @@ pub fn App.connecting_by_code(a: App) -> bool { a.joining && a.view.role == desk
 
 pub fn App.watching(a: App) -> bool { a.fullscreen || a.place == Place.Watching }
 
+pub fn App.hides_pointer(a: App) -> bool {
+    a.watching() && a.view.player.status.loaded && !a.controls && !a.must_show_controls() && !a.confirm
+}
+
+pub fn App.awake(a: App) -> bool {
+    let p = a.view.player.status
+    if !a.view.watching || !p.loaded || p.ended { return false }
+    !p.paused || a.cancelling() || a.view.buffering || p.buffering
+}
+
+pub fn App.awake_words(a: App) -> str { a.view.language.text().player.playing_awake }
+
 pub fn App.body(a: App) -> Body {
     if a.connecting_by_code() || a.place == Place.Join { return .Join }
     if a.place == Place.Home { return .Home }
@@ -327,32 +342,49 @@ priv fn App.back(mut a: App) {
     }
 }
 
-priv fn App.toggle(mut a: App) {
+priv fn App.playback(mut a: App, play: bool) {
     if !a.can_toggle() { return }
-    let play = a.view.player.status.paused && !a.cancelling()
     a.do(.Control(if play { room.Control.Play } else { room.Control.Pause }))
 }
 
-priv const DOUBLE_MS: i64 = 300
+priv fn App.toggle(mut a: App) { a.playback(a.view.player.status.paused && !a.cancelling()) }
+
+priv const DOUBLE_MS: i64 = 400
+
+priv fn App.pauses_at_once(a: App) -> bool { a.view.role == desk.Role.Local }
 
 priv fn App.touched(mut a: App, clicks: u32, mut cmds: ui.Cmds<Msg>) {
-    let again = clicks >= 2 && a.touch.is_some()
-    a.touch = .None
+    let pending = std.mem.take(mut a.touch)
     a.touches += 1
-    if again { a.fullscreen = !a.fullscreen } else if clicks <= 2 {
-        a.touch = .Some(!a.refocused)
-        cmds.after(std.time.millis(DOUBLE_MS), .TouchDue(a.touches))
+    if clicks >= 2 {
+        if pending == .Some(Touch.Paused) { a.playback(true) }
+        if pending == .Some(Touch.Played) { a.playback(false) }
+        if pending.is_some() { a.fullscreen = !a.fullscreen }
+        return
     }
+    if clicks > 2 { return }
+    if a.refocused {
+        a.touch = .Some(Touch.AfterFocus)
+        return
+    }
+    if a.pauses_at_once() && a.can_toggle() {
+        let play = a.view.player.status.paused && !a.cancelling()
+        a.playback(play)
+        a.touch = .Some(if play { Touch.Played } else { Touch.Paused })
+        return
+    }
+    a.touch = .Some(Touch.Waiting)
+    cmds.after(std.time.millis(DOUBLE_MS), .TouchDue(a.touches))
 }
 
 priv fn App.touch_due(mut a: App, turn: u64) {
     if turn != a.touches { return }
-    if std.mem.take(mut a.touch) == .Some(true) { a.toggle() }
+    if std.mem.take(mut a.touch) == .Some(Touch.Waiting) { a.toggle() }
 }
 
 pub fn App.refocus(mut a: App) {
     a.refocused = true
-    if a.touch.is_some() { a.touch = .Some(false) }
+    if a.touch.is_some() { a.touch = .Some(Touch.AfterFocus) }
 }
 
 priv fn App.step(mut a: App, forward: bool) {

@@ -7,8 +7,12 @@ UI_LINUX_DEP_LIB("wayland-client");
 #include "third_party/xdg-shell-protocol.c"
 #undef WL_PRIVATE
 #include "third_party/xdg-decoration-unstable-v1-protocol.c"
-#if UI_LINUX_HAS_TEXT_INPUT && __has_include("third_party/text-input-unstable-v3-protocol.c")
 #undef WL_PRIVATE
+#if UI_LINUX_HAS_IDLE_INHIBIT
+#include "third_party/idle-inhibit-unstable-v1-protocol.c"
+#undef WL_PRIVATE
+#endif
+#if UI_LINUX_HAS_TEXT_INPUT && __has_include("third_party/text-input-unstable-v3-protocol.c")
 #include "third_party/text-input-unstable-v3-protocol.c"
 #endif
 #else

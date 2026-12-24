@@ -40,6 +40,9 @@ typedef uint16_t blood_f16x2 __attribute__((vector_size(4)));
 #  if defined(UI_LINUX_HAS_WAYLAND_PROTO) && __has_include("third_party/text-input-unstable-v3-client-protocol.h")
 #    define UI_LINUX_HAS_TEXT_INPUT 1
 #  endif
+#  if defined(UI_LINUX_HAS_WAYLAND_PROTO) && __has_include("third_party/idle-inhibit-unstable-v1-client-protocol.h")
+#    define UI_LINUX_HAS_IDLE_INHIBIT 1
+#  endif
 #  if !defined(UI_LINUX_HAS_WGPU) && __has_include(<webgpu/webgpu.h>) && __has_include(<webgpu/wgpu.h>)
 #    define UI_LINUX_HAS_WGPU 1
 #  endif
@@ -59,6 +62,9 @@ typedef uint16_t blood_f16x2 __attribute__((vector_size(4)));
 #endif
 #ifndef UI_LINUX_HAS_TEXT_INPUT
 #  define UI_LINUX_HAS_TEXT_INPUT 0
+#endif
+#ifndef UI_LINUX_HAS_IDLE_INHIBIT
+#  define UI_LINUX_HAS_IDLE_INHIBIT 0
 #endif
 #ifndef UI_LINUX_HAS_WGPU
 #  define UI_LINUX_HAS_WGPU 0

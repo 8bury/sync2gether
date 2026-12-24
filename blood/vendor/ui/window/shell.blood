@@ -35,6 +35,8 @@ pub struct Window {
     a11y_dirty: bool
     /// Active pointer cursor shape applied to the native host (starts at `Default`).
     cursor: ui.PointerCursor
+    /// Whether the host is holding the screen and the session awake for this window.
+    idle: bool
     /// Monotonic revision bumped whenever `Window.font` binds or rebinds a face slot,
     /// keying `HostText` so `HostMemo` caches `FACE_USER` labels and invalidates on rebind.
     fontset_rev: u64
@@ -76,6 +78,7 @@ priv fn new_window_shell(move core: ui.engine.ShellCore, mode: ui.SurfaceMode, c
         a11y_focus_changed: false
         a11y_dirty: false
         cursor: ui.PointerCursor.Default
+        idle: false
         fontset_rev: 0u64
         live_box
     }
@@ -205,6 +208,18 @@ pub fn Window.set_logical_size(mut sh: ui.Window, w_pt: u32, h_pt: u32) needs { 
 pub fn Window.set_min_size(mut sh: ui.Window, min_w_pt: f32, min_h_pt: f32) -> bool needs { ui.WindowHost } {
     sh.core.host_handle() != 0u64
         && ui.WindowHost.set_min_size(sh.core.host_handle(), clamp_min_pt(min_w_pt), clamp_min_pt(min_h_pt)) == 1u64
+}
+
+/// Holds the screen and the session awake while `on`, with `reason` as the text the desktop shows,
+/// skipping FFI when unchanged. Hosts without an idle inhibitor answer `false`.
+pub fn Window.set_idle_inhibit(mut sh: ui.Window, on: bool, reason: str) -> bool needs { ui.WindowHost } {
+    if sh.idle == on { return true }
+    let handle = sh.core.host_handle()
+    if handle == 0u64 { return false }
+    let bytes = ui.engine.shell_bytes(reason)
+    if ui.WindowHost.set_idle_inhibit(handle, ui.engine.shell_flag(on), bytes.view_of()) != 1u64 { return false }
+    sh.idle = on
+    true
 }
 
 /// Sets the window's pointer cursor shape (`PointerCursor`), skipping FFI when unchanged.
@@ -1363,6 +1378,7 @@ pub fn Window.close(mut sh: ui.Window) needs { ui.WindowHost } {
         sh.overlay_hits_dirty = false
         sh.overlay_hits_synced = false
         sh.cursor = ui.PointerCursor.Default
+        sh.idle = false
     }
 }
 

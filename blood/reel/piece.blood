@@ -199,5 +199,5 @@ pub fn piece_segment(span: Span) -> Vec<u8> needs { remux.Source } fails { Failu
         }
         put_sound(mut sound, track, own_clock.ticks(span.origin), base, mut out)
     }
-    split(p.muxer.fragment(span.sequence, out) catch { e => fail failure(e) }, PIECE_SECONDS, VIDEO_RATE)
+    split(p.muxer.fragment(span.sequence, out) catch { e => fail failure(e) }, PIECE_SECONDS, VIDEO_RATE, 0)
 }

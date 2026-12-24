@@ -167,7 +167,7 @@ test "a segment is cut into pieces of about the length asked for" {
     let muxer = remux.Muxer.new([picture_mux(), sound_mux()], 0.0)?
     let segment = muxer.fragment(3, both(straight()))?
     assert kinds_of(segment.view_of()) == ["moof", "mdat"]
-    let cut = split(segment.clone(), 0.25, 90_000)
+    let cut = split(segment.clone(), 0.25, 90_000, 0)
     assert kinds_of(cut.view_of()) == ["moof", "mdat", "moof", "mdat", "moof", "mdat", "moof", "mdat"]
     let pieces = pieces_of(cut.view_of())
     assert pieces.len() == 4
@@ -181,7 +181,7 @@ test "a piece keeps every picture and every frame of sound exactly as it was" {
     let before = muxer.init()
     before.push_bytes(segment.view_of())
     let after = muxer.init()
-    after.push_bytes(split(segment, 0.25, 90_000).view_of())
+    after.push_bytes(split(segment, 0.25, 90_000, 0).view_of())
     for track in 0..2u64 {
         let was = packets_in(before.clone(), track)?
         let now = packets_in(after.clone(), track)?
@@ -196,7 +196,7 @@ test "a piece keeps every picture and every frame of sound exactly as it was" {
 test "in the middle of a group of pictures a piece starts on a picture that is not a keyframe" {
     let muxer = remux.Muxer.new([picture_mux()], 0.0)?
     let init = muxer.init()
-    let cut = split(muxer.fragment(1, pictures(straight()))?, 0.25, 90_000)
+    let cut = split(muxer.fragment(1, pictures(straight()))?, 0.25, 90_000, 0)
     let pieces = pieces_of(cut.view_of())
     assert pieces.len() == 4
     for i in 0..pieces.len() {
@@ -211,7 +211,7 @@ test "in the middle of a group of pictures a piece starts on a picture that is n
 test "a piece holds the time asked for and the next one starts where it ended" {
     let muxer = remux.Muxer.new([picture_mux(), sound_mux()], 0.0)?
     let init = muxer.init()
-    let cut = split(muxer.fragment(1, both(straight()))?, 0.25, 90_000)
+    let cut = split(muxer.fragment(1, both(straight()))?, 0.25, 90_000, 0)
     let pieces = pieces_of(cut.view_of())
     assert pieces.len() == 4
     let next: i64 = -1
@@ -232,7 +232,7 @@ test "a piece holds the time asked for and the next one starts where it ended" {
 
 test "a segment without sound is cut the same way" {
     let muxer = remux.Muxer.new([picture_mux()], 0.0)?
-    let cut = split(muxer.fragment(1, pictures(straight()))?, 0.25, 90_000)
+    let cut = split(muxer.fragment(1, pictures(straight()))?, 0.25, 90_000, 0)
     assert kinds_of(cut.view_of()).len() == 8
     let pieces = pieces_of(cut.view_of())
     for i in 0..pieces.len() {
@@ -246,10 +246,10 @@ test "a segment that needs no cut, or was not written the way this reads, comes 
     let muxer = remux.Muxer.new([picture_mux(), sound_mux()], 0.0)?
     let segment = muxer.fragment(1, both(straight()))?
     let junk: Vec<u8> = [97, 98, 99]
-    assert split(segment.clone(), 4.0, 90_000) == segment
-    assert split(segment.clone(), 0.25, 0) == segment
-    assert split(muxer.init(), 0.25, 90_000) == muxer.init()
-    assert split(junk.clone(), 0.25, 90_000) == junk
+    assert split(segment.clone(), 4.0, 90_000, 0) == segment
+    assert split(segment.clone(), 0.25, 0, 0) == segment
+    assert split(muxer.init(), 0.25, 90_000, 0) == muxer.init()
+    assert split(junk.clone(), 0.25, 90_000, 0) == junk
 }
 
 
@@ -275,5 +275,31 @@ test "the codec name of a film comes from its own header" {
     provide { remux.Source.Memory(whole) } {
         let name = video_codec_name() ?? ""
         assert name.starts_with("avc1.42")
+    }
+}
+
+priv fn heard_after(init: Vec<u8>, segment: Vec<u8>, seconds: f64, zero: u64) -> Vec<remux.Packet> fails { remux.Error } {
+    let whole = init.clone()
+    whole.push_bytes(split(segment.clone(), seconds, 90_000, zero).view_of())
+    assert packets_in(whole.clone(), 0)?.len() == 12
+    packets_in(move whole, 1)?
+}
+
+test "a page leaves out the sound from before the film as well" {
+    let muxer = remux.Muxer.new([picture_mux(), remux.MuxTrack { lead: 2048, ..sound_mux() }], 1.0)?
+    let list: Vec<remux.Packet> = pictures(straight())
+    for i in 0..49u64 {
+        list.push(remux.Packet { track: 1, pts: (i * 1024).to_i64() - 2048, duration: .Some(1024), key: true, data: [i.to_u8(), 5] })
+    }
+    let segment = muxer.fragment(1, list)?
+    let init = muxer.init()
+    assert sound_lead(init) == .Some(2048) && sound_lead(segment).is_none()
+    assert heard_after(init, segment, 0.25, 0)?[0].pts == -2048
+    for seconds in [0.25f64, 4.0] {
+        let heard = heard_after(init, segment, seconds, 2048)?
+        assert heard.len() == 47 && heard[0].pts == 0 && heard[0].data == [2u8, 5] && heard[46].data == [48u8, 5]
+        assert heard_after(init, segment, seconds, 2304)?[0].pts == 0
+        assert heard_after(init, segment, seconds, 2305)?[0].pts == 1024
+        assert heard_after(init, segment, seconds, 100_000)?.is_empty()
     }
 }

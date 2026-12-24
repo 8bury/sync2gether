@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 kind, work, tool, films = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4:]
 SLACK = 0.0035
 FRAME = 1024 / 48000
+CLIPPED = FRAME / 4
 DRIFT = 48
 
 
@@ -156,8 +157,10 @@ def judge(film, folder, said):
         source = max(sounds, key=lambda s: len(same & {h for _, h, _ in stored[s]}))
         copied = len(same & {h for _, h, _ in stored[source]}) > len(same) / 2
         if copied:
-            want = [(at - first, h) for at, h, _ in stored[source] if at >= first - 0.1]
+            want = [(at - first, h) for at, h, _ in stored[source] if at - first >= -CLIPPED - SLACK]
             have = [(at, h) for at, h, _ in heard]
+            if len(have) < len(want) and want[0][0] < SLACK - CLIPPED:
+                want = want[1:]
             if [h for _, h in want] != [h for _, h in have]:
                 lost = collections.Counter(h for _, h in want) - collections.Counter(h for _, h in have)
                 more = collections.Counter(h for _, h in have) - collections.Counter(h for _, h in want)

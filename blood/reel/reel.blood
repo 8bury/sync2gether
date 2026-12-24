@@ -257,7 +257,8 @@ pub fn Reel.init(r: Reel, track: u8) -> Vec<u8> fails { Failure } {
 pub fn Reel.segment(r: Reel, track: u8, index: u32) -> Vec<u8> needs { remux.Source } fails { Failure } {
     let tracks = r.pick(track)?
     let bytes = r.remuxer.segment_of(index.to_u64(), tracks) catch { e => fail failure(e) }
-    split(bytes, PIECE_SECONDS, r.rate)
+    let lead = if index == 0 { sound_lead(r.remuxer.init_of(tracks) catch { e => fail failure(e) }) ?? 0 } else { 0 }
+    split(bytes, PIECE_SECONDS, r.rate, lead)
 }
 
 pub fn video_codec_name() -> Option<str> needs { remux.Source } {

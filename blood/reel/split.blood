@@ -8,6 +8,7 @@ priv const TABLE_LAYOUT: u32 = 0x00ff_ffff
 priv const TABLE_WITHOUT_SHIFT: u32 = 0x00000701
 priv const TABLE_WITH_SHIFT: u32 = 0x00000f01
 priv const VERSION_ONE: u32 = 0x01000000
+priv const LEAST_SHOWN: u64 = 4
 
 @derive(Copy)
 priv struct Sample {
@@ -46,6 +47,27 @@ priv fn word_at(segment: [u8], at: u64) -> Option<u32> {
 priv fn long_at(segment: [u8], at: u64) -> Option<u64> {
     if at + 8 > segment.len() { return .None }
     .Some(std.bytes.load_u64_be(segment, at))
+}
+
+priv fn box_within(bytes: [u8], from: u64, to: u64, kind: str) -> Option<(u64, u64)> {
+    let at = from
+    while at + 8 <= to {
+        let size = word_at(bytes, at)?.to_u64()
+        if size < 8 || at + size > to { return .None }
+        if kind_is(bytes, at, kind) { return .Some((at + 8, at + size)) }
+        at += size
+    }
+    .None
+}
+
+pub fn sound_lead(init: [u8]) -> Option<u64> {
+    let moov = box_within(init, 0, init.len(), "moov")?
+    let picture = box_within(init, moov.0, moov.1, "trak")?
+    let sound = box_within(init, picture.1, moov.1, "trak")?
+    let edits = box_within(init, sound.0, sound.1, "edts")?
+    let list = box_within(init, edits.0, edits.1, "elst")?
+    if word_at(init, list.0)? != VERSION_ONE { return .None }
+    long_at(init, list.0 + 16)
 }
 
 priv fn table_of(segment: [u8], at: u64, size: u64) -> Option<(Vec<Sample>, u32, u64)> {
@@ -182,10 +204,24 @@ priv fn put_traf(mut out: Vec<u8>, run: Run, from: u64, to: u64, base: u64) -> u
     place
 }
 
-pub fn split(move segment: Vec<u8>, seconds: f64, rate: u32) -> Vec<u8> {
+priv fn leave_out_before(mut run: Run, zero: u64) -> bool {
+    let gone: u64 = 0
+    while gone < run.samples.len() && run.base + run.samples[gone].duration.to_u64() / LEAST_SHOWN < zero {
+        run.base += run.samples[gone].duration.to_u64()
+        run.offset += run.samples[gone].size.to_u64()
+        gone += 1
+    }
+    if gone == 0 { return false }
+    run.samples = run.samples.view_of()[gone..].to_vec()
+    true
+}
+
+pub fn split(move segment: Vec<u8>, seconds: f64, rate: u32, sound_zero: u64) -> Vec<u8> {
     let ticks = (seconds.max(0.0) * rate.to_f64()).round().to_u64()
     if ticks == 0 { return segment }
     let .Some(found) = fragment(segment.view_of()) else { return segment }
+    let shorter = false
+    for i in 1..found.runs.len() { if leave_out_before(mut found.runs[i], sound_zero) { shorter = true } }
     let guide = found.runs[0].samples.len()
     if guide == 0 { return segment }
     let cuts: Vec<u64> = [0]
@@ -197,7 +233,7 @@ pub fn split(move segment: Vec<u8>, seconds: f64, rate: u32) -> Vec<u8> {
         }
         counted += found.runs[0].samples[i].duration.to_u64()
     }
-    if cuts.len() < 2 { return segment }
+    if cuts.len() < 2 && !shorter { return segment }
     let out: Vec<u8> = Vec.with_capacity(segment.len() + 64 * cuts.len())
     let at: Vec<u64> = [run.offset for run in found.runs]
     let base: Vec<u64> = [run.base for run in found.runs]

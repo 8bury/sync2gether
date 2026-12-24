@@ -422,6 +422,46 @@ test "a pause a seek another file or a minute cancel the resume after a drop" {
     assert !forgotten.state.waiting_buffer && !forgotten.state.waiting_buffer
 }
 
+test "an explicit play goes on without a guest whose connection dropped" {
+    let s = dropped_session()
+    assert s.state.waiting_buffer
+    let _ = s.advance(3000.0)
+    assert s.state.waiting_buffer
+
+    assert s.request(.Play, 0, 4000.0)
+    assert !s.seats[0].joined
+    let id = operation(s)
+    let _ = s.prepared(id, 0, 4010.0)
+    assert start_at(s) is .Some(_)
+    let _ = s.advance(start_at(s) ?? 0.0)
+    assert !s.state.paused && !s.state.waiting_buffer
+
+    guest_returns(mut s)
+    go_to(mut s, 0, 5000.0)
+    let _ = s.advance(5000.0)
+    assert s.seats[0].joined && !s.state.paused
+}
+
+test "an explicit play does not wait for a seat that never announced itself" {
+    let s = ready_session()
+    assert start(mut s)
+    s.join(1, "Ana")
+    let _ = s.advance(2000.0)
+    let _ = s.advance(2000.0 + BUFFER_DEBOUNCE_MS)
+    assert s.state.waiting_buffer
+    let _ = s.advance(2000.0 + NEWCOMER_WAIT_MS)
+    let _ = s.advance(20_000.0)
+    assert s.state.paused && s.state.waiting_buffer && s.seats[0].joined
+
+    assert s.request(.Play, 0, 20_010.0)
+    assert !s.seats[0].joined
+    let id = operation(s)
+    let _ = s.prepared(id, 0, 20_020.0)
+    assert start_at(s) is .Some(_)
+    let _ = s.advance(start_at(s) ?? 0.0)
+    assert !s.state.paused
+}
+
 priv fn group(names: Vec<str>) -> Session {
     let s = ready_session()
     for i in 0..names.len() {

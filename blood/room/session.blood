@@ -25,6 +25,7 @@ pub struct Seat {
     priv prepared: bool = false
     priv armed: bool = false
     priv away_since: Option<f64> = .None
+    priv quiet_since: Option<f64> = .None
     priv slow_since: Option<f64> = .None
     priv outbox: EpisodeOutbox = EpisodeOutbox {}
 }
@@ -107,6 +108,7 @@ priv fn gather(mut s: Session, waiting: bool) {
 pub fn Session.request(mut s: Session, command: Control, by: u64, now: f64) -> bool {
     if command is .Play && host_fine(s) && !s.state.playing_at(now) {
         gather(mut s, true)
+        leave_absent(mut s, now)
         if !s.ready() {
             hold(mut s, now)
             s.resume_attempts = 0
@@ -215,6 +217,28 @@ priv fn most_are_stuck(s: Session) -> bool {
         if seat.known && standing(s, seat) == .Stuck { stuck += 1 }
     }
     stuck * 2 > everyone
+}
+
+priv fn mark_quiet(mut s: Session, now: f64) {
+    for i in 0..s.seats.len() {
+        let waiting = s.seats[i].joined && !s.seats[i].announced
+        if !waiting {
+            s.seats[i].quiet_since = .None
+        } else if s.seats[i].quiet_since.is_none() {
+            s.seats[i].quiet_since = .Some(now)
+        }
+    }
+}
+
+priv fn leave_absent(mut s: Session, now: f64) {
+    for i in 0..s.seats.len() {
+        if !s.seats[i].joined { continue }
+        let mute = match s.seats[i].quiet_since {
+            .Some(at) => now - at >= NEWCOMER_WAIT_MS,
+            .None => false,
+        }
+        if !s.seats[i].connected || mute { leave_behind(mut s, i, now) }
+    }
 }
 
 priv fn leave_behind(mut s: Session, i: u64, now: f64) {
@@ -449,6 +473,7 @@ priv fn settle_paused(mut s: Session) {
 }
 
 pub fn Session.advance(mut s: Session, now: f64) -> bool {
+    mark_quiet(mut s, now)
     forget_absent(mut s, now)
     if s.state.transition is .Some(t) { return advance_transition(mut s, t, now) }
     if !s.state.paused {

@@ -296,6 +296,7 @@ export class WebStreamClient extends Held {
   error() { return this.text("error"); }
   file_size() { return float(this.bytes("file_size")); }
   received_bytes() { return float(this.bytes("received_bytes")); }
+  ahead_bytes() { return float(this.bytes("ahead_bytes")); }
   reset_transport() { this.ask("reset_transport"); }
   progress(bps, reconnecting) {
     return this.text("progress", { transfer_bps: whole(bps), reconnecting: Boolean(reconnecting) });

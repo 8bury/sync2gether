@@ -380,6 +380,15 @@ priv fn Fetcher.schedule(mut f: Fetcher) {
     }
 }
 
+pub fn Fetcher.ahead_bytes(f: Fetcher) -> u64 {
+    let total: u64 = 0
+    for i in f.playhead..f.slots.len() {
+        if f.slots[i].data.is_none() && !f.slots[i].on_disk { break }
+        total += f.chunk_len(i)
+    }
+    total
+}
+
 pub fn Fetcher.progress(f: Fetcher, transfer_bps: u64, reconnecting: bool) -> room.StreamProgress {
     let total = std.num.max(f.file_size, 1)
     let cached: u64 = 0
@@ -391,11 +400,7 @@ pub fn Fetcher.progress(f: Fetcher, transfer_bps: u64, reconnecting: bool) -> ro
         let end = std.num.min((i + 1) * f.chunk_size, f.file_size) * RANGE_BUCKETS / total
         add_range(mut ranges, start, std.num.min(std.num.max(end, start + 1), RANGE_BUCKETS))
     }
-    let ahead: u64 = 0
-    for i in f.playhead..f.slots.len() {
-        if f.slots[i].data.is_none() && !f.slots[i].on_disk { break }
-        ahead += f.chunk_len(i)
-    }
+    let ahead = f.ahead_bytes()
     room.StreamProgress {
         cached_bytes: std.num.min(cached, f.file_size),
         total_bytes: f.file_size,

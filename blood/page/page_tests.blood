@@ -280,8 +280,19 @@ test "a probe at the end keeps the playback window" {
     assert f.playhead == 5
 }
 
-test "chunks saved to disk are not downloaded again" {
-    let s = source(CHUNK * 20 + 7)
+test "the bytes stored in a row from the last read are counted" {
+    let s = source(CHUNK * 20)
+    let f = fetcher(s, 16)
+    assert f.ahead_bytes() == 0
+    for _ in 0..4u64 { answer(mut f, s, .None) }
+    assert f.read(0, 10).is_some()
+    let ahead = f.ahead_bytes()
+    assert ahead > 0 && ahead == f.progress(0, false).buffered_ahead_bytes
+    let _ = f.read(CHUNK * 5, CHUNK * 5 + 10)
+    assert f.ahead_bytes() == ahead - CHUNK * 5
+}
+
+test "chunks saved to disk are not downloaded again" {    let s = source(CHUNK * 20 + 7)
     let f = fetcher(s, 8)
     assert f.set_table(s.table) && f.ready()
     assert f.table() == .Some(s.table)

@@ -27,6 +27,7 @@ const SEEK_KEEP_SEGMENTS = 2;
 const GAP_JUMP_SECS = 0.4;
 const HOLE_JUMP_SECS = 1.5;
 const HOLE_EDGE_SECS = 0.25;
+const AHEAD_SEGMENTS = 64;
 
 export function mediaSourceCtor() {
   if (typeof window === "undefined") return null;
@@ -687,14 +688,39 @@ export class MseController {
   }
 
   bufferedAhead(cur) {
+    return Math.max(0, this.bufferedEnd(cur) - cur);
+  }
+
+  bufferedEnd(cur) {
     const buffered = this.sourceBuffer?.buffered;
-    if (!buffered || buffered.length === 0) return 0;
+    if (!buffered || buffered.length === 0) return cur;
     for (let i = 0; i < buffered.length; i++) {
       if (buffered.start(i) <= cur + 0.25 && buffered.end(i) >= cur - 0.25) {
-        return Math.max(0, buffered.end(i) - cur);
+        return buffered.end(i);
       }
     }
-    return 0;
+    return cur;
+  }
+
+  playheadSeconds() {
+    const cur = Number(this.video.currentTime) || 0;
+    if (cur > 0 || this.seedPosition === null) return cur;
+    return Math.max(0, Number(this.seedPosition) || 0);
+  }
+
+  secondsAhead() {
+    if (this.closed || !this.plan) return 0;
+    const position = this.playheadSeconds();
+    let end = position;
+    const base = this.plan.segment_at(position);
+    const limit = Math.min(this.plan.len(), base + AHEAD_SEGMENTS);
+    for (let segment = base; segment < limit; segment++) {
+      if (!this.plan.is_stored(segment)) break;
+      const info = this.segments?.[segment];
+      if (!info) break;
+      end = Math.max(end, (info.startMs + Math.max(0, info.durationMs)) / 1000);
+    }
+    return Math.max(0, Math.max(end, this.bufferedEnd(position)) - position);
   }
 
   queueAppend(op) {

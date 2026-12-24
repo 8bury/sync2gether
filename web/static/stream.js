@@ -14,6 +14,10 @@ const MAX_RECONNECTS = 6;
 const BACKOFF_MS = [800, 1500, 3000, 5000, 8000, 12000];
 const PROGRESS_MS = 500;
 const WAIT_NOTICE_SECS = 30;
+const ACK_MS = 50;
+const ACK_BYTES = 256 * 1024;
+const MAX_AHEAD_SECS = 65534;
+const OP_ACK = 7;
 const MIME = {
   mp4: "video/mp4",
   m4v: "video/mp4",
@@ -75,6 +79,17 @@ function splitRequests(bytes) {
     out.push(bytes.slice(i, i + size));
     i += size;
   }
+  return out;
+}
+
+function encodeAck(received, ahead) {
+  const out = new Uint8Array(11);
+  const view = new DataView(out.buffer);
+  const high = Math.floor(received / 4294967296);
+  out[0] = OP_ACK;
+  view.setUint32(1, high, false);
+  view.setUint32(5, received - high * 4294967296, false);
+  view.setUint16(9, Math.max(0, Math.min(MAX_AHEAD_SECS, ahead)), false);
   return out;
 }
 
@@ -230,6 +245,11 @@ class Stream {
     this.initialPosition = 0;
     this.retryingAttempt = false;
     this.lastRelayConnected = false;
+    this.heardBytes = 0;
+    this.toldBytes = 0;
+    this.toldAhead = 0;
+    this.toldAt = 0;
+    this.ackTimer = null;
   }
 
   async start() {
@@ -303,6 +323,7 @@ class Stream {
     this.clearAnswerTimer();
     this.clearConnectTimer();
     this.clearDisconnectTimer();
+    this.clearAckTimer();
     this.waitingAnswer = false;
     this.awaitingOpen = false;
     const dc = this.dc;
@@ -332,6 +353,11 @@ class Stream {
     this.reconnectAttempts = 0;
     this.stalls = 0;
     this.lastArrival = this.now();
+    this.heardBytes = 0;
+    this.toldBytes = 0;
+    this.toldAhead = 0;
+    this.toldAt = this.now();
+    this.clearAckTimer();
     this.phase = "streaming";
     if (this.mse) {
       this.mse.onOpen();
@@ -668,7 +694,9 @@ class Stream {
   }
 
   onMessage(event) {
-    if (this.closed || !(event.data instanceof ArrayBuffer)) return;
+    if (this.closed) return;
+    this.countArrival(event.data);
+    if (!(event.data instanceof ArrayBuffer)) return;
     this.lastArrival = this.now();
     this.stalls = 0;
     if (this.mse) {
@@ -706,10 +734,80 @@ class Stream {
     }
   }
 
+  countArrival(data) {
+    const size = data && typeof data.byteLength === "number" ? data.byteLength : 0;
+    if (size <= 0) return;
+    this.heardBytes += size;
+    this.checkAck();
+  }
+
+  checkAck() {
+    if (this.closed || this.heardBytes <= this.toldBytes) return;
+    const elapsed = this.now() - this.toldAt;
+    if (elapsed < ACK_MS && this.heardBytes - this.toldBytes < ACK_BYTES) {
+      this.armAck();
+      return;
+    }
+    this.reportAck();
+  }
+
+  armAck() {
+    if (this.ackTimer !== null || this.closed) return;
+    this.ackTimer = setTimeout(() => {
+      this.ackTimer = null;
+      this.reportAck();
+    }, ACK_MS);
+  }
+
+  reportAck() {
+    const dc = this.dc;
+    if (this.closed || !dc || dc.readyState !== "open") return false;
+    const received = this.heardBytes;
+    const ahead = Math.floor(this.secondsAhead());
+    if (received === this.toldBytes && ahead === this.toldAhead) return false;
+    this.toldBytes = received;
+    this.toldAhead = ahead;
+    this.toldAt = this.now();
+    this.clearAckTimer();
+    try {
+      dc.send(encodeAck(received, ahead));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  secondsAhead() {
+    if (this.mse) return this.mse.secondsAhead();
+    return this.directAhead();
+  }
+
+  directAhead() {
+    const cur = Number(this.player.video?.currentTime) || 0;
+    const until = this.player.bufferedUntil ? Number(this.player.bufferedUntil()) || 0 : 0;
+    const seconds = Math.max(0, until - cur);
+    const total = Number(this.answer?.media?.bytes) || 0;
+    const duration = Number(this.answer?.duration) || 0;
+    if (total <= 0 || duration <= 0 || !this.client) return seconds;
+    let bytes = 0;
+    try {
+      bytes = Number(this.client.ahead_bytes()) || 0;
+    } catch {
+      bytes = 0;
+    }
+    return seconds + Math.max(0, bytes * duration / total);
+  }
+
+  clearAckTimer() {
+    if (this.ackTimer !== null) {
+      clearTimeout(this.ackTimer);
+      this.ackTimer = null;
+    }
+  }
+
   audioTracks() {
     return this.mse ? this.mse.tracks : [];
   }
-
   activeAudioTrack() {
     return this.mse ? this.mse.activeTrack : null;
   }
@@ -855,6 +953,7 @@ class Stream {
 
   pump() {
     if (this.closed || this.phase === "failed") return;
+    this.checkAck();
     const relayConnected = this.relayConnected();
     if (relayConnected && !this.lastRelayConnected) this.onNetworkResume();
     this.lastRelayConnected = relayConnected;
@@ -1011,6 +1110,7 @@ class Stream {
     this.clearAnswerTimer();
     this.clearConnectTimer();
     this.clearDisconnectTimer();
+    this.clearAckTimer();
     if (this.reconnectTimer !== null) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;

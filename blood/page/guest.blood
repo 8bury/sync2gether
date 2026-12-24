@@ -484,7 +484,7 @@ pub fn Guest.view(g: Guest) -> GuestView {
     view.host_web_stream = host.web_stream
     view.host_web_remux = host.web_remux
     view.stream_invite = host.stream_invite
-    view.matched = state.same_media()
+    view.matched = g.core.has_the_film()
     view.mismatch = host.media.is_some() && presence.media.is_some() && host.media != presence.media
     view.paused = state.paused
     view.paused_by = state.paused_by

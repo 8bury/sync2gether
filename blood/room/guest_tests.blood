@@ -467,6 +467,22 @@ test "a second blink right after the first one does not stop the film" {
     assert g.is_alone() && !stops(g.take_outputs())
 }
 
+priv fn unheard(move state: Snapshot) -> Snapshot { Snapshot { guest: Presence.empty(), ..state } }
+
+test "a guest that was not heard yet after a blink still knows its film" {
+    let g = playing_guest(false)
+    g.on_lost(200.0)
+    g.on_connected(400.0)
+    tell(mut g, unheard(playing_state(4, 1.5, 420.0)), 430.0)
+    assert g.has_the_film() && g.watching.watching
+    g.on_lost(500.0)
+    assert g.is_alone()
+    g.on_connected(600.0)
+    let _ = g.take_outputs()
+    tell(mut g, unheard(room_state(5, 620.0)), 630.0)
+    assert g.watching.watching && stops(g.take_outputs())
+}
+
 test "a guest that stays alone for too long stops" {
     let g = playing_guest(false)
     g.on_lost(200.0)

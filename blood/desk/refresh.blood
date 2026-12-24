@@ -70,9 +70,8 @@ priv fn show_state(mut d: Desk, state: room.Snapshot, clock: room.Clock) {
     d.view.peer_outdated = d.view.connected && !(d.view.role is .Local) && outdated
     d.view.can_stream = !hosting && d.view.connected && !d.view.stream.active && can_send_film(state.host)
     d.view.peer_ready = peer.ready
-    let mine = state.guest.media.clone()
-    d.view.matched = if hosting { d.host.session.has_film() } else { d.view.in_room() && state.host.media.is_some() && state.host.media == mine }
-    let both = if hosting { d.host.session.can_play() } else { state.host.at_ease() && state.guest.at_ease() }
+    d.view.matched = if hosting { d.host.session.has_film() } else { d.view.in_room() && d.guest.has_the_film() }
+    let both = if hosting { d.host.session.can_play() } else { state.host.at_ease() && d.guest.presence.at_ease() }
     d.view.ready = d.view.matched && both && state.transition.is_none() && clock.ready(d.now)
     if state.transition is .Some(transition) {
         d.view.preparing = transition.start_at_ms.is_none()

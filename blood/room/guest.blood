@@ -142,10 +142,14 @@ priv fn announce_change(mut g: Guest) {
     guest_send(mut g, .Presence(p.clone()))
 }
 
+pub fn Guest.has_the_film(g: Guest) -> bool {
+    g.snapshot is .Some(state) && state.host.media.is_some() && state.host.media == g.presence.media
+}
+
 priv fn goes_on_alone(g: Guest) -> bool {
     let .Some(state) = g.snapshot else { return false }
     let playing = !state.paused && state.transition.is_none() && !g.player.paused
-    g.connected && playing && state.same_media() && g.presence.ready && !g.presence.blocked
+    g.connected && playing && g.has_the_film() && g.presence.ready && !g.presence.blocked
 }
 
 pub fn Guest.is_alone(g: Guest) -> bool { g.alone_until.is_some() }
@@ -328,6 +332,7 @@ pub fn Guest.refresh_presence(mut g: Guest, now: f64) {
 }
 
 priv fn guest_snapshot(mut g: Guest, move state: Snapshot, now: f64) {
+    state.guest = g.presence.clone()
     g.watching.update(g.snapshot, state)
     let transition = state.transition
     let paused = state.paused

@@ -402,6 +402,45 @@ test "a receiver that stops confirming ends the session" {
     assert !s.is_stalled(1000.0 + room.pace.STALL_MS)
 }
 
+test "a session says how much film it has ahead while it still wants something" {
+    let s = server(4, true)
+    assert s.need().is_none()
+    ask(mut s, .Ack { received: 0, ahead: 7 }, 0.0)?
+    assert s.need().is_none()
+    ask(mut s, .Chunk(0), 0.0)?
+    assert s.need() == .Some(7)
+    ask(mut s, .Ack { received: 0, ahead: room.data.ALL_HERE }, 0.0)?
+    assert s.need().is_none()
+    ask(mut s, .Ack { received: 0, ahead: 2 }, 0.0)?
+    assert s.need() == .Some(2)
+    ask(mut s, .Cancel, 0.0)?
+    assert s.need().is_none()
+}
+
+test "whoever has plenty waits for the one that is running out" {
+    let s = server(4, true)
+    ask(mut s, .Chunk(0), 0.0)?
+    ask(mut s, .Ack { received: 0, ahead: 60 }, 0.0)?
+    let _ = s.next_task()
+    s.provide(.Chunk(0), Vec.filled(BLOCK, 0u8))
+    assert s.take_fragment(1000.0, .Some(3)).is_some()
+    assert s.take_fragment(1000.0, .Some(3)).is_none()
+    assert s.take_fragment(1499.0, .Some(3)).is_none()
+    assert s.take_fragment(1500.0, .Some(3)).is_some()
+    assert s.take_fragment(1520.0, .Some(30)).is_some()
+    assert s.take_fragment(1525.0, .Some(3)).is_none()
+}
+
+test "a session that is running out is never held back" {
+    let s = server(2, true)
+    ask(mut s, .Ack { received: 0, ahead: 4 }, 0.0)?
+    ask(mut s, .Chunk(0), 0.0)?
+    let _ = s.next_task()
+    s.provide(.Chunk(0), Vec.filled(BLOCK, 0u8))
+    assert s.take_fragment(1000.0, .Some(4)).is_some()
+    assert s.take_fragment(1001.0, .Some(4)).is_some()
+}
+
 priv struct FakePlayer {
     position: f64 = 0.0
     paused: bool = true

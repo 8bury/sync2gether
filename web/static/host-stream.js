@@ -324,8 +324,9 @@ class HostStreamSession {
   pump() {
     if (this.closed || !this.dc || this.dc.readyState !== "open") return;
     const now = this.owner.now();
+    const least = this.owner.least();
     while (this.dc.bufferedAmount < MAX_SEND_BYTES) {
-      const frag = this.server.take_fragment(now, null);
+      const frag = this.server.take_fragment(now, least);
       if (!frag) break;
       try {
         this.dc.send(frag);
@@ -478,6 +479,16 @@ export class HostStreamController {
 
   pump() {
     for (const session of Array.from(this.sessions.values())) session.pump();
+  }
+
+  least() {
+    let least = null;
+    for (const session of this.sessions.values()) {
+      const seconds = session.server.need();
+      if (seconds === null) continue;
+      least = least === null ? seconds : Math.min(least, seconds);
+    }
+    return least;
   }
 
   finish(session) {

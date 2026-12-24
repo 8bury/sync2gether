@@ -190,6 +190,24 @@ test "the next files are verified ahead, one at a time and never during a load" 
     assert d.view.episodes is .Some(shown) && shown.rows[2].copy == .Some(.Unreadable) && shown.rows[1].copy == .Some(.Ready)
 }
 
+test "hashing keeps to the gentle pace while this computer plays, even alone" {
+    let d = host_with_queue()
+    verify(mut d, verified("a", "E1.mkv", 10), "E1.mkv")
+    d.view.connected = false
+    d.view.player.status.loaded = true
+    d.view.player.status.paused = false
+    d.pump_hashing()
+    assert d.pace is .Gentle
+    d.view.player.status.paused = true
+    d.pump_hashing()
+    assert d.pace is .Full
+    d.view.player.status.paused = false
+    d.view.connected = true
+    d.snapshot = .None
+    d.pump_hashing()
+    assert d.pace is .Gentle
+}
+
 priv fn told(mut d: Desk, media: room.Media, name: str, revision: u64, switching: bool) {
     let state = room.Session.new().state
     state.revision = revision

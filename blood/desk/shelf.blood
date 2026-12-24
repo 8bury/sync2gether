@@ -123,10 +123,15 @@ pub fn Desk.next_file_to_hash(d: Desk) -> Option<u64> {
     }
 }
 
+priv fn playing_here(d: Desk) -> bool {
+    let status = d.view.player.status
+    status.loaded && !status.paused && !status.ended
+}
+
 priv fn hashing_pace(d: Desk) -> Pace {
     if d.view.loading { return .Paused }
-    if !d.view.connected { return .Full }
-    let .Some(state) = d.snapshot else { return .Full }
+    if !d.view.connected { return if playing_here(d) { .Gentle } else { .Full } }
+    let .Some(state) = d.snapshot else { return if playing_here(d) { .Gentle } else { .Full } }
     let switching = state.episodes is .Some(cursor) && cursor.switching
     let filling = state.host.buffering || (if d.view.role is .Host { d.host.session.any_buffering() } else { state.guest.buffering })
     if state.waiting_buffer || filling || state.transition.is_some() || switching { return .Paused }

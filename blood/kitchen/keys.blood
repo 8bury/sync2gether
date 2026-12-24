@@ -15,15 +15,20 @@ priv fn beginning(media: remux.Media, picture: u64) -> Option<f64> needs { remux
     first
 }
 
-priv fn listed_keys() -> Vec<f64> needs { remux.Source } fails { remux.Error } {
+priv fn listed_keys() -> Vec<room.Key> needs { remux.Source } fails { remux.Error } {
     let media = remux.open()?
     let .Some(found) = media.tracks.find_index { track => track.kind is .Video } else { return [] }
     let marks = media.indexed_keyframes(found) ?? return []
     let zero = std.num.max(beginning(media, found) ?? 0.0, 0.0)
-    marks.map { mark => std.num.max(media.tracks[found].time_base.seconds(mark) - zero, 0.0) }
+    let base = media.tracks[found].time_base
+    let listed: Option<Listing> = if media.container is .Matroska { (try listing(base, media.tracks[found].id, media.duration ?? 0.0)).ok() } else { .None }
+    marks.map { mark =>
+        let picture = base.seconds(mark)
+        room.Key { at: std.num.max(picture - zero, 0.0), back: if listed is .Some(l) { l.read_back(picture) } else { 0.0 } }
+    }
 }
 
-pub fn quick_keys(path: str) -> Vec<f64> needs { std.sys.Fs } {
-    let found: Option<Vec<f64>> = try { provide { remux.file.OnDisk(path) } { listed_keys()? } }
+pub fn quick_keys(path: str) -> Vec<room.Key> needs { std.sys.Fs } {
+    let found: Option<Vec<room.Key>> = try { provide { remux.file.OnDisk(path) } { listed_keys()? } }
     found ?? []
 }

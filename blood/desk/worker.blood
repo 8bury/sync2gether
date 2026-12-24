@@ -43,7 +43,7 @@ pub struct Desk {
     priv notice_seen: Option<str>
     priv notice_until: f64
     priv local_media: Option<LocalMedia>
-    priv film_keys: Vec<f64>
+    priv film_keys: Vec<room.Key>
     priv leftover: bool
     priv next_id: u64
     priv stream: StreamDesk

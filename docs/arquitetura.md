@@ -256,16 +256,28 @@ A sincronização usa preparação confirmada e início agendado:
 
 Seek durante reprodução passa pela mesma preparação e retoma no horário
 comum; seek em uma sessão pausada permanece pausado. O anfitrião lê os quadros-chave do
-índice do arquivo (`kitchen/keys.blood`) e leva o salto para o mais próximo do ponto
-pedido, sem passar de um quarto do salto nem de 8 s de diferença. Um player que começa
-num quadro-chave não precisa baixar e decodificar tudo desde o anterior, então o salto
-fica mais rápido em todas as telas. **Continuar** uma sessão usa o quadro-chave anterior
-ao minuto guardado. Um seek que cai no fim do
-filme vai para o último segundo, porque vários players não confirmam uma posição sem
-imagem; se ele já terminar ali nos dois lados, a sala não espera uma retomada. A tela final
-aparece quando o player termina ou quando a sala para sozinha nesse último segundo. Pause é imediato e
-cancela preparações e agendamentos. A interface mostra essas fases e permite
-cancelar a operação. Um novo seek substitui a operação anterior; confirmações
+índice do arquivo (`kitchen/keys.blood`) e leva o salto para um deles, sem passar de um
+quarto do salto nem de 8 s do ponto pedido. Um player que começa num quadro-chave não
+precisa baixar e decodificar tudo desde o anterior, então o salto fica mais rápido em
+todas as telas. **Continuar** uma sessão usa o quadro-chave anterior ao minuto guardado.
+
+Num salto curto, vale o quadro-chave mais próximo. Num salto longo, a sala evita cair no
+meio de uma fala. Para não perder uma linha da legenda que ainda está na tela, o libmpv
+começa a ler no bloco (`Cluster`) do arquivo em que ela começa, até 10 s antes, e quem
+recebe o filme teria de baixar esse trecho antes da primeira imagem. O índice de um MKV
+costuma dizer quando cada linha aparece, quanto dura e em que bloco está
+(`kitchen/lines.blood`). Por isso cada quadro-chave traz quantos segundos de filme ele
+obriga a ler a mais, e `landing` (`room/session.blood`) escolhe o de menor custo entre essa
+leitura e a distância do ponto pedido. Se cada pessoa tem a própria cópia, só a distância
+conta.
+
+Um seek que cai no fim do filme vai para o último segundo, porque vários players não
+confirmam uma posição sem imagem; se ele já terminar ali nos dois lados, a sala não espera
+uma retomada. A tela final aparece quando o player termina ou quando a sala para sozinha
+nesse último segundo.
+
+Pause é imediato e cancela preparações e agendamentos. A interface mostra essas fases e
+permite cancelar a operação. Um novo seek substitui a operação anterior; confirmações
 antigas não iniciam reprodução. A preparação expira após 10 s. Um agendamento
 recebido tarde, não confirmado ou executado com atraso local superior a 100 ms
 é cancelado. Se a operação era uma retomada (play, seek durante reprodução ou

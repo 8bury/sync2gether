@@ -177,3 +177,85 @@ test "a codec name read from the film wins over the one guessed from ffprobe" {
     assert video_codec(webm.clone(), .Some("vp09.02.10.10")) == .Some("vp09.02.10.10")
     assert video_codec(webm, .None) == .Some("vp09.00.10.08")
 }
+
+priv fn element(id: Vec<u8>, body: Vec<u8>) -> Vec<u8> {
+    let out = id.clone()
+    out.push((0x40 | (body.len() >> 8)).to_u8())
+    out.push((body.len() & 0xff).to_u8())
+    out.push_bytes(body.view_of())
+    out
+}
+
+priv fn joined(parts: Vec<Vec<u8>>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for part in parts { out.push_bytes(part.view_of()) }
+    out
+}
+
+priv fn big(value: u64) -> Vec<u8> { [(value >> 8).to_u8(), (value & 0xff).to_u8()] }
+
+priv fn cue_point(time: u64, track: u8, place: u64, lasts: Option<u64>) -> Vec<u8> {
+    let parts: Vec<Vec<u8>> = [element([0xf7], [track]), element([0xf1], big(place))]
+    if lasts is .Some(length) { parts.push(element([0xb2], big(length))) }
+    element([0xbb], joined([element([0xb3], big(time)), element([0xb7], joined(parts))]))
+}
+
+priv fn film_with(cues: Vec<Vec<u8>>, listed: bool) -> Vec<u8> {
+    let index = element([0x1c, 0x53, 0xbb, 0x6b], joined(cues))
+    let name: Vec<u8> = if listed { [0x1c, 0x53, 0xbb, 0x6b] } else { [0x12, 0x54, 0xc3, 0x67] }
+    let blank = element([0x11, 0x4d, 0x9b, 0x74], element([0x4d, 0xbb], joined([element([0x53, 0xab], name), element([0x53, 0xac], big(0))])))
+    let head = element([0x11, 0x4d, 0x9b, 0x74], element([0x4d, 0xbb], joined([element([0x53, 0xab], name), element([0x53, 0xac], big(blank.len()))])))
+    joined([element([0x1a, 0x45, 0xdf, 0xa3], [1, 2, 3]), element([0x18, 0x53, 0x80, 0x67], joined([head, index]))])
+}
+
+priv fn listing_of(film: Vec<u8>) -> Listing {
+    provide { remux.Source.Memory(film.clone()) } { (try listing(remux.TimeBase.new(1, 1000), 1, 60.0)).ok() ?? Listing {} }
+}
+
+test "pictures and lines of the subtitles come from the index of the film" {
+    let cues: Vec<Vec<u8>> = [cue_point(3000, 4, 700, .Some(500)), cue_point(0, 1, 100, .None), cue_point(1000, 3, 100, .Some(2500)), cue_point(2000, 1, 700, .None), cue_point(2000, 2, 700, .None)]
+    let film = film_with(cues, true)
+    let l = listing_of(film)
+    assert l.pictures == [Entry { from: 0.0, to: 0.0, place: 100 }, Entry { from: 2.0, to: 2.0, place: 700 }]
+    assert l.lines == [Entry { from: 1.0, to: 3.5, place: 100 }, Entry { from: 3.0, to: 3.5, place: 700 }]
+    assert (l.rate - film.len().to_f64() / 60.0).abs() < 0.001
+    assert listing_of(film_with(cues, false)).lines.is_empty()
+    assert listing_of([]).lines.is_empty() && listing_of([0x1a]).lines.is_empty()
+}
+
+test "a damaged index gives no more than it lists and never fails" {
+    let film = film_with([cue_point(1000, 3, 100, .Some(2500)), cue_point(4000, 1, 400, .None)], true)
+    for size in 0..film.len() {
+        let some: Vec<u8> = []
+        some.push_bytes(film.view_of()[..size])
+        let l = listing_of(some)
+        assert l.lines.len() + l.pictures.len() <= 2
+    }
+    for at in 0..film.len() {
+        let bent = film.clone()
+        bent[at] = 0xff
+        let l = listing_of(bent)
+        assert l.lines.len() + l.pictures.len() <= 2
+        assert l.read_back(4.0) >= 0.0
+    }
+}
+
+priv fn picture_at(from: f64, place: u64) -> Entry { Entry { from, to: from, place } }
+
+priv fn line_at(from: f64, to: f64, place: u64) -> Entry { Entry { from, to, place } }
+
+test "a picture reads back to the group that holds the oldest line still on the screen" {
+    let l = Listing {
+        pictures: [picture_at(0.0, 0), picture_at(4.0, 400), picture_at(8.0, 800), picture_at(12.0, 1200), picture_at(40.0, 4000), picture_at(49.0, 4900), picture_at(52.0, 5200)]
+        lines: [line_at(3.9, 9.0, 0), line_at(7.5, 8.0, 400), line_at(8.5, 11.0, 800), line_at(11.9, 14.0, 800), line_at(39.0, 60.0, 1200)]
+        rate: 100.0
+    }
+    assert l.read_back(0.0) == 0.0
+    assert l.read_back(4.0) == 4.0
+    assert l.read_back(8.0) == 8.0
+    assert l.read_back(12.0) == 4.0
+    assert l.read_back(40.0) == 28.0
+    assert l.read_back(49.0) == 37.0
+    assert l.read_back(52.0) == 0.0
+    assert Listing {}.read_back(5.0) == 0.0
+}

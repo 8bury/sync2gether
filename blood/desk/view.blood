@@ -383,7 +383,7 @@ pub enum FileNews {
     HashProgress { job: u64, verification: room.Verification }
     Hashed { job: u64, file: Option<Identified> }
     Written { id: u64, path: Option<str> }
-    Keys { generation: u64, keys: Vec<f64> }
+    Keys { generation: u64, keys: Vec<room.Key> }
 }
 
 pub struct CacheStats {

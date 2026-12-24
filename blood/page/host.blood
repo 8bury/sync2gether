@@ -122,7 +122,7 @@ pub fn Host.is_connected(h: Host) -> bool { h.core.is_connected() }
 
 pub fn Host.use_index(mut h: Host, index: [u8]) {
     let segments = room.data.decode_mse_index(index) catch { _ => return }
-    h.core.use_keys(segments.map { segment => segment.start_ms.to_f64() / 1000.0 })
+    h.core.use_keys(segments.map { segment => room.Key { at: segment.start_ms.to_f64() / 1000.0 } })
 }
 
 pub fn Host.key_before(h: Host, position: f64) -> f64 { h.core.session.key_before(position) }

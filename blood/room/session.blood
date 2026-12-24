@@ -19,6 +19,14 @@ pub const STRANDED_MS: f64 = 3_000.0
 pub const KEY_NUDGE: f64 = 0.05
 pub const KEY_REACH: f64 = 8.0
 priv const KEY_SHARE: f64 = 0.25
+priv const EXACT_JUMP_SECS: f64 = 12.0
+priv const LEAST_PRICE: f64 = 0.15
+
+@derive(Copy)
+pub struct Key {
+    pub at: f64
+    pub back: f64 = 0.0
+}
 
 pub struct Seat {
     pub id: u64
@@ -49,7 +57,7 @@ pub struct Session {
     pub name: str = ""
     pub seats: Vec<Seat> = []
     pub switching: bool = false
-    pub keys: Vec<f64> = []
+    pub keys: Vec<Key> = []
     priv moods: Vec<Mood> = []
     priv host_prepared: bool = false
     priv prepare_since: f64 = 0.0
@@ -161,24 +169,30 @@ priv fn accepts(s: Session, command: Control, now: f64) -> bool {
 priv fn just_after(key: f64) -> f64 { if key <= 0.0 { 0.0 } else { key + KEY_NUDGE } }
 
 pub fn Session.key_before(s: Session, target: f64) -> f64 {
-    let next = std.slice.partition_point(s.keys, |key| just_after(key) <= target)
-    if next == 0 { target } else { just_after(s.keys[next - 1]) }
+    let next = std.slice.partition_point(s.keys, |key| just_after(key.at) <= target)
+    if next == 0 { target } else { just_after(s.keys[next - 1].at) }
 }
 
 priv fn landing(s: Session, from: f64, target: f64) -> f64 {
     let last = (s.state.host.duration - END_SLACK).max(0.0)
     let wanted = target.min(last)
-    let next = std.slice.partition_point(s.keys, |key| key < wanted)
-    let best: Option<f64> = .None
-    let reach = ((wanted - from).abs() * KEY_SHARE).min(KEY_REACH)
-    for at in (if next == 0 { 0 } else { next - 1 })..std.num.min(next + 1, s.keys.len()) {
-        let off = (s.keys[at] - wanted).abs()
-        let place = just_after(s.keys[at])
-        if off > reach || place > last { continue }
-        if best is .Some(known) && (known - wanted).abs() <= (place - wanted).abs() { continue }
-        best = .Some(place)
+    let far = (wanted - from).abs()
+    let reach = (far * KEY_SHARE).min(KEY_REACH)
+    let price = (EXACT_JUMP_SECS / far.max(1.0)).max(LEAST_PRICE)
+    let received = s.seats.any { seat => seat.presence.streaming }
+    let best = wanted
+    let least = std.f64.INFINITY
+    for at in std.slice.partition_point(s.keys, |key| key.at < wanted - reach)..s.keys.len() {
+        let key = s.keys[at]
+        let place = just_after(key.at)
+        if key.at > wanted + reach || place > last { break }
+        let cost = (key.at - wanted).abs() * price + (if received { key.back } else { 0.0 })
+        if cost < least {
+            least = cost
+            best = place
+        }
     }
-    best ?? wanted
+    best
 }
 
 pub fn Session.apply(mut s: Session, command: Control, now: f64) -> bool {

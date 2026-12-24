@@ -1,0 +1,144 @@
+namespace kitchen
+
+priv const SEGMENT: u64 = 0x18538067
+priv const SEEK_HEAD: u64 = 0x114d9b74
+priv const SEEK: u64 = 0x4dbb
+priv const SEEK_ID: u64 = 0x53ab
+priv const SEEK_POSITION: u64 = 0x53ac
+priv const CUES: u64 = 0x1c53bb6b
+priv const CUE_POINT: u64 = 0xbb
+priv const CUE_TIME: u64 = 0xb3
+priv const CUE_PLACE: u64 = 0xb7
+priv const CUE_TRACK: u64 = 0xf7
+priv const CUE_CLUSTER: u64 = 0xf1
+priv const CUE_DURATION: u64 = 0xb2
+priv const HEAD_BYTES: u64 = 64 * 1024
+priv const MOST_INDEX_BYTES: u64 = 32 * 1024 * 1024
+priv const LONGEST_LOOK_SECS: f64 = 10.0
+
+@derive(Copy)
+priv struct Element {
+    id: u64
+    from: u64
+    to: u64
+}
+
+@derive(Copy, Eq)
+pub struct Entry {
+    pub from: f64
+    pub to: f64
+    pub place: u64
+}
+
+pub struct Listing {
+    pub pictures: Vec<Entry> = []
+    pub lines: Vec<Entry> = []
+    pub rate: f64 = 0.0
+}
+
+priv fn width_at(bytes: [u8], at: u64) -> Option<u64> {
+    if at >= bytes.len() || bytes[at] == 0 { return .None }
+    let width = bytes[at].leading_zeros().to_u64() + 1
+    if width > bytes.len() - at { .None } else { .Some(width) }
+}
+
+priv fn number(bytes: [u8]) -> u64 {
+    let value: u64 = 0
+    for byte in bytes { value = (value << 8) | byte.to_u64() }
+    value
+}
+
+priv fn element_at(bytes: [u8], at: u64) -> Option<Element> {
+    let wide = width_at(bytes, at)?
+    let sized = at + wide
+    let width = width_at(bytes, sized)?
+    let from = sized + width
+    let size = number(bytes[sized..from]) & ((1u64 << (7 * width)) - 1)
+    .Some(Element { id: number(bytes[at..sized]), from, to: from.saturating_add(size) })
+}
+
+priv fn children(bytes: [u8], from: u64, to: u64) -> Vec<Element> {
+    let out: Vec<Element> = []
+    let end = std.num.min(to, bytes.len())
+    let at = from
+    while at < end {
+        let .Some(each) = element_at(bytes[..end], at) else { break }
+        out.push(each)
+        at = each.to
+    }
+    out
+}
+
+priv fn value_of(bytes: [u8], e: Element) -> Option<u64> { if e.to > bytes.len() || e.to - e.from > 8 { .None } else { .Some(number(bytes[e.from..e.to])) } }
+
+priv fn child_value(bytes: [u8], parent: Element, id: u64) -> Option<u64> {
+    for each in children(bytes, parent.from, parent.to) { if each.id == id { return value_of(bytes, each) } }
+    .None
+}
+
+priv fn index_place(head: [u8]) -> Option<u64> {
+    let first = element_at(head, 0)?
+    let segment = element_at(head, first.to)?
+    if segment.id != SEGMENT { return .None }
+    for each in children(head, segment.from, segment.to) {
+        if each.id != SEEK_HEAD { continue }
+        for seek in children(head, each.from, each.to) {
+            if seek.id == SEEK && child_value(head, seek, SEEK_ID) == .Some(CUES) { return .Some(segment.from.saturating_add(child_value(head, seek, SEEK_POSITION)?)) }
+        }
+    }
+    .None
+}
+
+priv fn note(mut l: Listing, bytes: [u8], cue: Element, base: remux.TimeBase, picture_track: u64) {
+    let .Some(begin) = child_value(bytes, cue, CUE_TIME) else { return }
+    for each in children(bytes, cue.from, cue.to) {
+        if each.id != CUE_PLACE { continue }
+        let place = child_value(bytes, each, CUE_CLUSTER) ?? 0
+        let lasts = child_value(bytes, each, CUE_DURATION) ?? 0
+        if begin > u32.MAX.to_u64() || lasts > u32.MAX.to_u64() { continue }
+        let entry = Entry { from: base.seconds(begin.to_i64()), to: base.seconds((begin + lasts).to_i64()), place }
+        if lasts > 0 { l.lines.push(entry) } else if child_value(bytes, each, CUE_TRACK) == .Some(picture_track) { l.pictures.push(entry) }
+    }
+}
+
+priv fn by_start(a: Entry, b: Entry) -> Ordering { if a.from < b.from { .Less } else if a.from > b.from { .Greater } else { .Equal } }
+
+priv fn listing_in(index: [u8], base: remux.TimeBase, picture_track: u64, rate: f64) -> Listing {
+    let out = Listing { rate }
+    for each in children(index, 0, index.len()) { if each.id == CUE_POINT { note(mut out, index, each, base, picture_track) } }
+    out.pictures.sort_by { a, b => by_start(a, b) }
+    out.lines.sort_by { a, b => by_start(a, b) }
+    out
+}
+
+pub fn listing(base: remux.TimeBase, picture_track: u64, duration: f64) -> Listing needs { remux.Source } fails { remux.Source.Error } {
+    let size = remux.Source.size()?
+    let head = remux.Source.read(0, std.num.min(HEAD_BYTES, size))?
+    let at = index_place(head) ?? return Listing {}
+    if at >= size { return Listing {} }
+    let start = remux.Source.read(at, std.num.min(16, size - at))?
+    let index = element_at(start, 0) ?? return Listing {}
+    if index.id != CUES || index.to > size - at || index.to - index.from > MOST_INDEX_BYTES { return Listing {} }
+    let bytes = remux.Source.read(at + index.from, index.to - index.from)?
+    listing_in(bytes, base, picture_track, size.to_f64() / duration.max(1.0))
+}
+
+priv fn last_by(entries: Vec<Entry>, time: f64) -> Option<Entry> {
+    let next = std.slice.partition_point(entries, |entry| entry.from <= time)
+    if next == 0 { .None } else { .Some(entries[next - 1]) }
+}
+
+pub fn Listing.read_back(l: Listing, picture: f64) -> f64 {
+    let .Some(own) = last_by(l.pictures, picture) else { return 0.0 }
+    if l.rate <= 0.0 { return 0.0 }
+    let oldest = last_by(l.pictures, picture - LONGEST_LOOK_SECS) ?? Entry { from: 0.0, to: 0.0, place: 0 }
+    let place = own.place
+    let next = std.slice.partition_point(l.lines, |line| line.from <= picture)
+    while next > 0 {
+        next -= 1
+        let line = l.lines[next]
+        if line.from < oldest.from { break }
+        if line.to > picture && line.place >= oldest.place { place = std.num.min(place, line.place) }
+    }
+    (own.place - place).to_f64() / l.rate
+}

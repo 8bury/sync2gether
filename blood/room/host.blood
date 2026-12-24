@@ -133,7 +133,7 @@ pub fn Host.set_generation(mut h: Host, generation: u64) {
 
 pub fn Host.reset_buffer_latch(mut h: Host) { h.buffer.reset() }
 
-pub fn Host.use_keys(mut h: Host, move keys: Vec<f64>) { h.session.keys = move keys }
+pub fn Host.use_keys(mut h: Host, move keys: Vec<Key>) { h.session.keys = move keys }
 
 pub fn Host.begin_loading(mut h: Host, generation: u64, now: f64) {
     h.generation = generation

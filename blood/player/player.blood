@@ -1,7 +1,8 @@
 namespace player
 
 priv const PREPARED_WITHIN: f64 = 0.15
-priv const THERE_ALREADY: f64 = 0.03
+priv const A_LITTLE_BEFORE: f64 = 0.03
+priv const A_FRAME_AFTER: f64 = 0.05
 priv const LATE_MS: f64 = 80.0
 priv const STATUS_MS: f64 = 50.0
 priv const EVENT_NONE: i32 = 0
@@ -174,10 +175,12 @@ priv fn seek(mut p: Player, position: f64) -> bool needs { Mpv } {
     run(mut p, "seek", "${position}", "absolute+exact")
 }
 
+priv fn is_there(place: f64, position: f64) -> bool { place >= position - A_LITTLE_BEFORE && place <= position + A_FRAME_AFTER }
+
 priv fn prepare(mut p: Player, id: u64, position: f64) needs { Mpv } {
     if !run(mut p, "set", "pause", "yes") || !run(mut p, "set", "speed", "1") { return }
     let still = !is(p, c"seeking") && !is(p, c"paused-for-cache") && !is(p, c"eof-reached")
-    if still && (place(mut p) - position).abs() <= THERE_ALREADY {
+    if still && is_there(place(mut p), position) {
         p.prepared = .Some(id)
         p.news.push(desk.PlayerNews.Prepared { id })
         return

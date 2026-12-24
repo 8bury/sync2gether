@@ -154,6 +154,23 @@ test "a film that moved is asked for again and keeps the minute" {
     assert d.view.sittings.len() == 1 && d.view.sittings[0].files == ["/films/moved.mkv"]
 }
 
+test "a session whose files are all gone asks for the film that moved" {
+    let d = Desk.new(.En, 7)
+    d.use_sittings([sitting(3, "aurora.mkv", 4360.0)])
+    d.command(.ContinueSitting { id: 3, relay: RELAY })
+    d.filed(.Found { scan: last_search(d).0, wanted: .None, files: [] })
+    let (scan, source) = last_search(d)
+    assert source is .Moved(name) && name == "aurora.mkv"
+    assert d.view.choosing && d.view.role is .Local && d.view.error.is_none()
+    d.filed(.Found { scan, wanted: .None, files: [on_disk("aurora.mkv")] })
+    assert d.view.role is .Host && d.view.internet
+    load_film(mut d, "aurora.mkv")
+    d.player.clear()
+    plays(mut d, 0.0, false)
+    assert d.view.resumed_from == .Some(4360.0)
+    assert d.host.snapshot is .Some(state) && state.position == 4360.0
+}
+
 test "continuing a series keeps its order and its episode" {
     let d = Desk.new(.En, 7)
     d.use_sittings([Sitting { files: ["/films/e1.mkv", "/films/e2.mkv", "/films/e3.mkv"], at: 1, ..sitting(2, "e2.mkv", 300.0) }])

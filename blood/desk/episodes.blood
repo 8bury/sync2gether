@@ -93,8 +93,9 @@ pub fn Desk.reset_episodes(mut d: Desk) {
 pub fn Desk.found_episodes(mut d: Desk, scan: u64, wanted: Option<u64>, found: Vec<FoundFile>) {
     if scan != d.shelf.scan { return }
     d.shelf.picking = false
+    if d.planned_files(found) { return }
     if d.view.role is .Local && found.is_empty() { return d.stop_choosing() }
-    if d.planned_files(found) || found.is_empty() { return }
+    if found.is_empty() { return }
     d.view.error = .None
     match d.view.role {
         .Host => d.add_to_queue(found, 0),

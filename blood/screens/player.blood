@@ -54,6 +54,7 @@ priv fn player(a: App, mut v: ui.View<Msg>, wide: f32, high: f32) {
         v.key(.Char { ch: 102 }, ui.Mods {}, .Fullscreen)
         v.key(.Char { ch: 109 }, ui.Mods {}, .Mute)
         if !shown { v.key(.Tab, ui.Mods {}, .Stir(false)) }
+        if !shown { v.key(.Tab, ui.Mods { shift: true }, .Stir(false)) }
         for ch in [78u32, 110u32] { v.key(.Char { ch }, ui.Mods { shift: true }, .Step(true)) }
         for ch in [80u32, 112u32] { v.key(.Char { ch }, ui.Mods { shift: true }, .Step(false)) }
     }

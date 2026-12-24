@@ -381,6 +381,12 @@ test "tab brings back controls that faded and then moves between them" {
     assert b.a.controls
     assert b.has("Pause · Space")
     assert b.asked() == ""
+    b.wait(3100)
+    assert !b.a.controls
+    b.scene.input(mut b.a, .Key { key: .Tab, mods: ui.Mods { shift: true } })
+    b.paint()
+    assert b.a.controls
+    assert b.asked() == ""
 }
 
 test "player keys act on playback only when the room allows it" {

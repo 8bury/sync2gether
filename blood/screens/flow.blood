@@ -16,7 +16,9 @@ pub fn receives(v: desk.View) -> bool { v.role == desk.Role.Guest && v.stream.ac
 pub fn flow_line(t: words.Strings, v: desk.View) -> Option<str> {
     if !v.stream.active || v.stream.transfer_bps == 0 && v.stream.cached_bytes == 0 { return .None }
     let rate = format_bps(v.stream.transfer_bps)
-    if receives(v) { .Some(words.fill_two(t.room.receiving, percent(v.stream.cache_fraction()), rate)) } else { .Some(words.fill(t.room.sending, rate)) }
+    if !receives(v) { return .Some(words.fill(t.room.sending, rate)) }
+    let share = v.stream.cache_fraction()
+    if share < 1.0 { .Some(words.fill_two(t.room.receiving, percent(share), rate)) } else { .None }
 }
 
 pub fn cached_spans(v: desk.View) -> Vec<(f64, f64)> {

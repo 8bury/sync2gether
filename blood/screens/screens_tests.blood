@@ -715,6 +715,20 @@ test "the middle of the picture says what is being waited for" {
     assert centre(example(.EpisodeCountdown)) == Centre.Nothing
 }
 
+test "a film that arrived whole says nothing more about its speed" {
+    let t = words.Language.En.text()
+    let view = example(.Watching)
+    view.role = .Guest
+    view.stream.active = true
+    view.stream.is_sender = false
+    view.stream.transfer_bps = 8_000_000
+    view.stream.total_bytes = 1000
+    view.stream.cached_bytes = 500
+    assert flow_line(t, view) == .Some("50% received, at 8.0 Mbps")
+    view.stream.cached_bytes = 1000
+    assert flow_line(t, view) == .None
+}
+
 test "news about several people become one line" {
     let t = words.Language.PtBr.text()
     let news: Vec<desk.Headline> = []

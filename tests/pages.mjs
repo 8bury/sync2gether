@@ -162,7 +162,7 @@ async function scenario() {
     load(host);
     load(guest);
     const settled = () => host.view().ready && host.view().guest_ready && guest.view().matched && guest.view().ready && guest.view().host_ready
-      && !host.view().preparing && !guest.view().preparing;
+      && !host.view().preparing && !guest.view().preparing && guest.view().people.every((person) => person.mood === "here");
     await until("prontos", settled);
     snap(notes, "prontos", host, guest);
     const together = async (step) => {

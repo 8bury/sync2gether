@@ -457,6 +457,20 @@ test "the heartbeat only repeats a state when it is a second old" {
     assert states_to(changed, 1) == 1 && states_to(changed, 2) == 1
 }
 
+test "guests hear at once that the film of the host is ready" {
+    let h = Host.new(0.0, 0.0)
+    h.set_generation(1)
+    h.on_connected(1, "Ana", 0.0)
+    h.presence.media = host_film()
+    h.publish(10.0)
+    h.receive_message(1, .Presence(guest_presence(true)), 20.0, 20.0)
+    let _ = h.take_outputs()
+    h.player_status(playing(40.0, 0.0, true), 40.0)
+    assert h.take_outputs().any { o => o is .Send { to: 1, message: .State(state) } && state.host.ready }
+    h.player_status(playing(60.0, 0.0, true), 60.0)
+    assert states_to(h.take_outputs(), 1) == 0
+}
+
 test "every guest gets their own state and only theirs" {
     let h = ready_host(0.0, false)
     h.session.name = "Pedro"

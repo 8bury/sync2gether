@@ -50,6 +50,7 @@ pub struct Host {
     priv peer_left: bool
     pub pending_approval: Option<PendingApproval>
     pub episodes: EpisodeQueue
+    priv told_at_ease: bool = false
     priv outputs: Vec<HostOutput>
 }
 
@@ -360,6 +361,7 @@ priv fn state_due(seat: Seat, revision: u64, now: f64) -> bool {
 
 priv fn publish_to(mut h: Host, now: f64, throttled: bool) {
     h.refresh_presence(now)
+    h.told_at_ease = h.presence.at_ease()
     let state = h.session.snapshot(now)
     for i in 0..h.session.seats.len() {
         if !h.is_here(h.session.seats[i].id) { continue }
@@ -418,7 +420,7 @@ pub fn Host.progress(mut h: Host, now: f64) {
     let before = h.session.state.revision
     h.session.switching = h.episodes.is_switching()
     if h.session.advance(now) { h.outputs.push(.Notice(.StartTimeout)) }
-    if h.session.state.revision != before { h.publish(now) }
+    if h.session.state.revision != before || h.presence.at_ease() != h.told_at_ease { h.publish(now) }
     advance_episodes(mut h, now)
 }
 

@@ -9,11 +9,11 @@ pub const RETRY_STEPS_MS: [f64; 4] = [0.0, 500.0, 1_000.0, 2_000.0]
 pub const RETRY_EVERY_MS: f64 = 3_000.0
 priv const SPREAD_MS: u64 = 250
 
-pub fn retry_ms(step: u32, seed: str) -> f64 {
-    let base = if step.to_u64() < RETRY_STEPS_MS.len() { RETRY_STEPS_MS[step.to_u64()] } else { RETRY_EVERY_MS }
+pub fn next_try(last: f64, step: u32, seed: str, now: f64) -> f64 {
+    let gap = if step.to_u64() < RETRY_STEPS_MS.len() { RETRY_STEPS_MS[step.to_u64()] } else { RETRY_EVERY_MS }
     let hash: u64 = 0
     for i in 0..seed.len() { hash = (hash * 31 + seed.byte(i).to_u64()) & 0xffff_ffff }
-    base + (hash % SPREAD_MS).to_f64()
+    (last + gap).max(now) + (hash % SPREAD_MS).to_f64()
 }
 
 @derive(Copy, Eq, Show)

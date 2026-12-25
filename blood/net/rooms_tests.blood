@@ -92,7 +92,7 @@ priv fn snapshot() -> room.Snapshot {
 
 test "a connection attempt is abandoned at its deadline" {
     provide { std.sys.Host, peer.PeerName } {
-        assert DIAL_MS == 2_000.0
+        assert DIAL_MS == 5_000.0
         let socks = Sockets.new()?
         defer socks.close_all()
         let id = seat(mut socks, Wire.Absent, .Dialing, 1_999.0)

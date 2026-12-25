@@ -1,7 +1,7 @@
 namespace net
 
-priv const DIAL_MS: f64 = 2000.0
-priv const SECURE_MS: f64 = 5000.0
+priv const DIAL_MS: f64 = 5000.0
+priv const SECURE_MS: f64 = 10_000.0
 priv const RECV_CHUNK: u64 = 65_536
 priv const LISTENER: u64 = 0xffff_ffff
 priv const BELL: u64 = 0xffff_fffe

@@ -5,7 +5,7 @@ pub const CODE_LOCK_MS: f64 = 10_000.0
 pub const MAX_CODE_LOCK_MS: f64 = 300_000.0
 pub const KEEPALIVE_MS: f64 = 15_000.0
 pub const CONTROL_SILENCE_MS: f64 = 45_000.0
-pub const PROBE_MS: f64 = 3_000.0
+pub const PROBE_MS: f64 = 5_000.0
 pub const TAKEN_WAIT_MS: f64 = 30_000.0
 
 priv const MAX_PENDING_ACCEPTS: u64 = 8
@@ -103,6 +103,7 @@ pub struct HostLink {
     priv control_last_received: f64
     priv control_last_alive: f64
     priv retries: u32
+    priv tried_at: f64
     priv probe_since: Option<f64>
     priv taken_since: Option<f64>
     priv next_conn: u64
@@ -160,6 +161,7 @@ pub fn HostLink.new(name: str, move identity: Identity) -> HostLink needs { secu
         control_last_received: 0.0,
         control_last_alive: 0.0,
         retries: 0,
+        tried_at: 0.0,
         probe_since: .None,
         taken_since: .None,
         next_conn: 1,
@@ -298,8 +300,7 @@ priv fn control_reply(mut l: HostLink, reply: room.relay.Reply, now: f64, mut ev
             if now - since >= TAKEN_WAIT_MS { l.room = .None }
             l.control = .Closed
             l.commands.push(.CloseControl)
-            l.commands.push(.ConnectControl(now + retry_ms(l.retries, l.name)))
-            l.retries += 1
+            try_control(mut l, now)
         }
         .Outdated(_) => {
             end_all(mut l)
@@ -593,10 +594,13 @@ priv fn control_lost(mut l: HostLink, now: f64) {
     l.control = .Closed
     l.control_out.clear()
     l.commands.push(.CloseControl)
-    if !l.ended {
-        l.commands.push(.ConnectControl(now + retry_ms(l.retries, l.name)))
-        l.retries += 1
-    }
+    if !l.ended { try_control(mut l, now) }
+}
+
+priv fn try_control(mut l: HostLink, now: f64) {
+    l.tried_at = next_try(l.tried_at, l.retries, l.name, now)
+    l.retries += 1
+    l.commands.push(.ConnectControl(l.tried_at))
 }
 
 priv fn end_all(mut l: HostLink) {

@@ -244,7 +244,8 @@ test "control reconnect reclaims the room and handles taken" {
         assert l.control_closed(100.0) is .Some(.RelayOffline)
         let commands = l.take_commands()
         assert commands.len() == 2 && commands[0] is .CloseControl
-        assert commands[1] is .ConnectControl { at } && at == 100.0 + retry_ms(0, l.name)
+        let first = next_try(0.0, 0, l.name, 100.0)
+        assert commands[1] is .ConnectControl { at } && at == first
         l.control_open(1100.0)
         let sent = frames(l.take_control_output(), room.relay.MAX_CONTROL)
         let request = std.json.decode_bytes<room.relay.Request>(sent[0])?
@@ -253,7 +254,7 @@ test "control reconnect reclaims the room and handles taken" {
         assert l.room() is .Some(number) && number == "4821"
         let again = l.take_commands()
         assert again.len() == 2 && again[0] is .CloseControl
-        assert again[1] is .ConnectControl { at } && at == 1105.0 + retry_ms(1, l.name)
+        assert again[1] is .ConnectControl { at } && at == next_try(first, 1, l.name, 1105.0)
     }
 }
 
@@ -479,24 +480,26 @@ test "a full room says so to whoever arrives next" {
     }
 }
 
-test "retries start at once and settle three seconds apart" {
-    let first = retry_ms(0, "Ana")
-    let second = retry_ms(1, "Ana")
-    let third = retry_ms(2, "Ana")
-    let fourth = retry_ms(3, "Ana")
-    let fifth = retry_ms(4, "Ana")
-    assert first < 250.0
-    assert second == first + 500.0
-    assert third == second + 500.0
-    assert fourth == third + 1_000.0
-    assert fifth == fourth + 1_000.0
-    assert retry_ms(9, "Ana") == fifth
-    assert retry_ms(0, "Bruno") != first
+test "tries start at once and settle three seconds apart" {
+    let spread = next_try(0.0, 0, "Ana", 0.0)
+    assert spread < 250.0
+    assert next_try(0.0, 0, "Bruno", 0.0) != spread
+    let gaps: [f64; 6] = [0.0, 500.0, 1_000.0, 2_000.0, 3_000.0, 3_000.0]
+    for step in 0..gaps.len() { assert next_try(1_000.0, step.to_u32(), "Ana", 1_100.0) == (1_000.0 + gaps[step]).max(1_100.0) + spread }
+}
+
+test "a call that nobody answered is repeated without a pause" {
+    let l = guest()
+    l.retries = 9
+    l.tried_at = 20_000.0
+    assert l.retry_at(25_000.0) == next_try(25_000.0, 0, l.name, 25_000.0)
+    assert l.retry_at(l.tried_at + 100.0) >= 28_000.0
 }
 
 priv fn next_wait(mut l: GuestLink, now: f64) -> f64 {
+    let last = l.tried_at
     match guest_fail(mut l, .Away, now) {
-        .Retry { at } => at - now,
+        .Retry { at } => at - last,
         _ => 0.0,
     }
 }
@@ -506,15 +509,15 @@ test "a guest out of the room waits longer on every try" {
     l.key = .Some([1; 32])
     l.step = .Join
     let first = next_wait(mut l, 0.0)
-    let second = next_wait(mut l, 10.0)
-    let third = next_wait(mut l, 20.0)
-    let fourth = next_wait(mut l, 30.0)
-    let fifth = next_wait(mut l, 40.0)
+    let second = next_wait(mut l, l.tried_at + 10.0)
+    let third = next_wait(mut l, l.tried_at + 10.0)
+    let fourth = next_wait(mut l, l.tried_at + 10.0)
+    let fifth = next_wait(mut l, l.tried_at + 10.0)
     assert second == first + 500.0
     assert third == second + 500.0
     assert fourth == third + 1_000.0
     assert fifth == fourth + 1_000.0
-    assert next_wait(mut l, 50.0) == fifth
+    assert next_wait(mut l, l.tried_at + 10.0) == fifth
 }
 
 test "a guest that comes back retries fast again" {
@@ -528,7 +531,7 @@ test "a guest that comes back retries fast again" {
         exchange(mut p, 20.0)
         assert p.guest.retries == 0
         assert p.guest.closed(30.0) is .Some(.Lost)
-        assert p.guest.retry_at(30.0) == 30.0 + retry_ms(0, "Firefox")
+        assert p.guest.retry_at(30.0) == next_try(0.0, 0, "Firefox", 30.0)
         assert p.guest.retries == 1
         p.id = incoming(mut p.host, 2, 40.0)
         joined(mut p.guest, 40.0)

@@ -71,7 +71,9 @@ A digitação aceita maiúsculas, acentos e espaços no lugar dos hífens.
 
 - O convidado reconecta sozinho, sem pedir o código de novo: na hora, depois de 0,5, 1
   e 2 s, e então a cada 3 s, com até 250 ms de variação para que várias pessoas não
-  voltem juntas.
+  voltem juntas. A espera conta do começo de uma tentativa ao começo da outra. No app,
+  uma chamada que ninguém atende é largada depois de 5 s e repetida na hora, então
+  uma linha lenta tem tempo de responder e uma queda não atrasa a volta.
 - O anfitrião mantém uma conexão de controle com mensagens de vida a cada 15 s.
   Se ela cair, a sala fica reservada por 2 minutos e o anfitrião a retoma com o
   mesmo número.

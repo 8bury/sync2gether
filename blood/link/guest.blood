@@ -68,6 +68,7 @@ pub struct GuestLink {
     priv name: str
     priv key: Option<[u8; 32]>
     priv retries: u32
+    priv tried_at: f64
     priv reader: room.frame.Reader
     priv step: Step
     priv since: f64
@@ -85,6 +86,7 @@ pub fn GuestLink.new(move code: room.Code, name: str) -> GuestLink {
         name: room.device_name(name),
         key: .None,
         retries: 0,
+        tried_at: 0.0,
         reader: room.frame.Reader.new(),
         step: .Closed,
         since: 0.0,
@@ -109,9 +111,9 @@ pub fn GuestLink.resume_with(mut l: GuestLink, key: [u8; 32]) {
 pub fn GuestLink.is_open(l: GuestLink) -> bool { l.step is .Open(_) }
 
 pub fn GuestLink.retry_at(mut l: GuestLink, now: f64) -> f64 {
-    let at = now + retry_ms(l.retries, l.name)
+    l.tried_at = next_try(l.tried_at, l.retries, l.name, now)
     l.retries += 1
-    at
+    l.tried_at
 }
 
 pub fn GuestLink.is_active(l: GuestLink) -> bool { !(l.step is .Closed) }

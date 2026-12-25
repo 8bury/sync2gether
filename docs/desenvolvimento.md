@@ -71,7 +71,8 @@ mkdir -p .cache
 ```
 
 Para abrir qualquer janela sem mostrá-la nem roubar o foco, instale `sway` e use
-`bash scripts/headless.sh COMANDO`.
+`bash scripts/headless.sh COMANDO`. O comando roda sem acesso ao D-Bus, para que a janela de
+escolher arquivos não abra na sessão real; lá dentro o app diz que ela não abriu.
 
 Capturas de revisão e arquivos temporários ficam em `.cache/`, ignorada pelo Git.
 Para capturar telas da página do navegador com estados fictícios (somente em

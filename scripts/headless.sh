@@ -7,6 +7,8 @@
 # O comando recebe WAYLAND_DISPLAY e SWAYSOCK da sessão oculta (swaymsg e grim
 # funcionam nela) e HEADLESS_SESSION=1. DISPLAY e a instância do Hyprland são
 # removidos do ambiente. HEADLESS_SIZE muda a resolução (padrão 1920x1080).
+# O D-Bus aponta para um endereço que não existe: por ele, a janela de escolher
+# arquivos abriria na área de trabalho de verdade.
 set -euo pipefail
 (($#)) || { echo "Uso: $0 COMANDO [ARGS...]" >&2; exit 2; }
 command -v sway >/dev/null || {
@@ -58,5 +60,6 @@ status=0
 env -u DISPLAY -u WAYLAND_SOCKET -u HYPRLAND_INSTANCE_SIGNATURE \
   WAYLAND_DISPLAY="$wayland_display" SWAYSOCK="$swaysock" \
   XDG_SESSION_TYPE=wayland HEADLESS_SESSION=1 \
+  DBUS_SESSION_BUS_ADDRESS="unix:path=$dir/sem-dbus" \
   "$@" || status=$?
 exit "$status"

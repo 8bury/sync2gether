@@ -395,29 +395,28 @@ a linha do tempo da sala da diferença estimada entre os players, quando
 existem medições recentes. Esses valores não medem o instante físico em que
 cada monitor ou dispositivo de áudio apresentou o conteúdo.
 
-O protocolo agora é versão 6, incluindo nomes, progresso de verificação, estado
-de buffer (`buffering`, `waiting_buffer`), telemetria compacta de cache P2P
-(`stream_progress`, com intervalos em cache em permille de bytes) e negociação
-de streaming P2P direto por WebRTC (`WebStreamOffer`, `WebStreamAnswer`,
-`StreamStop`) dentro da sala, usada tanto para convidados no app de desktop
-quanto no navegador. O streaming só começa com um pedido do convidado, e uma
-oferta sem pedido é recusada. O app e a página fazem esse pedido sozinhos ao entrar, a
-não ser que a pessoa use o próprio arquivo; `stream_invite` na presença existe só para
-versões antigas, que ainda mostram um convite. `StreamStop` leva `ended` quando a pessoa parou de propósito;
-esse fim vale para qualquer identificador de sessão e não é seguido de
-reconexão, ao contrário das recusas e falhas de transporte. `web_host` e
-`web_stream` na presença indicam quando o anfitrião está no navegador e pronto
-para enviar por WebRTC.
+O protocolo agora é versão 6, incluindo nomes, progresso de verificação, estado de buffer
+(`buffering`, `waiting_buffer`), telemetria compacta de cache P2P (`stream_progress`, com
+intervalos em cache em permille de bytes) e negociação de streaming P2P direto por WebRTC
+(`WebStreamOffer`, `WebStreamAnswer`, `StreamStop`) dentro da sala, usada tanto para
+convidados no app de desktop quanto no navegador. O streaming só começa com um pedido do
+convidado, e uma oferta sem pedido é recusada. O app e a página fazem esse pedido sozinhos
+ao entrar, a não ser que a pessoa use o próprio arquivo; `stream_invite` na presença existe
+só para versões antigas, que ainda mostram um convite. `StreamStop` leva `ended` quando a
+pessoa parou de propósito; esse fim vale para qualquer identificador de sessão e não é
+seguido de reconexão, ao contrário das recusas e falhas de transporte. `web_host` e
+`web_stream` na presença indicam quando o anfitrião está no navegador e pronto para enviar
+por WebRTC.
 
-Salas na rede local recusam no handshake quem usa outro número de protocolo.
-Salas pela internet não comparam esse número. O streaming tem número próprio:
-cada lado anuncia `stream_version` na presença. Até a versão 0.11.0 quem recebia
-não confirmava o que chegava (`Ack`), e o anfitrião atual pararia de enviar. Quando
-o número é outro, o app e a página não pedem nem enviam o filme e dizem quem está com
-a versão antiga. Um pedido vindo dela recebe `StreamStop` com `ended`, mesmo com um
-identificador que o protocolo atual recusaria, para que ela continue na sala sem ficar
-esperando nem tentar de novo. Um valor que ela não conhece impediria a leitura da mensagem
-inteira e a faria reconectar sem parar; por isso o anfitrião troca `stranded` (quem está sem
-o filme) por `idle` na lista de pessoas que manda para ela. A sincronização com cópias próprias continua funcionando entre
-essas versões. A página é sempre servida na versão atual; uma aba aberta antes de uma
-atualização precisa ser recarregada.
+Salas na rede local recusam no handshake quem usa outro número de protocolo. Salas pela
+internet não comparam esse número. O streaming tem número próprio: cada lado anuncia
+`stream_version` na presença. Até a versão 0.11.0 quem recebia não confirmava o que chegava
+(`Ack`), e o anfitrião atual pararia de enviar. Quando o número é outro, o app e a página
+não pedem nem enviam o filme e dizem quem está com a versão antiga. Um pedido vindo dela
+recebe `StreamStop` com `ended`, mesmo com um identificador que o protocolo atual recusaria,
+para que ela continue na sala sem ficar esperando nem tentar de novo. Um valor que ela não
+conhece impediria a leitura da mensagem inteira e a faria reconectar sem parar; por isso o
+anfitrião troca `stranded` (quem está sem o filme) por `idle` na lista de pessoas que manda
+para ela. A sincronização com cópias próprias continua funcionando entre essas versões. A
+página é sempre servida na versão atual; uma aba aberta antes de uma atualização precisa ser
+recarregada.

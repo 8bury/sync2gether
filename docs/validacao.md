@@ -132,3 +132,53 @@ computador:
 Não foram testados: três ou mais apps na mesma sala, pessoas em casas diferentes, o limite de
 envio de uma conexão real com várias pessoas, Safari e celulares. **Continuar** no app e o
 arquivo que mudou de lugar têm só testes sem janela.
+
+## Streaming, saltos e quedas de conexão
+
+Validados em 24 e 25 de dezembro de 2026 em CachyOS (Wayland, sessão oculta, sem saída de
+áudio), com o app e a página de antes (0.11.0) como comparação. As conexões foram emuladas
+entre dois espaços de rede do Linux, com limite de velocidade, atraso, perda e fila; os tempos
+foram medidos nas imagens das duas telas, com um filme de 1080p e 9,6 Mbit/s.
+
+| Conexão entre dois apps | Início nas duas telas | Salto para longe |
+| --- | --- | --- |
+| 50 Mbit/s, 40 ms | 0,59 s, agora 0,42 s | 1,4 s, agora 0,8 s |
+| 14 Mbit/s, 60 ms, 0,1% de perda | cerca de 20 s, agora 0,58 s | 28 s, agora 1,6 s |
+| 30 Mbit/s, 80 ms, 1% de perda | mais de 24 s, agora 0,66 s | mais de 80 s, agora 1,7 s |
+| 50 Mbit/s, 200 ms | mais de 20 s, agora 1,13 s | mais de 80 s, agora 2,5 s |
+
+Também foram testados:
+
+- quedas de 3 s e de 10 s durante o filme, sem nenhuma parada, e relay fora do ar por 3 s e por
+  12 s;
+- conexão mais lenta que o filme (8 Mbit/s): as paradas ficam cada vez mais raras em vez de uma
+  a cada 20 s;
+- envio de uma pessoa entupido por outros programas (ida e volta de 2 a 3 s): com cópias
+  próprias, a sala fica pronta em 16 a 27 s e começa cerca de 10 s depois do clique, sem
+  parar, com as imagens a cerca de 1 s uma da outra;
+- três convidados no app em conexões de 100, 50 e 40 Mbit/s;
+- Firefox e Chrome como convidados e como anfitriões do app, e páginas entre si; como
+  convidados, também nas conexões piores;
+- nenhum caminho direto entre os dois lados (app com app, app com navegador, navegador com
+  navegador): o motivo aparece em até 20 s e **Tentar de novo** funciona quando o caminho volta;
+- convidado com o disco quase cheio;
+- pela internet, entre este computador e navegadores num servidor a 185 ms: início em 1,0 a
+  1,6 s, saltos em 1,2 a 1,9 s e cerca de 70 Mbit/s;
+- dois apps desta versão pelo relay publicado, que não mudou;
+- salas que misturam esta versão com a 0.11.0: com cópias próprias, o app nos dois sentidos
+  começa e salta junto, com as imagens a cerca de 0,03 s uma da outra; sem cópia, a pessoa
+  continua na sala e a tela diz quem precisa atualizar (página publicada com o app novo e app
+  antigo com a página nova);
+- filmes em que a primeira imagem vem depois do som ou com um trecho sem imagem;
+- filmes longos de 0,6 a 4,5 GB em H.264 e HEVC, com AC-3, E-AC-3 e AAC e várias legendas;
+- quadros fora de hora, uso de CPU e de GPU em janela, em tela cheia e com a janela escondida;
+- imagem do relay com HAProxy e pacote do Arch extraído e aberto, sem instalar.
+
+Limites conhecidos: o Chrome como anfitrião envia só 4 a 10 Mbit/s numa conexão de 14 Mbit/s
+com 0,1% de perda, e um salto para longe leva de 6 a 9 s; sem perda, envia 50 Mbit/s ou mais.
+Atrasos de um lado só não aparecem no relógio da sala, e as imagens ficam separadas por cerca
+de metade deles.
+
+Não foram testados: Safari e celulares, execução em Ubuntu desta versão, duas casas com seus
+próprios roteadores, as duas pessoas atrás do mesmo envio entupido, saída física de áudio e a
+página publicada, que ainda é a da versão anterior.

@@ -319,27 +319,29 @@ Testes:
   sincronia, pausa, salto, filme recebido, queda e volta de cada lado), e as regras das
   últimas sessões;
 - `tests/group.sh`: quatro páginas numa sala; em outra, arquivo próprio, arquivo diferente,
-  troca de filme, sala acabada e **Continuar** no minuto certo;
+  troca de filme, sala acabada e **Continuar** no minuto certo; na última, um filme cujo
+  primeiro trecho não pode ser preparado;
 - `tests/web.sh`: app como anfitrião de Firefox e Chrome reais, com um MKV sintético com
   duas faixas AC-3 e legendas SRT e ASS: conexão direta bloqueada e refeita com **Tentar de
   novo**, conversão, início em sincronia, legendas, salto,
   troca de áudio e filme inteiro baixado; depois várias páginas na mesma sala, uma fila de
   episódios e, no sentido contrário, uma sala aberta no navegador com o app assistindo.
 
+Nos dois últimos, qualquer erro lançado pela página reprova o teste.
+
 ## Validação
 
-Em CachyOS (Arch) e Ubuntu 24.04, com relay e anfitrião em localhost, os casos
-de navegador da versão em Rust (0.9.0) passaram no Firefox e no Chrome headless: a página
-entra pelo link, tira o código da barra de endereço, confere a cópia local ou
-recebe o filme por WebRTC (tanto MP4 direto quanto MKV com duas faixas AC-3 via
-MSE, incluindo busca para posição não carregada e troca de faixa de áudio),
-começa junto com o anfitrião e pausa quando ele pausa. A diferença medida pelo
-anfitrião ficou abaixo de 80 ms. Os testes usam reprodução sem som e autoplay
-liberado nas preferências do navegador de teste. Os quatro casos originais
-também passaram contra a página publicada em `https://sync2gether.pedrosales.dev`
-e o relay padrão (TLS na porta 7843 e WebSocket atrás de Traefik e Caddy), com
-anfitrião e navegador no mesmo computador.
+Em CachyOS (Arch), com relay e anfitrião no mesmo computador e o Firefox e o Chrome sem janela,
+`tests/page.sh`, `tests/web.sh` e `tests/group.sh` passam na versão em Blood: a página entra
+pelo link, tira o código da barra de endereço, confere a cópia local ou recebe o filme (MP4
+direto e MKV com duas faixas AC-3), começa junto, salta, troca de áudio e de episódio, e abre a
+sala como anfitriã para o app. Os testes usam reprodução sem som e autoplay liberado nas
+preferências do navegador de teste.
 
-Ainda não foram testados: Safari (desktop e iOS), navegadores de celular,
-redes reais com NAT entre os dois lados, filmes longos em MSE e a página atrás
-do proxy da Cloudflare.
+Em conexões emuladas e pela internet até um servidor a 185 ms, a página também recebeu e enviou
+um filme de 1080p sem parar; os números estão em
+[Streaming, saltos e quedas de conexão](validacao.md#streaming-saltos-e-quedas-de-conexão).
+A imagem do navegador fica em geral a cerca de 0,1 s ou menos da do anfitrião.
+
+Ainda não foram testados: Safari (desktop e iOS), navegadores de celular, duas casas com seus
+próprios roteadores e a página atrás do proxy da Cloudflare.

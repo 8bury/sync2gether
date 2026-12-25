@@ -498,7 +498,13 @@ static void emit_wrapped(UiText *t, Emit *em, SizedFont *f, SizedFont *fb, const
             }
             uint32_t end = i, next = i;
             if (i < n && brk != UINT32_MAX && brk > start) { end = brk; next = brk + 1; }
-            emit_range(t, em, f, fb, start, end, box_x, base);
+            float tw = 0.0f;
+            for (uint32_t k = start; k < end; k++) tw += t->shaped[k].adv;
+            float ox = box_x;
+            uint8_t al = tr->align & 0x03u;
+            if (al == 1 && tw < box_w) ox += (box_w - tw) * 0.5f;
+            else if (al == 2 && tw < box_w) ox += box_w - tw;
+            emit_range(t, em, f, fb, start, end, ox, base);
             lines++;
             base += pitch;
             start = next;

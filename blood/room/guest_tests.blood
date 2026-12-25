@@ -248,6 +248,70 @@ test "a pong only counts for a ping this guest sent" {
     assert g.clock.offset_ms == .Some(500.0)
 }
 
+priv fn asks(outputs: Vec<GuestOutput>) -> u64 { outputs.filter { o => o is .Send(.Ping(_)) }.len() }
+
+test "a line that brings no answers is not filled with questions" {
+    let g = loaded_guest(false)
+    for n in 0..25u64 { g.heartbeat(n.to_f64() * 200.0) }
+    let sent = g.take_outputs()
+    assert asks(sent) == 5
+    assert sent.len() == 10
+
+    let stalled = PlayerStatus { buffering: true, position: 10.0, cache_time: 10.0, ..healthy(4900.0) }
+    g.player_status(stalled, 4900.0)
+    assert g.take_outputs().any { o => o is .Send(.Presence(p)) && p.buffering }
+
+    g.receive_message(.Pong { sent_ms: 400.0, received_ms: 905.0, sent_host_ms: 905.0 }, 5000.0, 5000.0)
+    g.heartbeat(5000.0)
+    assert asks(g.take_outputs()) == 1
+}
+
+priv struct NarrowLine {
+    queue: Vec<f64> = []
+    free_at: f64 = 0.0
+    worst: f64 = 0.0
+}
+
+priv fn NarrowLine.push(mut l: NarrowLine, sent: f64, cost: f64, now: f64) {
+    l.free_at = l.free_at.max(now) + cost
+    l.worst = l.worst.max(l.free_at - now)
+    if sent >= 0.0 { l.queue.push(sent) }
+}
+
+test "a guest on a very narrow line gets its clock and keeps it" {
+    let g = loaded_guest(false)
+    g.clock = Clock.new()
+    let line = NarrowLine {}
+    let arrivals: Vec<f64> = []
+    let ready_at: Option<f64> = .None
+    let lost_it = false
+    for step in 0..6000u64 {
+        let now = step.to_f64() * 20.0
+        while !line.queue.is_empty() && arrivals[0] <= now {
+            let sent = line.queue[0]
+            let there = arrivals[0]
+            line.queue.drop_front(1)
+            arrivals.drop_front(1)
+            g.receive_message(.Pong { sent_ms: sent, received_ms: there + 505.0, sent_host_ms: there + 505.0 }, now, now)
+        }
+        if step % 10 == 0 { g.heartbeat(now) }
+        for output in g.take_outputs() {
+            if output is .Send(.Ping(sent)) {
+                line.push(sent, 60.0, now)
+                arrivals.push(line.free_at)
+            } else if output is .Send(_) {
+                line.push(-1.0, 340.0, now)
+            }
+        }
+        let ready = g.clock.ready(now)
+        if ready && ready_at.is_none() { ready_at = .Some(now) }
+        if !ready && ready_at.is_some() { lost_it = true }
+    }
+    assert (ready_at ?? std.f64.INFINITY) < 3000.0
+    assert !lost_it
+    assert line.worst < 1500.0
+}
+
 priv fn playing_state(revision: u64, position: f64, host_ms: f64) -> Snapshot {
     let s = Snapshot { position, paused: false, ..room_state(revision, host_ms) }
     s.host.clock_ready = true
@@ -461,7 +525,6 @@ test "a second blink right after the first one does not stop the film" {
     g.player_status(PlayerStatus { position: 11.0, paused: false, ..healthy(again) }, again)
     g.on_lost(again)
     g.on_connected(again + 100.0)
-    g.clock.sample(again + 200.0, again + 200.0, again + 200.0, again + 240.0)
     assert !g.clock.ready(again + 300.0)
     g.on_lost(again + 300.0)
     assert g.is_alone() && !stops(g.take_outputs())

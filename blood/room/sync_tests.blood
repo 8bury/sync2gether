@@ -55,7 +55,16 @@ test "clock keeps a bounded window of recent samples" {
     assert c.samples.len() == KEPT_SAMPLES
     c.sample(60_000.0, 60_000.0, 60_000.0, 60_010.0)
     assert c.samples.len() == 1
-    assert !c.ready(60_010.0)
+    assert c.ready(60_010.0)
+}
+
+test "a clock stays good while a clogged line holds the answers back" {
+    let c = Clock.new()
+    for n in 0..3u64 { exchange(mut c, n.to_f64() * 200.0, 1000.0, 20.0, 20.0) }
+    assert c.ready(50_000.0)
+    exchange(mut c, 50_000.0, 1000.0, 2_700.0, 20.0)
+    assert c.ready(52_720.0)
+    assert ((c.offset_ms ?? 0.0) - 1000.0).abs() < 1.0
 }
 
 test "clock uncertainty stays inside the bound that presence accepts" {

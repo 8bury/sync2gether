@@ -15,7 +15,7 @@ pub const EPISODE_PAGE: u64 = 16
 pub const MAX_EPISODE_NAME: u64 = 255
 pub const MAX_MSE_SEGMENTS: u32 = 100_000
 pub const MAX_MSE_SEGMENT_BYTES: u64 = 32 * 1024 * 1024
-pub const MAX_CLOCK_MS: f64 = 3000.0
+pub const MAX_CLOCK_MS: f64 = 5000.0
 pub const MAX_SDP: u64 = 12 * 1024
 pub const MOST_EXACT_IN_A_BROWSER: u64 = 9_007_199_254_740_991
 

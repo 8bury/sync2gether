@@ -1,6 +1,8 @@
 namespace room
 
 priv const MAX_PINGS: u64 = 16
+priv const MAX_UNANSWERED: u64 = 3
+priv const LONGEST_REST_MS: f64 = 2000.0
 priv const HOST_RESTART_MS: f64 = 5000.0
 priv const CANCEL_NOTICE_MS: f64 = 3000.0
 
@@ -221,9 +223,13 @@ pub fn Guest.request_episode(mut g: Guest, request: EpisodeControl, now: f64) ->
     supported
 }
 
+priv fn clogged(g: Guest, now: f64) -> bool {
+    g.pings.len() >= MAX_UNANSWERED && now - g.pings[g.pings.len() - 1] < LONGEST_REST_MS
+}
+
 pub fn Guest.heartbeat(mut g: Guest, now: f64) {
     alone_for_too_long(mut g, now)
-    if !g.connected { return }
+    if !g.connected || clogged(g, now) { return }
     announce(mut g, now)
     g.pings.push(now)
     if g.pings.len() > MAX_PINGS { g.pings.drop_front(g.pings.len() - MAX_PINGS) }
@@ -241,7 +247,7 @@ priv fn receive_state(mut g: Guest, move state: Snapshot, now: f64) {
 
 priv fn receive_pong(mut g: Guest, t1: f64, t2: f64, t3: f64, t4: f64, now: f64) {
     let .Some(index) = g.pings.find_index { sent => (sent - t1).abs() < 0.001 } else { return }
-    let _ = g.pings.try_remove(index)
+    g.pings.drop_front(index + 1)
     g.clock.sample(t1, t2, t3, t4)
     g.refresh_presence(now)
 }

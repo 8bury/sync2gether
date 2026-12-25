@@ -1,6 +1,6 @@
 namespace room
 
-pub const MAX_SAMPLE_AGE_MS: f64 = 10_000.0
+pub const MAX_SAMPLE_AGE_MS: f64 = 60_000.0
 pub const POST_START_MS: f64 = 2500.0
 pub const SETTLE_MS: f64 = 500.0
 pub const SEEK_INTERVAL_MS: f64 = 2000.0
@@ -13,6 +13,7 @@ pub const WEB_MAX_SPEED_DEVIATION: f64 = 0.05
 
 priv const APP_TUNE: Tune = Tune { gain: 0.12, limit: MAX_SPEED_DEVIATION, begin: 0.08, end: 0.035 }
 priv const WEB_TUNE: Tune = Tune { gain: 0.3, limit: WEB_MAX_SPEED_DEVIATION, begin: 0.06, end: 0.02 }
+priv const RECENT_MS: f64 = 10_000.0
 priv const KEPT_SAMPLES: u64 = 16
 priv const BEST_SAMPLES: u64 = 5
 priv const READY_SAMPLES: u64 = 3
@@ -36,6 +37,7 @@ pub struct Clock {
     priv samples: Vec<Sample> = []
     priv best: Vec<Sample> = []
     priv last_sample: f64 = 0.0
+    priv taken: u64 = 0
     priv identity: bool = false
 }
 
@@ -65,7 +67,7 @@ pub fn Clock.sample(mut c: Clock, t1: f64, t2: f64, t3: f64, t4: f64) {
     }
     c.samples.push(fresh)
     let stale: u64 = 0
-    while c.samples.len() - stale > KEPT_SAMPLES || t4 - c.samples[stale].at > MAX_SAMPLE_AGE_MS { stale += 1 }
+    while c.samples.len() - stale > KEPT_SAMPLES || t4 - c.samples[stale].at > RECENT_MS { stale += 1 }
     c.samples.drop_front(stale)
     c.best.push(fresh)
     c.best.sort_by { a, b => by_value(a.doubt(t4), b.doubt(t4)) }
@@ -85,10 +87,11 @@ pub fn Clock.sample(mut c: Clock, t1: f64, t2: f64, t3: f64, t4: f64) {
     c.rtt_high_ms = trips[(trips.len() * 9 + 9) / 10 - 1]
     c.uncertainty_ms = (c.best[0].doubt(t4) + spread).clamp(0.0, MAX_CLOCK_MS)
     c.last_sample = t4
+    c.taken += 1
 }
 
 pub fn Clock.ready(c: Clock, local_ms: f64) -> bool {
-    c.identity || (c.samples.len() >= READY_SAMPLES && local_ms - c.last_sample <= MAX_SAMPLE_AGE_MS)
+    c.identity || (c.taken >= READY_SAMPLES && local_ms - c.last_sample <= MAX_SAMPLE_AGE_MS)
 }
 
 pub fn Clock.host_now(c: Clock, local_ms: f64) -> Option<f64> {

@@ -244,7 +244,9 @@ A sincronização usa preparação confirmada e início agendado:
 2. Os players pausam, ajustam a posição e confirmam a preparação após
    o evento `playback-restart` do libmpv, com posição verificada.
 3. Para reproduzir, o anfitrião escolhe um instante futuro comum. A margem é
-   calculada a partir do atraso e da incerteza da conexão, entre 250 ms e 5 s.
+   calculada a partir do atraso e da incerteza da conexão, entre 250 ms e 5 s. Só
+   passa disso quando a ida e volta é maior que 2 s: a margem então cresce o
+   bastante para a confirmação do convidado chegar antes do prazo.
    O convidado anuncia em `rtt_ms` uma estimativa alta do atraso (percentil 90,
    pelo posto mais próximo, das amostras recentes de ping, que descarta um único
    pico isolado), e não o menor atraso, para que um uplink congestionado do
@@ -302,10 +304,14 @@ segundo de idade. Assim, as medidas feitas com a rede livre continuam valendo
 enquanto o filme é baixado, quando a fila atrasa só um dos sentidos e entortaria a
 estimativa. Uma amostra impossível de conciliar com as guardadas, como depois de um
 computador dormir, descarta todas e vale na hora. Três amostras recentes são
-necessárias antes de iniciar, e uma medição vale por 10 s: relógios
-monotônicos divergem menos de 0,1 ms por segundo, então uma retenção curta da
-rede não invalida a estimativa nem pausa o filme. A conexão é considerada
-perdida após 5 s sem receber nada do parceiro, que envia algo a cada 200 ms;
+necessárias antes de iniciar, e uma medição vale por 60 s: relógios
+monotônicos divergem menos de 0,1 ms por segundo, então uma retenção da
+rede não invalida a estimativa nem pausa o filme. Respostas que levam mais de 5 s
+não contam. O convidado pergunta a cada 200 ms, mas nunca deixa mais de três
+perguntas sem resposta: numa subida entupida, por exemplo por um backup, presenças e
+perguntas se acumulariam sem fim e as respostas chegariam velhas demais para valer.
+Enquanto espera, ele ainda manda algo a cada 2 s. A conexão é considerada
+perdida após 5 s sem receber nada do parceiro;
 só então o convidado tenta reconectar. O filme continua nos dois lados por até 15 s, e
 depois disso a sala segue a regra da seção anterior. Se a sala estava
 tocando (ou retomando), a sessão do anfitrião guarda a intenção de retomar por
@@ -377,7 +383,8 @@ reconexão. Quem trava avisa na hora, sem esperar a próxima presença. O anfitr
 pausa a sala por buffer de um dos lados depois que ele persiste por 350 ms, o que filtra
 uma oscilação sem atrasar um travamento real de forma perceptível.
 
-As presenças, com a posição de cada pessoa, são enviadas a cada 200 ms. O estado da sala
+As presenças, com a posição de cada pessoa, são enviadas a cada 200 ms junto com a
+pergunta do relógio, ou mais devagar quando as respostas demoram. O estado da sala
 é enviado imediatamente quando muda e repetido uma vez por segundo. A interface distingue o desvio contra
 a linha do tempo da sala da diferença estimada entre os players, quando
 existem medições recentes. Esses valores não medem o instante físico em que

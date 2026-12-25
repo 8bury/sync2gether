@@ -303,10 +303,24 @@ test "the start lead follows the announced round trip up to five seconds" {
     assert schedule_resume(mut fast, 10.0) == MIN_LEAD_MS
 
     let slow = ready_session()
-    slow.seats[0].presence.rtt_ms = 3000.0
+    slow.seats[0].presence.rtt_ms = 2000.0
+    slow.seats[0].presence.uncertainty_ms = 1000.0
     let _ = slow.apply(.Play, 0.0)
     assert schedule_resume(mut slow, 10.0) == MAX_LEAD_MS
     assert slow.armed(operation(slow), 1, 10.0 + MAX_LEAD_MS / 2.0 - 1.0)
+}
+
+test "however slow the line is there is time to confirm the start" {
+    let trips: [f64; 4] = [2_500.0, 3_000.0, 4_000.0, MAX_CLOCK_MS]
+    for rtt in trips {
+        let s = ready_session()
+        s.seats[0].presence.rtt_ms = rtt
+        s.seats[0].presence.uncertainty_ms = rtt / 2.0
+        let _ = s.apply(.Play, 0.0)
+        let lead = schedule_resume(mut s, 10.0)
+        assert lead <= rtt * 2.0 + ANSWER_SLACK_MS
+        assert s.armed(operation(s), 1, 10.0 + rtt + ANSWER_SLACK_MS * 0.8)
+    }
 }
 
 test "failed resumes retry with a growing lead before a hard pause" {

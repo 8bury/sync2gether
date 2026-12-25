@@ -42,23 +42,20 @@ nos dois idiomas, então pessoas com idiomas diferentes entram na mesma sala.
 
 ## Instalação
 
-As salas para mais de duas pessoas e as telas mostradas aqui chegam na 0.12.0, ainda não
-publicada. Na 0.11.0, a sala é para duas pessoas e o convite é um código.
-
 Há pacotes para **Arch Linux atualizado** e **Ubuntu 24.04**, em x86-64. No Windows e
-no macOS, [entre pelo navegador](docs/navegador.md) ou use a
-[0.9.0](https://github.com/8bury/sync2gether/releases/tag/v0.9.0), a última com
-instaladores para esses sistemas, que entra nas mesmas salas.
+no macOS, [entre pelo navegador](docs/navegador.md). A
+[0.9.0](https://github.com/8bury/sync2gether/releases/tag/v0.9.0) é a última com
+instaladores para esses sistemas, mas não troca o filme com a versão atual.
 
-As salas pela internet no relay padrão exigem a 0.4.0 ou mais nova nos dois PCs; o
-streaming entre dois apps exige a 0.9.0 ou mais nova.
+Use a mesma versão em todos os PCs. Para o filme ir de um computador para o outro, todos
+precisam da 0.12.0 ou mais nova; quem tem uma versão antiga é avisado na sala.
 
 Baixe o pacote e o arquivo `SHA256SUMS` em
 [Releases](https://github.com/8bury/sync2gether/releases) e instale:
 
 ```sh
-sudo pacman -U ./sync2gether-0.11.0-1-x86_64.pkg.tar.zst   # Arch Linux
-sudo apt install ./sync2gether_0.11.0_amd64.deb           # Ubuntu 24.04
+sudo pacman -U ./sync2gether-0.12.0-1-x86_64.pkg.tar.zst   # Arch Linux
+sudo apt install ./sync2gether_0.12.0_amd64.deb           # Ubuntu 24.04
 ```
 
 Os gerenciadores instalam as dependências, incluindo libmpv. O app
@@ -152,6 +149,7 @@ Para explorar a interface com dados fictícios, sem carregar filmes ou abrir soc
 | [Diagnóstico](docs/diagnostico.md) | Logs e pilhas das threads com GDB |
 | [Empacotamento e Release](docs/empacotamento.md) | Pacotes para Arch Linux e Ubuntu e imagens do servidor |
 | [Histórico de validação](docs/validacao.md) | Ambientes e cenários testados nas revisões anteriores |
+| [Notas da versão 0.12.0](docs/releases/v0.12.0.md) | Salas para oito pessoas, telas novas e streaming rápido em conexões ruins |
 | [Notas da versão 0.11.0](docs/releases/v0.11.0.md) | Fila de episódios e som convertido sem falhas |
 | [Notas da versão 0.10.0](docs/releases/v0.10.0.md) | Primeira versão em Blood, só para Linux |
 | [Notas da versão 0.9.0](docs/releases/v0.9.0.md) | Streaming por WebRTC entre apps, fluxos unificados de sala e remux pelo ffmpeg |

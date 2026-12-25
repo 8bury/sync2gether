@@ -29,6 +29,7 @@ priv fn subtitle_fault(fault: FileFault, move text: words.Errors) -> str {
         .NotRegular => text.not_regular_file,
         .TooLarge => text.subtitle_too_large,
         .BadSubtitle => text.subtitle_invalid,
+        .NoChooser => text.no_chooser,
     }
 }
 

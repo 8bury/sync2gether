@@ -175,8 +175,9 @@ pub fn Desk.filed(mut d: Desk, news: FileNews) {
     match news {
         .Identified { file, .. } => finish(mut d, opening, file),
         .Unchanged { .. } => if d.shelf.identified(opening) is .Some(file) { finish(mut d, opening, file) } else { restore(mut d) },
-        .Unidentified { .. } => {
-            d.view.error = .Some(d.text().errors.verify_failed)
+        .Unidentified { fault, .. } => {
+            let text = d.text().errors
+            d.view.error = .Some(if fault == .NoChooser { text.no_chooser } else { text.verify_failed })
             restore(mut d)
             if opening is .Some(key) { d.opening_failed(key) }
         },

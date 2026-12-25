@@ -14,12 +14,9 @@ pub struct Places {
 
 priv const NEVER: u64 = 18_446_744_073_709_551_615
 
-priv fn chosen(path: Option<str>, title: str, wanted: dialog.Wanted, turn: u64) -> Option<str> needs { dialog.Portal } {
-    if path is .Some(given) { return .Some(given.clone()) }
-    match dialog.choose(title, wanted, turn) {
-        .Picked(picked) => .Some(picked[0].clone()),
-        _ => .None,
-    }
+priv fn chosen(path: Option<str>, title: str, wanted: dialog.Wanted, turn: u64) -> dialog.Choice needs { dialog.Portal } {
+    if path is .Some(given) { return .Picked([given.clone()]) }
+    dialog.choose(title, wanted, turn)
 }
 
 pub fn dismiss(cancelled: std.sync.Atomic<u64>, turn: u64) needs { dialog.Portal } {
@@ -33,7 +30,11 @@ priv fn open_film(path: Option<str>, turn: u64, known: Option<desk.Stamp>, langu
     if gone { return }
     let picked = chosen(path, text.errors.pick_title, .Film, turn)
     if cancelled.load(.Acquire) >= turn { return }
-    let .Some(film) = picked else { return say(.NothingPicked { generation: turn }) }
+    let film = match picked {
+        .Picked(paths) => paths[0].clone(),
+        .Closed => return say(.NothingPicked { generation: turn }),
+        .Unavailable => return say(.Unidentified { generation: turn, fault: .NoChooser }),
+    }
     say(.Selected { generation: turn, name: display_name(film, text.errors.local_file) })
     if known.is_some() && stamp_of(film) == known { return say(.Unchanged { generation: turn }) }
     let last: Option<u64> = .None
@@ -60,7 +61,11 @@ priv fn open_film(path: Option<str>, turn: u64, known: Option<desk.Stamp>, langu
 }
 
 priv fn open_subtitle(path: Option<str>, id: u64, text: words.Strings, say: |desk.FileNews| -> ()) needs { dialog.Portal, std.sys.Fs } {
-    let .Some(picked) = chosen(path, text.errors.pick_subtitle_title, .Subtitle, NEVER) else { return say(.NoSubtitle { id }) }
+    let picked = match chosen(path, text.errors.pick_subtitle_title, .Subtitle, NEVER) {
+        .Picked(paths) => paths[0].clone(),
+        .Closed => return say(.NoSubtitle { id }),
+        .Unavailable => return say(.BadSubtitle { id, fault: .NoChooser }),
+    }
     match (try subtitle(picked, id, text.errors.local_file)) {
         .Ok(file) => say(.Subtitle { id, file }),
         .Err(Trouble { fault }) => say(.BadSubtitle { id, fault }),
@@ -81,7 +86,11 @@ priv fn find_episodes(scan: u64, source: desk.EpisodeSource, language: words.Lan
             dialog.choose(name, .Video, NEVER)
         },
     }
-    let .Picked(paths) = picked else { return say(.Found { scan, wanted, files: [] }) }
+    let paths = match picked {
+        .Picked(some) => some.clone(),
+        .Closed => return say(.Found { scan, wanted, files: [] }),
+        .Unavailable => return say(.NotFound { scan, fault: .NoChooser }),
+    }
     let files = find(paths, language)
     if files.is_empty() && !paths.is_empty() {
         return say(.NotFound { scan, fault: if all_folders(paths) { .NoVideosInFolder } else { .NoReadableVideos } })

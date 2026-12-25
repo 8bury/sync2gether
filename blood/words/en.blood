@@ -320,6 +320,7 @@ pub const EN: Strings = Strings {
         subtitle_read_failed: "Couldn't read the subtitle file.",
         pick_episodes_title: "Choose the episodes",
         pick_folder_title: "Choose the series folder",
+        no_chooser: "The window to choose files could not open. Install xdg-desktop-portal-gtk, or start sync2gether with --file and the path of the movie.",
         no_videos_in_folder: "No videos found in that folder.",
         no_readable_videos: "Couldn't read the chosen files.",
         episodes_full: "The list holds up to 200 episodes; the extra ones were left out.",

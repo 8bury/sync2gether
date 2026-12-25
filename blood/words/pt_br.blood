@@ -320,6 +320,7 @@ pub const PT_BR: Strings = Strings {
         subtitle_read_failed: "Não foi possível ler o arquivo de legenda.",
         pick_episodes_title: "Escolher os episódios",
         pick_folder_title: "Escolher a pasta da série",
+        no_chooser: "A janela para escolher arquivos não abriu. Instale o xdg-desktop-portal-gtk ou abra o sync2gether com --file e o caminho do filme.",
         no_videos_in_folder: "Nenhum vídeo encontrado nessa pasta.",
         no_readable_videos: "Não foi possível ler os arquivos escolhidos.",
         episodes_full: "A lista aceita até 200 episódios; os outros ficaram de fora.",

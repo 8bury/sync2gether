@@ -117,6 +117,7 @@ pub fn Desk.no_episodes(mut d: Desk, scan: u64, fault: ScanFault) {
     d.view.error = .Some(match fault {
         .NoVideosInFolder => text.no_videos_in_folder,
         .NoReadableVideos => text.no_readable_videos,
+        .NoChooser => text.no_chooser,
     })
 }
 

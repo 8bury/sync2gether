@@ -347,10 +347,10 @@ pub enum FileJob {
 }
 
 @derive(Copy, Eq)
-pub enum FileFault { Unreadable, NotRegular, Changed, TooLarge, BadSubtitle }
+pub enum FileFault { Unreadable, NotRegular, Changed, TooLarge, BadSubtitle, NoChooser }
 
 @derive(Copy, Eq)
-pub enum ScanFault { NoVideosInFolder, NoReadableVideos }
+pub enum ScanFault { NoVideosInFolder, NoReadableVideos, NoChooser }
 
 pub struct Identified {
     pub path: str

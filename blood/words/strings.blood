@@ -353,6 +353,7 @@ pub struct Errors {
     pub subtitle_read_failed: str
     pub pick_episodes_title: str
     pub pick_folder_title: str
+    pub no_chooser: str
     pub no_videos_in_folder: str
     pub no_readable_videos: str
     pub episodes_full: str

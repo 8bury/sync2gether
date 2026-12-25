@@ -149,6 +149,25 @@ test "cancelling restores the loaded file and ignores late events" {
     assert d.player.is_empty()
 }
 
+test "a system that cannot show the file window is explained" {
+    let why = Desk.new(.En, 7).text().errors.no_chooser
+    let film = opening(true)
+    film.filed(.Unidentified { generation: 5, fault: .NoChooser })
+    assert film.view.error == .Some(why.clone()) && film.view.watching && !film.view.loading
+
+    let caption = Desk.new(.En, 7)
+    caption.view.role = .Host
+    caption.share_subtitle(.None)
+    caption.filed(.BadSubtitle { id: caption.subtitle_id, fault: .NoChooser })
+    assert caption.view.error == .Some(why.clone())
+
+    let folder = Desk.new(.En, 7)
+    folder.view.role = .Host
+    folder.find_episodes(.Folder)
+    folder.filed(.NotFound { scan: folder.shelf.scan, fault: .NoChooser })
+    assert folder.view.error == .Some(why)
+}
+
 test "a film that was not replaced keeps playing" {
     let closed = opening(true)
     closed.filed(.NothingPicked { generation: 5 })

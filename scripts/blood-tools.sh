@@ -2,6 +2,7 @@
 # Põe no PATH o Blood fixado e, com "app", o wgpu-native e o libdatachannel, que é
 # compilado aqui com o controle de velocidade de blood/rtc/steady.patch.
 # Baixa para .cache/blood-tools o que faltar, sempre conferindo o conteúdo.
+[[ -n ${BASH_VERSION:-} ]] || { echo 'Carregue scripts/blood-tools.sh pelo bash' >&2; return 1; }
 blood_version=0.0.20
 wgpu_version=v29.0.1.1
 datachannel_version=v0.24.5

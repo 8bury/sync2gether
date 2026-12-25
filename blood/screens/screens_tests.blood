@@ -668,6 +668,25 @@ test "why a movie did not arrive is said once" {
     assert shown(b).contains("The movie stopped arriving")
 }
 
+test "somebody with an old version is told apart, and what to do is said" {
+    let t = words.Language.En.text()
+    let b = Bench.new()
+    let view = example(.EpisodeMissing)
+    view.episodes = .None
+    b.adopt(view.clone())
+    assert !shown(b).contains("old version")
+    view.peer_outdated = true
+    b.adopt(view)
+    assert shown(b).contains("has an old version of sync2gether and cannot send the movie here")
+    assert b.click(t.lobby.choose_copy)
+    assert b.asked() == "open"
+    let hosting = example(.Ready)
+    hosting.role = .Host
+    hosting.peer_outdated = true
+    b.adopt(hosting)
+    assert shown(b).contains("To receive the movie from here, they need to update the app or reload the page")
+}
+
 test "a movie that nobody is sending can be asked for" {
     let b = Bench.new()
     let view = example(.EpisodeMissing)

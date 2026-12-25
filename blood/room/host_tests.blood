@@ -265,11 +265,22 @@ test "an older desktop guest is outdated only after announcing itself" {
     let h = Host.new(0.0, 0.0)
     assert h.presence.can_negotiate_stream()
     h.on_connected(1, "Ana", 0.0)
+    h.presence.media = .Some(Media { hash: std.text.repeat("b", 64), bytes: 2048 })
     assert !h.guest_outdated()
     h.receive_message(1, .Presence(guest_presence(false)), 10.0, 10.0)
     assert h.guest_outdated()
+    h.presence.media = host_film()
+    assert !h.guest_outdated()
+    h.presence.media = .None
+    assert !h.guest_outdated()
+    h.presence.media = .Some(Media { hash: std.text.repeat("b", 64), bytes: 2048 })
     h.receive_message(1, .StreamRequest, 20.0, 20.0)
-    assert h.is_connected()
+    let _ = h.take_outputs()
+    let id: u64 = 0xffff_ffff_ffff_fff0
+    h.receive_message(1, .WebStreamOffer(WebStreamOffer { id, sdp: "v=0" }), 20.0, 20.0)
+    let answers = h.take_outputs()
+    assert h.is_connected() && !answers.any { o => o is .Disconnect(_) | .WebStreamOffer { .. } }
+    assert answers.any { o => o is .Send { message: .StreamStop { id: stopped, ended }, .. } && stopped == id && ended }
     h.receive_message(1, .Presence(guest_presence(true)), 10.0, 10.0)
     assert h.guest_outdated()
     h.receive_message(1, .Presence(Presence { stream_version: STREAM_VERSION, ..guest_presence(false) }), 10.0, 10.0)
@@ -281,6 +292,7 @@ test "an older desktop guest is outdated only after announcing itself" {
 
 test "subtitles only go to guests that take them and web streams to both" {
     let h = ready_host(0.0, false)
+    h.receive_message(1, .Presence(Presence { stream_version: STREAM_VERSION, ..guest_presence(false) }), 50.0, 50.0)
     let sdp = "v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\na=fingerprint:sha-256 AA:BB\r\n"
     let chunk = SubtitleChunk { id: 1, name: "sub.vtt", index: 0, total: 1, data: "WEBVTT\n" }
     assert !h.guest_is_web(1)
@@ -303,13 +315,13 @@ test "subtitles only go to guests that take them and web streams to both" {
     assert h.take_outputs().any { o => o is .WebGuestJoined(_) }
     h.receive_message(1, .Presence(Presence.empty()), 130.0, 130.0)
 
-    h.receive_message(1, .Presence(guest_presence(true)), 150.0, 150.0)
+    h.receive_message(1, .Presence(Presence { stream_version: STREAM_VERSION, ..guest_presence(true) }), 150.0, 150.0)
     assert h.guest_is_web(1)
     assert h.take_outputs().any { o => o is .WebGuestJoined(_) }
     assert h.can_send(1, .SubtitleChunk(move chunk))
     assert h.can_send(1, .SubtitleClear)
     assert h.can_send(1, .SubtitleFailed(0))
-    h.receive_message(1, .Presence(guest_presence(true)), 200.0, 200.0)
+    h.receive_message(1, .Presence(Presence { stream_version: STREAM_VERSION, ..guest_presence(true) }), 200.0, 200.0)
     assert !h.take_outputs().any({ o => o is .WebGuestJoined(_) })
     h.receive_message(1, .SubtitleRequest(2), 210.0, 210.0)
     h.receive_message(1, .WebStreamOffer(WebStreamOffer { id: 8, sdp: move sdp }), 220.0, 220.0)

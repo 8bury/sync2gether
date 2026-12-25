@@ -922,6 +922,23 @@ test "each page that streams from the host is served on its own" {
     }
 }
 
+test "a page from before the last update is told no and stays in the room" {
+    provide { secure.Sodium } {
+        let p = party()?
+        p.host.set_stream_capability(true, true, p.now)
+        p.guest.core.presence.stream_version = 0
+        steps(mut p, 50)
+        assert !p.host.view().guest_outdated
+        let _ = p.guest.set_media(.None, .None)
+        steps(mut p, 50)
+        assert p.host.view().guest_outdated
+        p.guest.link.send(room.Message.WebStreamOffer(room.WebStreamOffer { id: 0xffff_ffff_ffff_fff0, sdp: SDP }))?
+        steps(mut p, 200)
+        assert p.seen.offers.is_empty()
+        assert p.host.view().connected && p.guest.view().connected
+    }
+}
+
 test "a stream is offered, answered and stopped" {
     provide { secure.Sodium } {
         let p = party()?

@@ -84,7 +84,7 @@ pub fn Guest.take_outputs(mut g: Guest) -> Vec<GuestOutput> { std.mem.take(mut g
 
 pub fn Guest.host_outdated(g: Guest) -> bool {
     match g.snapshot {
-        .Some(state) => !g.presence.web_guest && !state.host.can_negotiate_stream(),
+        .Some(state) => !state.host.can_negotiate_stream(),
         .None => false,
     }
 }

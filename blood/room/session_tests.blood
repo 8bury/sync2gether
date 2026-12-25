@@ -864,6 +864,21 @@ test "someone who stays without the film is told apart, and the others hear it o
     assert mood_of(s, 2) != .Stranded
 }
 
+test "a guest with an old version only gets the moods it can read" {
+    let s = group(["Bia"])
+    start_group(mut s, 10.0)
+    s.seats[0].presence.stream_version = STREAM_VERSION
+    s.seats[1].presence = Presence { clock_ready: true, ..Presence.empty() }
+    let _ = s.advance(1_000.0)
+    let _ = s.advance(1_000.0 + STRANDED_MS)
+    assert mood_of(s, 2) == .Stranded
+    let common = s.snapshot(5_000.0)
+    let .Some(current) = s.snapshot_for(common, 0).crowd else { assert false }
+    let .Some(old) = s.snapshot_for(common, 1).crowd else { assert false }
+    assert current.people.map({ p => p.mood }) == [.Here, .Here, .Stranded]
+    assert old.people.map({ p => p.mood }) == [.Here, .Here, .Idle]
+}
+
 test "nobody is without the film while there is none to have" {
     let s = group(["Bia"])
     s.state.host = Presence.empty()

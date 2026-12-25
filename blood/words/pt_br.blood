@@ -130,7 +130,8 @@ pub const PT_BR: Strings = Strings {
         different: "Esse arquivo não é igual ao de {}.",
         slow_link: "A sua conexão é mais lenta que este filme. Esperar uns {} min evita pausas.",
         cannot_receive: "O filme não chegou até aqui",
-        outdated: "{} está com uma versão antiga do sync2gether e não recebe o filme daqui. Essa pessoa precisa atualizar o app ou usar a cópia que já tem.",
+        outdated: "{} está com uma versão antiga do sync2gether. Para receber o filme daqui, precisa atualizar o app ou recarregar a página.",
+        host_outdated: "{} está com uma versão antiga do sync2gether e não envia o filme para cá. Peça para atualizar o app ou abra a sua cópia.",
         addresses_seen: "Quem está na sala consegue ver o IP dos outros.",
     },
     ending: Ending {

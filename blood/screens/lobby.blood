@@ -41,6 +41,7 @@ priv fn guest_waits(strings: words.Strings, v: desk.View) -> Option<Readiness> {
     if v.stream.active || (v.can_stream && !v.stream_given_up) { return .Some(state(t.opening, .Busy, .Wait)) }
     if v.verified { return .Some(state(words.fill(t.different, host_name(strings, v)), .Warning, .ChooseCopy)) }
     if v.can_stream { return .Some(state(strings.player.film_stopped, .Warning, .Retry)) }
+    if v.peer_outdated { return .Some(state(words.fill(t.host_outdated, host_name(strings, v)), .Warning, .ChooseCopy)) }
     .Some(state(t.needs_file, .Muted, .ChooseCopy))
 }
 

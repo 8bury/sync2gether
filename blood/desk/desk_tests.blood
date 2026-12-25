@@ -202,7 +202,7 @@ priv fn visit(mut d: Desk, who: u64, name: str, move presence: room.Presence) {
     d.heard(.Message { who, message: .Presence(presence), at: d.now })
 }
 
-priv fn described(file: str) -> room.Presence { room.Presence { file_name: .Some(file.clone()), loading: true, ..room.Presence.empty() } }
+priv fn described(file: str) -> room.Presence { room.Presence { file_name: .Some(file.clone()), loading: true, stream_version: room.STREAM_VERSION, ..room.Presence.empty() } }
 
 priv fn hosting(people: u64) -> Desk {
     let d = with_film()

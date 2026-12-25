@@ -657,6 +657,15 @@ pub fn Session.people(s: Session) -> Vec<Person> {
 
 priv fn Session.crowd(s: Session, you: u64) -> Crowd { Crowd { people: s.people(), you, paused_who: s.paused_who } }
 
+priv fn Session.crowd_for(s: Session, seat: Seat) -> Crowd {
+    let crowd = s.crowd(seat.id)
+    if seat.presence.can_negotiate_stream() { return crowd }
+    for i in 0..crowd.people.len() {
+        if crowd.people[i].mood == .Stranded { crowd.people[i].mood = .Idle }
+    }
+    crowd
+}
+
 pub fn Session.snapshot(s: Session, now: f64) -> Snapshot {
     let state = s.state.clone()
     state.position = s.position(now)
@@ -669,7 +678,7 @@ pub fn Session.snapshot(s: Session, now: f64) -> Snapshot {
 pub fn Session.snapshot_for(s: Session, common: Snapshot, i: u64) -> Snapshot {
     let state = common.clone()
     state.guest = s.seats[i].presence.clone()
-    state.crowd = .Some(s.crowd(s.seats[i].id))
+    state.crowd = .Some(s.crowd_for(s.seats[i]))
     let shown = std.mem.take(mut state.guest.stream_progress)
     if move shown is .Some(progress) {
         progress.cached_ranges = []

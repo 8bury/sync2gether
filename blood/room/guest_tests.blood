@@ -60,8 +60,10 @@ test "an older host is detected and its stream offer is refused at once" {
     assert !desktop.host_outdated()
 
     let browser = Guest.new(true)
-    browser.receive_message(.State(room_state(1, 20.0)), 20.0, 20.0)
+    browser.on_connected(0.0)
     assert !browser.host_outdated()
+    browser.receive_message(.State(room_state(1, 20.0)), 20.0, 20.0)
+    assert browser.host_outdated()
 }
 
 test "a player error keeps the guest blocked until the player is healthy" {

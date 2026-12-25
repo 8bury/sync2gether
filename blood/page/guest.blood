@@ -24,6 +24,7 @@ pub struct GuestView {
     pub host_ended: bool = false
     pub host_web_stream: bool = false
     pub host_web_remux: bool = false
+    pub host_outdated: bool = false
     pub stream_invite: bool = false
     pub host_position: Option<f64> = .None
     pub guest_media: Option<room.Media>
@@ -250,7 +251,7 @@ pub fn Guest.stream_offer(mut g: Guest, id: u64, sdp: str, now: f64) -> bool nee
     g.now = now
     let offer = room.WebStreamOffer { id, sdp: sdp.clone() }
     let film: Option<room.Media> = match g.core.snapshot {
-        .Some(state) if state.host.web_stream => state.host.media.clone(),
+        .Some(state) if state.host.web_stream && state.host.can_negotiate_stream() => state.host.media.clone(),
         _ => .None,
     }
     if film.is_none() || !g.core.is_connected() || !offer.valid() { return false }
@@ -488,7 +489,8 @@ pub fn Guest.view(g: Guest) -> GuestView {
     view.host_buffering = host.buffering
     view.host_blocked = host.blocked
     view.host_ended = host.ended
-    view.host_web_stream = host.web_stream
+    view.host_outdated = g.core.host_outdated()
+    view.host_web_stream = host.web_stream && !view.host_outdated
     view.host_web_remux = host.web_remux
     view.stream_invite = host.stream_invite
     view.matched = g.core.has_the_film()

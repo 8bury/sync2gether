@@ -130,7 +130,8 @@ pub const EN: Strings = Strings {
         different: "That file is not the same as the one {} has.",
         slow_link: "Your connection is slower than this movie. Waiting about {} min avoids pauses.",
         cannot_receive: "The movie did not reach you",
-        outdated: "{} has an old version of sync2gether that cannot receive the movie from here. That person needs to update the app or use the copy they already have.",
+        outdated: "{} has an old version of sync2gether. To receive the movie from here, they need to update the app or reload the page.",
+        host_outdated: "{} has an old version of sync2gether and cannot send the movie here. Ask them to update the app, or open your own copy.",
         addresses_seen: "People in the room can see each other's IP address.",
     },
     ending: Ending {

@@ -155,6 +155,7 @@ pub struct Lobby {
     pub slow_link: str
     pub cannot_receive: str
     pub outdated: str
+    pub host_outdated: str
     pub addresses_seen: str
 }
 

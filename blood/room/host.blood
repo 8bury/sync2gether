@@ -109,7 +109,9 @@ pub fn Host.closest_guest(h: Host) -> Presence {
 }
 
 pub fn Host.guest_outdated(h: Host) -> bool {
-    h.session.seats.any { seat => seat.announced && !seat.presence.can_negotiate_stream() }
+    h.presence.media is .Some(film) && h.session.seats.any { seat =>
+        seat.announced && !seat.presence.can_negotiate_stream() && seat.presence.media != .Some(film.clone())
+    }
 }
 
 pub fn Host.guest_lacks_episodes(h: Host) -> bool { h.session.seats.any { seat => seat.announced && !seat.presence.episodes } }
@@ -252,6 +254,7 @@ pub fn Host.receive_message(mut h: Host, who: u64, move message: Message, receiv
             host_send(mut h, who, .Pong { sent_ms, received_ms, sent_host_ms: now })
         }
         .StreamRequest => {}
+        .WebStreamOffer(offer) if !h.guest(who).can_negotiate_stream() => host_send(mut h, who, .StreamStop { id: offer.id, ended: true }),
         .WebStreamOffer(offer) if offer.valid() => h.outputs.push(.WebStreamOffer { who, offer: move offer }),
         .SubtitleRequest(track) => {
             if h.guest_is_web(who) { h.outputs.push(.SubtitleRequest { who, track }) }

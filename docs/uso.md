@@ -52,8 +52,8 @@ segundos a tela explica o motivo e oferece **Tentar de novo**; ter o próprio ar
 funciona. Quem abriu a sala vê o aviso **Ana está sem o filme** e pode começar mesmo assim.
 Detalhes em [Salas pela internet e relay](relay.md).
 
-Quando alguém usa uma versão antiga do app, o filme não vai pela sala e cada um precisa do
-próprio arquivo. O app mostra **Escolher meu arquivo** nesse caso.
+Quando alguém usa uma versão antiga, o filme não vai pela sala e cada um precisa do próprio
+arquivo. A tela diz quem precisa atualizar o app ou recarregar a página.
 
 ### Durante o filme
 

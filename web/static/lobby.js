@@ -35,6 +35,7 @@ function guestNeeds(view, { checking, stream, wantStream }) {
   if (checking || !view.host_media) return state("", "muted", "wait");
   if (missing) return state(`Você ainda não tem ${mediaTitle(missing.name)}`, "muted", "copy");
   if (view.guest_media) return state(`Esse arquivo não é igual ao de ${hostName(view)}.`, "warning", "copy");
+  if (view.host_outdated) return state(`${hostName(view)} está com uma versão antiga do sync2gether e não envia o filme para cá. Peça para atualizar o app ou abra a sua cópia.`, "warning", "copy");
   return state("Escolha a sua cópia deste filme.", "muted", "copy");
 }
 
@@ -70,6 +71,12 @@ function whoIsHere(view, invited) {
   if (names.length) return `${joined(names)} ${names.length > 1 ? "estão" : "está"} aqui`;
   if (view.role !== "host") return "";
   return invited ? "Convite copiado. Cole no grupo." : "Chame quem vai assistir.";
+}
+
+function outdated(view) {
+  if (!view.guest_outdated) return "";
+  const names = others(view);
+  return `${names.length === 1 ? names[0] : "Alguém na sala"} está com uma versão antiga do sync2gether. Para receber o filme daqui, precisa atualizar o app ou recarregar a página.`;
 }
 
 const MAIN = {
@@ -136,7 +143,7 @@ export function renderLobby(view, ctx) {
   own.textContent = queue ? "Usar meus arquivos" : "Já tenho este arquivo";
   $("own-folder").hidden = own.hidden || !queue || !ctx.folders;
 
-  say("lobby-warning", ctx.notice || view.notice || (view.relay_offline ? "Sem contato com o servidor. Tentando de novo…" : ""));
+  say("lobby-warning", ctx.notice || view.notice || (view.relay_offline ? "Sem contato com o servidor. Tentando de novo…" : outdated(view)));
   $("lobby-seen").hidden = !(hosting && alone);
   $("lobby-tab").hidden = !(hosting && view.host_media);
 }

@@ -413,8 +413,11 @@ Salas na rede local recusam no handshake quem usa outro número de protocolo.
 Salas pela internet não comparam esse número. O streaming tem número próprio:
 cada lado anuncia `stream_version` na presença. Até a versão 0.11.0 quem recebia
 não confirmava o que chegava (`Ack`), e o anfitrião atual pararia de enviar. Quando
-o número é outro, o app não oferece streaming, explica que a outra pessoa está com
-uma versão antiga e responde `StreamStop` a uma `StreamOffer` antiga para que ela
-não fique esperando. A sincronização com cópias próprias continua funcionando entre
-essas versões. A página é sempre servida na versão atual; uma aba aberta antes de
-uma atualização precisa ser recarregada.
+o número é outro, o app e a página não pedem nem enviam o filme e dizem quem está com
+a versão antiga. Um pedido vindo dela recebe `StreamStop` com `ended`, mesmo com um
+identificador que o protocolo atual recusaria, para que ela continue na sala sem ficar
+esperando nem tentar de novo. Um valor que ela não conhece impediria a leitura da mensagem
+inteira e a faria reconectar sem parar; por isso o anfitrião troca `stranded` (quem está sem
+o filme) por `idle` na lista de pessoas que manda para ela. A sincronização com cópias próprias continua funcionando entre
+essas versões. A página é sempre servida na versão atual; uma aba aberta antes de uma
+atualização precisa ser recarregada.

@@ -24,7 +24,7 @@ priv fn cursor(current: u64, total: u16, switching: bool) -> room.EpisodeCursor 
 }
 
 priv fn hosting(media: Option<room.Media>, ready: bool, loading: bool) -> room.Presence {
-    room.Presence { media: media.clone(), file_name: .Some("Serie.S01E01.mp4"), ready, loading, web_stream: true, episodes: true, duration: 60.0, ..room.Presence.empty() }
+    room.Presence { media: media.clone(), file_name: .Some("Serie.S01E01.mp4"), ready, loading, web_stream: true, stream_version: room.STREAM_VERSION, episodes: true, duration: 60.0, ..room.Presence.empty() }
 }
 
 priv fn tell(mut g: Guest, revision: u64, host: room.Presence, episodes: Option<room.EpisodeCursor>) -> Vec<Order> needs { secure.Sodium } {
@@ -71,6 +71,21 @@ priv fn loads(orders: Vec<Order>) -> Vec<u64> {
 priv fn stop(mut g: Guest, id: u64) -> Vec<Order> needs { secure.Sodium } {
     g.on_event(.Message(.StreamStop { id, ended: true }))
     g.take_orders()
+}
+
+test "a host with an old version is told apart and not asked for the film" {
+    provide { secure.Sodium } {
+        let g = paired()?
+        let host = hosting(.Some(film("a", 100)), true, false)
+        let _ = tell(mut g, 1, room.Presence { stream_version: 0, ..host.clone() }, .None)
+        assert g.view().host_outdated
+        assert !g.view().host_web_stream
+        assert !g.stream_offer(1, SDP, 100.0)
+        let _ = tell(mut g, 2, host, .None)
+        assert !g.view().host_outdated
+        assert g.view().host_web_stream
+        assert g.stream_offer(2, SDP, 200.0)
+    }
 }
 
 test "the stream follows the host to the next episode, once" {

@@ -99,12 +99,47 @@ priv fn rehearse(mut b: Bench, film: str, subtitle: str) -> bool needs { player.
     subtitled && once && removed && early
 }
 
+priv fn load(mut b: Bench, film: str, generation: u64) -> bool needs { player.Mpv, std.sys.Clock, std.sys.Stdio } {
+    b.last = desk.Playing {}
+    b.player.obey(.Load { path: film.clone(), generation }, now(b))
+    wait(mut b, "loaded")
+}
+
+priv fn starts(mut b: Bench, id: u64, position: f64) -> bool needs { player.Mpv, std.sys.Clock, std.sys.Stdio } {
+    b.player.obey(.Prepare { id, position }, now(b))
+    if !wait(mut b, "prepared ${id}") { return false }
+    b.player.obey(.Schedule { id, at_ms: now(b) + 50.0 }, now(b))
+    wait(mut b, "started ${id}")
+}
+
+priv fn gets_to(mut b: Bench, position: f64, after_ms: f64, paused: bool) -> bool needs { player.Mpv, std.sys.Clock, std.sys.Stdio } {
+    let from = now(b)
+    while now(b) - from < after_ms { step(mut b) }
+    let at = b.last.status.position
+    std.sys.Stdio.eprintln("at ${at} s of ${position} s, paused ${b.last.status.paused}")
+    (at - position).abs() < 0.2 && b.last.status.paused == paused
+}
+
+priv fn cross(mut b: Bench, late: str, torn: str) -> bool needs { player.Mpv, std.sys.Clock, std.sys.Stdio } {
+    if !load(mut b, late, 1) || !starts(mut b, 1, 0.0) { return false }
+    if !gets_to(mut b, 0.6, 600.0, false) { return false }
+    b.player.obey(.Pause(true), now(b))
+    if !gets_to(mut b, 0.6, 300.0, true) { return false }
+    b.player.obey(.Pause(false), now(b))
+    if !gets_to(mut b, 2.0, 1400.0, false) { return false }
+    if !load(mut b, torn, 2) || !starts(mut b, 2, 2.5) { return false }
+    if !gets_to(mut b, 4.0, 1500.0, false) { return false }
+    if !starts(mut b, 3, 5.0) { return false }
+    gets_to(mut b, 6.0, 1000.0, false) && gets_to(mut b, 7.5, 1500.0, false)
+}
+
 pub fn main() -> u8 {
     provide { std.sys.Host, player.Mpv } {
         let args = std.os.args()
         let raw = player.open("auto-copy") catch { _ => return 3 }
         let bench = Bench { raw, player: player.Player.new(raw), origin: std.sys.Clock.now(), seen: [], last: desk.Playing {} }
-        let passed = rehearse(mut bench, args.get(0) ?? "", args.get(1) ?? "")
+        let (one, two, three) = (args.get(0) ?? "", args.get(1) ?? "", args.get(2) ?? "")
+        let passed = if one == "holes" { cross(mut bench, two, three) } else { rehearse(mut bench, one, two) }
         player.close_render(raw)
         player.close(raw)
         std.sys.Stdio.eprintln(if passed { "player ok" } else { "player FAILED" })

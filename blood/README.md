@@ -76,7 +76,7 @@ de `tests/` usam mídia sintética e, quando há janela, uma sessão oculta. Com
 | `app.sh` | dois apps com janela, com o próprio arquivo e recebendo o filme, num filme e numa fila de episódios |
 | `web.sh` | app como anfitrião de Firefox e Chrome reais, num filme, com três pessoas recebendo o filme e numa fila de episódios |
 | `group.sh` | uma página abre um MKV e transmite para outras três, em Firefox e Chrome reais: início, pausa, salto, entrada com o filme em andamento e fim; em outra sala, arquivo próprio ou diferente, troca de filme, sala acabada e continuação |
-| `player.sh` | libmpv real sem janela, com desenho na placa e no processador |
+| `player.sh` | libmpv real sem janela, com desenho na placa e no processador, e filmes com um trecho sem imagem |
 | `page.sh` | respostas gravadas da página e duas páginas numa sala pelo relay e regras das últimas sessões |
 | `films.sh [SEMENTE]` | partes de cada filme conferidas com o próprio filme, e filmes danificados |
 | `kitchen.sh` | conversão com ffmpeg conferida com o próprio filme |

@@ -3,6 +3,7 @@ namespace player
 priv const PREPARED_WITHIN: f64 = 0.15
 priv const A_LITTLE_BEFORE: f64 = 0.03
 priv const A_FRAME_AFTER: f64 = 0.05
+priv const STILL_FOR: f64 = 0.3
 priv const LATE_MS: f64 = 80.0
 priv const STATUS_MS: f64 = 50.0
 priv const EVENT_NONE: i32 = 0
@@ -39,6 +40,7 @@ priv struct Seeking {
 priv struct Gap {
     from: f64
     until: f64
+    since: Option<f64> = .None
 }
 
 @derive(Copy)
@@ -177,10 +179,33 @@ priv fn seek(mut p: Player, position: f64) -> bool needs { Mpv } {
 
 priv fn is_there(place: f64, position: f64) -> bool { place >= position - A_LITTLE_BEFORE && place <= position + A_FRAME_AFTER }
 
-priv fn prepare(mut p: Player, id: u64, position: f64) needs { Mpv } {
-    if !run(mut p, "set", "pause", "yes") || !run(mut p, "set", "speed", "1") { return }
+priv fn Gap.place(g: Gap, now: f64) -> f64 {
+    let .Some(since) = g.since else { return g.from }
+    (g.from + (now - since).max(0.0) / 1000.0).min(g.until)
+}
+
+priv fn pause(mut p: Player, now: f64) -> bool needs { Mpv } {
+    if p.gap is .Some(gap) { p.gap = .Some(Gap { from: gap.place(now), since: .None, ..gap }) }
+    run(mut p, "set", "pause", "yes")
+}
+
+priv fn play(mut p: Player, now: f64) -> bool needs { Mpv } {
+    let .Some(gap) = p.gap else { return run(mut p, "set", "pause", "no") }
+    if gap.since.is_none() { p.gap = .Some(Gap { since: .Some(now), ..gap }) }
+    true
+}
+
+priv fn cross_gap(mut p: Player, now: f64) needs { Mpv } {
+    let .Some(gap) = p.gap else { return }
+    if gap.place(now) < gap.until { return }
+    p.gap = .None
+    let _playing = run(mut p, "set", "pause", "no")
+}
+
+priv fn prepare(mut p: Player, id: u64, position: f64, now: f64) needs { Mpv } {
+    if !pause(mut p, now) || !run(mut p, "set", "speed", "1") { return }
     let still = !is(p, c"seeking") && !is(p, c"paused-for-cache") && !is(p, c"eof-reached")
-    if still && is_there(place(mut p), position) {
+    if still && is_there(place(p, now), position) {
         p.prepared = .Some(id)
         p.news.push(desk.PlayerNews.Prepared { id })
         return
@@ -211,7 +236,7 @@ pub fn Player.obey(mut p: Player, order: desk.PlayerOrder, now: f64) needs { Mpv
         },
         .Pause(paused) => {
             forget(mut p)
-            let _done = run(mut p, "set", "pause", if paused { "yes" } else { "no" })
+            let _done = if paused { pause(mut p, now) } else { play(mut p, now) }
         },
         .Seek(_) | .Prepare { .. } if !p.loaded => {
             forget(mut p)
@@ -223,7 +248,7 @@ pub fn Player.obey(mut p: Player, order: desk.PlayerOrder, now: f64) needs { Mpv
         },
         .Prepare { id, position } => {
             forget(mut p)
-            prepare(mut p, id, position)
+            prepare(mut p, id, position, now)
         },
         .Schedule { id, at_ms } => {
             if p.prepared == .Some(id) && now < at_ms {
@@ -277,15 +302,11 @@ priv fn take_events(mut p: Player, now: f64) needs { Mpv } {
 
 priv fn is(p: Player, name: std.ffi.CStr) -> bool needs { Mpv } { Mpv.flag(p.raw, name) != 0 }
 
-priv fn place(mut p: Player) -> f64 needs { Mpv } {
+priv fn place(p: Player, now: f64) -> f64 needs { Mpv } {
+    if p.gap is .Some(gap) { return gap.place(now) }
     let picture = Mpv.number(p.raw, c"time-pos")
-    let .Some(gap) = p.gap else { return picture }
-    if picture > gap.until {
-        p.gap = .None
-        return picture
-    }
     let sound = Mpv.number(p.raw, c"audio-pts")
-    if sound > gap.from && sound < gap.until { sound } else { gap.from }
+    if sound > picture + STILL_FOR { sound } else { picture }
 }
 
 priv fn settle(mut p: Player) needs { Mpv } {
@@ -306,7 +327,7 @@ priv fn start_due(mut p: Player, now: f64) needs { Mpv } {
     if now < due.at_ms { return }
     p.due = .None
     let unable = now - due.at_ms > LATE_MS || !p.loaded || is(p, c"seeking") || is(p, c"paused-for-cache") || is(p, c"eof-reached")
-    if !unable && run(mut p, "set", "pause", "no") {
+    if !unable && play(mut p, now) {
         p.news.push(desk.PlayerNews.Started { id: due.id, at_ms: now })
     } else {
         p.news.push(desk.PlayerNews.Missed { id: due.id })
@@ -348,17 +369,18 @@ priv fn tracks(p: Player) -> Vec<desk.Track> needs { Mpv } {
     found
 }
 
-priv fn measure(mut p: Player, now: f64) -> desk.Playing needs { Mpv } {
+priv fn measure(p: Player, now: f64) -> desk.Playing needs { Mpv } {
+    let crossing = p.gap is .Some(gap) && gap.since.is_some()
     let buffering = is(p, c"paused-for-cache")
     let ended = is(p, c"eof-reached")
     desk.Playing {
         status: room.PlayerStatus {
             generation: p.generation,
             measured_ms: now,
-            position: place(mut p),
+            position: place(p, now),
             duration: Mpv.number(p.raw, c"duration"),
             speed: Mpv.number(p.raw, c"speed"),
-            paused: is(p, c"pause"),
+            paused: is(p, c"pause") && !crossing,
             seeking: is(p, c"seeking"),
             loaded: p.loaded,
             buffering,
@@ -374,8 +396,9 @@ pub fn Player.turn(mut p: Player, now: f64) needs { Mpv } {
     take_events(mut p, now)
     settle(mut p)
     start_due(mut p, now)
+    cross_gap(mut p, now)
     if now - p.status_at < STATUS_MS { return }
     p.status_at = now
-    let playing = measure(mut p, now)
+    let playing = measure(p, now)
     p.news.push(desk.PlayerNews.Status { playing })
 }

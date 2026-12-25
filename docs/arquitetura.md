@@ -256,6 +256,11 @@ A sincronização usa preparação confirmada e início agendado:
    de cada player executa play no prazo local equivalente, sem esperar o
    heartbeat da rede ou um frame da interface.
 
+Alguns arquivos têm um trecho sem imagem: a primeira só aparece depois do som, ou faltam
+imagens no meio. O libmpv começaria direto na imagem seguinte, adiantado em relação à sala,
+e seria levado de volta várias vezes. O módulo `player` segura essa imagem parada até a hora
+dela e, quando o filme passa por um trecho assim, segue a posição do som.
+
 Seek durante reprodução passa pela mesma preparação e retoma no horário
 comum; seek em uma sessão pausada permanece pausado. O anfitrião lê os quadros-chave do
 índice do arquivo (`kitchen/keys.blood`) e leva o salto para um deles, sem passar de um

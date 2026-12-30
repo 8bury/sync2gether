@@ -1,6 +1,6 @@
 # Código em Blood
 
-Workspace Blood 0.0.20 com o app, o relay e a lógica da página do navegador.
+Workspace Blood 0.0.27 com o app, o relay e a lógica da página do navegador.
 
 ## Organização
 
@@ -24,6 +24,8 @@ Workspace Blood 0.0.20 com o app, o relay e a lógica da página do navegador.
   velocidade do usrsctp por um que não para em redes com perda.
 - `stream/`: streaming P2P, cache em disco e proxy HTTP. `kitchen/`: conversão
   para o navegador com os programas `ffmpeg` e `ffprobe`.
+- `player/probe/` e `kitchen/check/`: programas usados por `tests/player.sh` e
+  `tests/kitchen.sh`.
 - `jobs/`: identidade dos arquivos, preferências e últimas sessões. `dialog/`: portal de arquivos.
 - `desk/`: regras entre salas, player e telas, sem janela.
 - `screens/`: desenho das telas, sem I/O. `app/`: argumentos, janela, modo demo,
@@ -34,13 +36,16 @@ Workspace Blood 0.0.20 com o app, o relay e a lógica da página do navegador.
 - `relay/`: servidor intermediário (TCP e WebSocket, com PROXY protocol atrás de um
   proxy TLS).
 - `compare/`: programa usado pelos testes de `tests/`.
-- `vendor/`: `ui` e `abi` do Blood v0.0.20 (MIT), sem testes e exemplos. A cópia
-  local contorna https://github.com/anomalyco/blood/issues/229 e cria o wgpu só
-  com Vulkan, o único que ela usa, para a janela abrir sem carregar o OpenGL.
+- `vendor/`: `ui`, `abi`, `color`, `gpu` e `motion` do Blood v0.0.27 (MIT), sem testes
+  e exemplos. A cópia local contorna https://github.com/anomalyco/blood/issues/229 e
+  muda só o `ui`: cria o wgpu só com Vulkan, o único que ela usa, para a janela abrir
+  sem carregar o OpenGL; reaproveita a textura de cada quadro do filme; esconde o
+  ponteiro e o desenha pelo tema onde falta o cursor-shape; mantém a tela acesa durante
+  o filme; e redesenha animações contínuas a 30 quadros por segundo.
 
 ## Ferramentas e verificações
 
-`scripts/blood-tools.sh` usa o Blood 0.0.20 de `~/.blood` ou baixa o arquivo
+`scripts/blood-tools.sh` usa o Blood 0.0.27 de `~/.blood` ou baixa o arquivo
 oficial para `.cache/blood-tools/`, junto com o wgpu-native. O conteúdo é
 conferido por SHA-256. Ele também compila a versão fixada da libdatachannel com o
 controle de velocidade de `rtc/steady.patch`; a do sistema não serve.

@@ -6,7 +6,4 @@ Package {
     name: "abi"
     caps: []
     test_caps: [.Fs, .Env, .Process]
-    batches: [
-        Batch { name: "abi", include: ["vendor/abi/*.blood"] }
-    ]
 }

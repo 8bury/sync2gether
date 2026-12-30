@@ -3,7 +3,7 @@
 # compilado aqui com o controle de velocidade de blood/rtc/steady.patch.
 # Baixa para .cache/blood-tools o que faltar, sempre conferindo o conteúdo.
 [[ -n ${BASH_VERSION:-} ]] || { echo 'Carregue scripts/blood-tools.sh pelo bash' >&2; return 1; }
-blood_version=0.0.20
+blood_version=0.0.27
 wgpu_version=v29.0.1.1
 datachannel_version=v0.24.5
 tools_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
@@ -31,9 +31,9 @@ tools_compiler() {
     return
   fi
   case "$(uname -sm)" in
-    'Linux x86_64') name=linux-x86_64 sum=84c56ebaf9043debfb346ecb1e1463bfe58f95ad533884f2b26b890d7d7d91c7 ;;
-    'Linux aarch64') name=linux-arm64 sum=0a743a752bc9577bb88f3b4a73ca159025f5397d893754c868adaec1799b280c ;;
-    'Darwin arm64') name=macos-arm64 sum=37dc883a2d77a5331526331da3afc10ed796ebaae739c5d676e05614f3cd4d92 ;;
+    'Linux x86_64') name=linux-x86_64 sum=cf8ed8424b7a6bf28425c3464ba9f4d4c005bd0a3c424a14df612ece0e28878a ;;
+    'Linux aarch64') name=linux-arm64 sum=ad4bcbe4fe12e65ca046b0d20f3ee0da6071c7149c9a466cf1626da9133971a8 ;;
+    'Darwin arm64') name=macos-arm64 sum=cc95dee3f8a31e936fe7514a99278d6b0498cbb72079a117b37cb08515e1ce2a ;;
     *) echo "O Blood $blood_version não tem compilador pronto para $(uname -sm)" >&2; return 1 ;;
   esac
   local home=$tools_dir/blood-$blood_version

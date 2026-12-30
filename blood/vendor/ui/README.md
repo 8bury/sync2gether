@@ -68,10 +68,38 @@ Your program needs these to build and open a window:
 | Platform | Needs |
 |---|---|
 | macOS | Xcode Command Line Tools 16.3 or newer |
-| Linux | Clang 19 or newer, a Vulkan driver, `wgpu-native` v29 in `/usr/local`, and the development packages for Wayland, XCB, xkbcommon, FreeType, HarfBuzz and Fontconfig |
+| Linux | Clang 19 or newer, a Vulkan driver, `wgpu-native` v29, and the development packages for Wayland, XCB, xkbcommon, FreeType, HarfBuzz and Fontconfig |
 | Windows | Experimental. `ui` uses Win32, Direct3D 12 and DirectWrite. See the [Windows guide](../../docs/windows-bootstrap.md). |
 
-On Linux, the build still succeeds without the development packages, but `ui.run` returns `2`.
+On Linux, a build without the development packages still supports headless tests. Opening a native window or rendering a PNG needs the renderer; without it, `ui.run` returns `2`.
+
+### Linux: install wgpu-native outside the system search paths
+
+Blood clears `CPATH` and `C_INCLUDE_PATH` when compiling native packages. To use an unpacked wgpu-native v29 release, point `BLOOD_CC` at a Clang wrapper. Save this as `wgpu-clang` (with no `.sh` suffix, so Blood recognizes it as Clang for LTO, PGO, and linking) and set `prefix` to the directory containing `include/webgpu/` and `lib/libwgpu_native.so`:
+
+```sh
+#!/bin/sh
+prefix="$HOME/.local/wgpu-native"
+exec clang -DUI_LINUX_HAS_WGPU=1 -I"$prefix/include" -L"$prefix/lib" -Wl,-rpath,"$prefix/lib" "$@"
+```
+
+`UI_LINUX_HAS_WGPU=1` makes missing headers a build error. The runtime search path lets the executable find the shared library. If you customize the wrapper to filter flags by invocation, keep passing `-L` and `-Wl,-rpath,...` through on `-###` linker probes so Blood's direct `ld.lld` probe either falls back to the wrapper or keeps those flags instead of bypassing the wrapper without them. To check the setup from the repository root:
+
+```sh
+chmod +x wgpu-clang
+BLOOD_CC="$PWD/wgpu-clang" blood build ui.smoke.main -o smoke
+./smoke --headless-render out.png --frames 2
+```
+
+### Linux: use less GPU memory
+
+The official wgpu-native v29 builds reserve GPU memory in large blocks, starting at 128 MiB on the device and 64 MiB visible to the CPU, however small the window. The C API cannot change this. To reserve less, build wgpu-native from source with this line in `src/conv.rs` in place of `memory_hints: Default::default(),`:
+
+```rust
+memory_hints: wgt::MemoryHints::MemoryUsage,
+```
+
+The first blocks are then 8 MiB and 4 MiB.
 
 ## Layout
 
@@ -139,7 +167,7 @@ To make a variant of a style, write `ui.Style { radius: 10.0, ..base }` or use a
 
 ## Clicks and keys
 
-`v.on_click(msg)` makes the node declared just before it clickable, by pointer and by keyboard. Call it first inside a container to make the whole container clickable. `v.key(key, mods, msg)` adds a shortcut.
+`v.on_click(msg)` makes the preceding leaf or container clickable, by pointer and by keyboard. Call it either first inside a container or immediately after the container closes to make the whole container clickable. `v.key(key, mods, msg)` adds a shortcut.
 
 ```blood
 v.row_ix(i, ui.Box { style: row, gap: 8.0 }) { mut v =>
@@ -181,14 +209,18 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
 | `cmds.send(msg)` | sends another message |
 | `cmds.after(delay, msg)` | sends a message after a delay |
 | `cmds.focus(id)` | moves keyboard focus to a node |
-| `cmds.animate(id, prop, to, token)` | animates a `ui.Prop` such as `.Alpha` toward `to`, with a motion token such as `ui.motion.SETTLE` |
+| `cmds.animate(id, prop, to, token)` | animates a `ui.Prop` such as `.Alpha` toward `to`, with a motion token such as `motion.SETTLE` |
 | `cmds.quit()` | closes the app |
 | `cmds.fullscreen()` | enters or leaves full screen |
 | `cmds.push(effect)` | queues any other `ui.Effect` |
 
 ## Animation
 
-Set `animate: true` or `transition: .Curve(spring)` with a `ui.motion.Spring` on a style to animate its changes. `fade_enter` and `fade_exit` fade nodes in and out. `v.spring_size()` animates changes to a fixed width or height. Call it right after a leaf such as `v.rect`, or first inside a container. `v.spring(name, target, token)` returns a number that springs toward `target`, for use in `draw`.
+Set `scale` on a style to scale the whole group after layout. The anchor is a fraction of the group's bounds: `anchor_x: 0.0, anchor_y: 0.0` fixes the top left and both default to 0.5 (center). A scale of 1 keeps the natural size. Picking and accessibility follow the presented bounds. For example, `ui.Style { scale: if down { 0.97 } else { 1.0 }, animate: true }` springs a button and its contents together. Use `.Scale` for an explicit track.
+
+Set `animate: true` or `transition: .Curve(spring)` with a `motion.Spring` on a style to animate its changes. `fade_enter` and `fade_exit` fade nodes in and out. `v.spring_size()` animates changes to a fixed width or height. Call it right after a leaf such as `v.rect`, first inside a container, or immediately after a container closes. `v.spring(name, target, token)` returns a number that springs toward `target`, for use in `draw`.
+To name `motion.*` types or tokens directly (such as `motion.Spring` or `motion.SETTLE`), add
+`Dep { name: "motion", source: .Blood }` to your `package.blood`.
 
 ## Test without a window
 
@@ -222,15 +254,34 @@ test "clicking Add counts up" {
 - `v.on_click` does nothing on a scroll container or a text field.
 - Reading `v.width()` or `v.height()`, or using `v.list`, rebuilds the whole frame on every resize. `v.vp()` reads the size without that.
 - The heights passed to `ui.VList.from` and the offset passed to `scroll_to` use 1/64-point units. Convert with `ui.engine.units(pt)`. `push`, `prepend` and `resize` take points.
-- `v.canvas` draws at most 256 strokes and 128 triangles. It drops the rest. Use `v.tris` for larger triangle meshes.
-- A `v.key` shortcut takes its key before a focused text field's own editing and before Tab and Enter handling.
+- `v.canvas` draws at most 256 strokes and 128 triangles; extras are counted in `Ctx.dropped()`
+  (and `Rec.dropped`) and reported by `ui.lint_layout`. Use `v.tris` for larger triangle meshes.
+- Key order is `v.on_key`, then `v.on_input` (unless it returns `.Pass`; `Hotkey` skips it), then a
+  focused editable single-line `v.field` or `v.text_field`'s own typing, caret (including Up and
+  Down on macOS), delete, select-all, paste, undo, redo, and selected-text copy and cut keys, then
+  `v.key`, then Tab, Enter, Escape, and other defaults. Empty-selection copy and cut fall through
+  to `v.key`, as do keys on `v.platform_field`. `Backspace` and `Delete` stay claimed even when the
+  field is empty, so holding a key does not spill into a window-level `v.key`. Attach `v.on_key`
+  right after the field to override it (for example, `.Up` and `.Down` for a picker, or
+  `v.on_key(.Backspace, ui.Mods {}, msg)` guarded by `if query.is_empty()` for a scope chip).
 - `v.key` matches modifiers exactly. On Linux and Windows, Ctrl maps to `cmd` and Super or the Windows key maps to `ctrl`.
-- On the desktop, only the left mouse button reaches your app. Right and middle clicks are not delivered.
+- On the desktop (macOS, X11, Wayland, and Windows), left, right, and middle mouse buttons reach
+  `v.on_input` and `v.on_input_masked`, and right-button presses also reach a reachable
+  `v.on_right_click` when no covering `v.on_input` or `v.on_input_masked` claims `.Down` with
+  `.Send` or `.Take`;
+  built-in controls and text fields act only on the left button, and extra buttons beyond middle
+  are not delivered.
 - Single-line text fields turn tabs and line breaks into spaces and drop other control characters.
 - The `frost` style works only on macOS. It needs `overlay: true` and a fill that is not fully opaque, and at most 8 frosted nodes draw per frame.
-- On Linux there is no screen reader support, no input method under Wayland, and no horizontal scrolling. Wheel events carry no modifier keys, and triangle edges are not antialiased.
+- On Linux there is no screen reader support, no input method under Wayland, and no horizontal scrolling. Triangle edges are not antialiased.
 
 ## Further reading
 
 - [Native UI guide](../../docs/guide/ui.md): the short reference, also printed by `blood guide ui`.
 - [`ui.tokens`](tokens/README.md): shared themes, keys and text measurement.
+
+### Paragraph spacing
+
+Set `ui.Font.line_height` to the baseline interval in points. With `trim_line_height: true` (the default), one line has its natural height and each additional line adds one interval. Set it to false for a full line box on every line. Zero keeps host metrics.
+
+On Android, `letter_spacing` is additional space in points. Paint shapes each run with that spacing, including emoji and joining scripts. Pass the same font to measurement and drawing. The host key uses the low byte for the face and the next eleven bits for tracking (steps of 1/4096 em up to 1/16 em and 3/4096 em above it, sign in bit 18) and `tabular_digits` (bit 17). Set `tabular_digits: true` for aligned numbers. Android requests OpenType `tnum` without changing the typeface.

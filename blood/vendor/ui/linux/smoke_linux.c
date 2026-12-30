@@ -14,11 +14,66 @@
 #include <unistd.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include "ui_linux.h"
+#include "../ui_clips.h"
+#if __has_include(<fontconfig/fontconfig.h>)
+#include <fontconfig/fontconfig.h>
+#define SMOKE_HAS_FONTCONFIG 1
+#else
+#define SMOKE_HAS_FONTCONFIG 0
+#endif
 
 #define W_PT 480u
 #define H_PT 320u
 #define PNG_MAX_DIM 16384u
+
+// Requests bold DejaVu Sans Mono via Fontconfig and uses the readable matched font file (which may
+// be a Fontconfig substitute, covering non-FHS layouts such as NixOS) before trying FHS paths.
+static bool find_mono_font_file(char *out, size_t cap) {
+    if (!out || cap == 0) return false;
+#if SMOKE_HAS_FONTCONFIG
+    if (FcInit()) {
+        FcPattern *pat = FcPatternCreate();
+        if (pat) {
+            FcPatternAddString(pat, FC_FAMILY, (const FcChar8 *)"DejaVu Sans Mono");
+            FcPatternAddInteger(pat, FC_WEIGHT, FC_WEIGHT_BOLD);
+            FcConfigSubstitute(NULL, pat, FcMatchPattern);
+            FcDefaultSubstitute(pat);
+            FcResult res = FcResultNoMatch;
+            FcPattern *m = FcFontMatch(NULL, pat, &res);
+            bool found = false;
+            if (m) {
+                FcChar8 *path = NULL;
+                if (FcPatternGetString(m, FC_FILE, 0, &path) == FcResultMatch && path) {
+                    const char *s = (const char *)path;
+                    size_t n = strlen(s);
+                    if (n > 0 && n < cap && strchr(s, '/') != NULL && access(s, R_OK) == 0) {
+                        memcpy(out, s, n + 1);
+                        found = true;
+                    }
+                }
+                FcPatternDestroy(m);
+            }
+            FcPatternDestroy(pat);
+            if (found) return true;
+        }
+    }
+#endif
+    static const char *const fallbacks[] = {
+        "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf",
+        "/usr/share/fonts/TTF/DejaVuSansMono-Bold.ttf",
+    };
+    for (size_t i = 0; i < sizeof(fallbacks) / sizeof(fallbacks[0]); i++) {
+        size_t n = strlen(fallbacks[i]);
+        if (n < cap && access(fallbacks[i], R_OK) == 0) {
+            memcpy(out, fallbacks[i], n + 1);
+            return true;
+        }
+    }
+    out[0] = '\0';
+    return false;
+}
 
 static QuadInst quad(float x, float y, float w, float h, float r, float g, float b) {
     QuadInst q;
@@ -35,7 +90,7 @@ static TextRun run(float x, float y, float w, float h, uint32_t off, uint32_t le
     t.rect = (blood_f32x4){ x, y, w, h };
     t.byte_off = off;
     t.byte_len = len;
-    t.size_milli = (uint16_t)(size_pt * 16u);
+    t.size_milli = (uint16_t)(size_pt * 64u);
     t.face = face;
     t.rgba[0] = 255; t.rgba[1] = 255; t.rgba[2] = 255; t.rgba[3] = 255;
     return t;
@@ -356,10 +411,170 @@ static void count_pass(void *ctx, void *device, void *encoder, void *target, uin
     if (device && encoder && target && w && h) ++*(unsigned *)ctx;
 }
 
+static bool expect_origin(uint64_t host, int x, int y) {
+    // A managed panel's ConfigureRequest is asynchronous.
+    float xy[2] = {0};
+    for (unsigned i = 0; i < 100; ++i) {
+        HostEvent events[8];
+        blood_linux_poll(host, 10, events, 8);
+        if (blood_ui_panel_origin(host, xy, 2) && xy[0] == x && xy[1] == y) return true;
+    }
+    fprintf(stderr, "expected (%d,%d), got (%g,%g)\n", x, y, xy[0], xy[1]);
+    return false;
+}
+
+// Run with --x11-origin on a dedicated X11 display (e.g. Xvfb with Openbox).
+static int smoke_x11_origin(void) {
+    if (!(blood_ui_capabilities() & UI_CAP_PANEL_ORIGIN)) return 1;
+    for (unsigned kind = UI_WINDOW_FLOATING_PANEL; kind <= UI_WINDOW_OVERLAY_HUD; ++kind) {
+        uint64_t host = blood_linux_open_kind(160, 80, NULL, 0, kind | UI_WINDOW_START_HIDDEN);
+        if (!host) return 2;
+        float xy[2];
+        bool ok = !blood_ui_panel_origin(host, xy, 1) && !blood_ui_panel_origin(host, NULL, 2)
+            && !blood_ui_set_panel_origin(host, NAN, 0) && !blood_ui_set_panel_origin(host, 0, INFINITY)
+            && blood_ui_set_panel_origin(host, 101, 82) && blood_ui_set_min_size(host, 100, 40)
+            && blood_linux_set_visible(host, 1) && expect_origin(host, 101, 82)
+            && blood_ui_set_panel_origin(host, 310, 142) && expect_origin(host, 310, 142);
+        if (ok && kind == UI_WINDOW_OVERLAY_HUD) {
+            ok = blood_ui_set_panel_origin(host, -10, 42) && expect_origin(host, -10, 42);
+        }
+        blood_linux_close(host);
+        if (!ok || blood_ui_panel_origin(host, xy, 2) || blood_ui_set_panel_origin(host, 0, 0)) return 3;
+    }
+    puts("X11 panel and HUD: initial origin, move, readback and invalid inputs -> ok");
+    return 0;
+}
+
+static uint64_t rss_bytes(void) {
+    unsigned long long total = 0, resident = 0;
+    FILE *f = fopen("/proc/self/statm", "r");
+    if (!f) return 0;
+    int n = fscanf(f, "%llu %llu", &total, &resident);
+    fclose(f);
+    return n == 2 ? resident * (uint64_t)sysconf(_SC_PAGESIZE) : 0;
+}
+
+// Replaces one 1024x1024 image 400 times (1.6 GB) with no frame between, as an app behind another
+// window does. A software Vulkan driver keeps GPU memory in the process, so its growth shows here.
+static bool replace_unseen(uint64_t host, uint32_t image, uint64_t *grew) {
+    enum { DIM = 1024, TIMES = 400 };
+    size_t len = (size_t)DIM * DIM * 4u;
+    uint8_t *px = malloc(len);
+    uint64_t before = rss_bytes();
+    bool ok = px && before;
+    for (int i = 0; ok && i < TIMES; i++) {
+        memset(px, i & 0xFF, len);
+        ok = blood_linux_image(host, image, px, len, DIM, DIM) == image;
+        // Paced, so a busy machine's driver keeps up.
+        nanosleep(&(struct timespec){ .tv_nsec = 2000000L }, NULL);
+        uint64_t now = rss_bytes();
+        if (now > before && now - before > *grew) *grew = now - before;
+        if (!now || *grew > 384uLL << 20) ok = false;
+    }
+    free(px);
+    return ok;
+}
+
+static StrokeInst dash(float x, float y) {
+    StrokeInst s = wire(0.0f, 1.0f);
+    s.ctrl = (blood_f32x4){ x, y, x + 4, y };
+    s.end_w = (blood_f32x4){ x + 8, y, 3, 8 };
+    s.arc = (blood_f16x4){ 0, 1, 0, 0 };
+    return s;
+}
+
+static TriInst corner(float x, float y) {
+    return (TriInst){ .a = { x, y }, .b = { x + 16, y }, .c = { x, y + 16 },
+                      .ink_a = { 1, 1, 1, 1 }, .ink_b = { 1, 1, 1, 1 }, .ink_c = { 1, 1, 1, 1 },
+                      .meta = { UI_NO_CLIP, 0, 0, 0 } };
+}
+
+// Whether a w x h frame of the 128x64 window is lit at a point.
+static bool lit_at(const uint8_t *px, uint32_t w, uint32_t h, uint32_t x, uint32_t y) {
+    const uint8_t *c = px + ((size_t)(y * h / 64u) * w + x * w / 128u) * 4u;
+    return c[0] > 128 || c[1] > 128 || c[2] > 128;
+}
+
+// Frames of MANY strokes, triangles and quads, all but one of each piled up on the left and the last
+// alone on the right, so a renderer that stops early leaves the right dark. Small frames before and
+// after show that the right is dark without them.
+static bool draws_every_instance(void) {
+    enum { MANY = 6000, FEW = 2 };
+    static StrokeInst strokes[MANY], swapped[MANY];
+    static TriInst tris[MANY];
+    static QuadInst quads[MANY];
+    for (int i = 0; i < MANY; i++) {
+        bool last = i == MANY - 1;
+        strokes[i] = dash(last ? 100 : 8, 12);
+        tris[i] = corner(last ? 100 : 8, 24);
+        quads[i] = last ? quad(100, 44, 16, 16, 1, 1, 1) : quad(8, 44, 16, 16, 1, 1, 1);
+        // An overlay stroke declared first is drawn last, and takes the host's sorting path.
+        swapped[i] = dash(i == 0 ? 100 : 8, 12);
+        if (i == 0) swapped[i].meta[2] |= UI_STROKE_OVERLAY;
+    }
+    static const char title[] = "Many";
+    uint64_t host = blood_linux_open(128, 64, (const uint8_t *)title, sizeof(title) - 1);
+    if (!host) return false;
+    // Strokes grow alone, then everything grows, then the sorting path runs in the grown buffer.
+    const struct { const StrokeInst *strokes; uint64_t sn, tn, qn; } frames[] = {
+        { strokes, FEW, FEW, FEW }, { strokes, MANY, FEW, FEW }, { strokes, MANY, MANY, MANY },
+        { swapped, MANY, 0, 0 }, { strokes, FEW, FEW, FEW }, { strokes, 0, 0, 0 },
+    };
+    uint64_t dim = blood_ui_read_pixels(host, NULL, 0);
+    uint32_t w = (uint32_t)(dim >> 32), h = (uint32_t)dim;
+    size_t len = (size_t)w * h * 4u;
+    uint8_t *px = len ? malloc(len) : NULL;
+    bool ok = px != NULL;
+    for (size_t i = 0; ok && i < sizeof(frames) / sizeof(frames[0]); i++) {
+        uint64_t sn = frames[i].sn, tn = frames[i].tn, qn = frames[i].qn;
+        if (!blood_ui_present_frame(host, quads, qn, tris, tn, NULL, 0, NULL, 0, NULL, 0, frames[i].strokes, sn, NULL, 0, NULL, 0, 2u, 0)
+            || blood_ui_read_pixels(host, px, len) != len) {
+            printf("smoke_linux: frame %zu was not presented and read back\n", i);
+            ok = false;
+            break;
+        }
+        bool s = lit_at(px, w, h, 104, 12), t = lit_at(px, w, h, 104, 28), q = lit_at(px, w, h, 108, 52);
+        if (s == (sn == MANY) && t == (tn == MANY) && q == (qn == MANY)) continue;
+        printf("smoke_linux: frame %zu of %llu strokes, %llu triangles, %llu quads lit stroke=%d triangle=%d quad=%d\n", i,
+               (unsigned long long)sn, (unsigned long long)tn, (unsigned long long)qn, s, t, q);
+        ok = false;
+    }
+    free(px);
+    blood_linux_close(host);
+    return ok;
+}
+
 int main(int argc, char **argv) {
+    if (argc == 2 && !strcmp(argv[1], "--x11-origin")) return smoke_x11_origin();
     const char *png = NULL;
-    for (int i = 1; i + 1 < argc; i++) if (strcmp(argv[i], "--headless-render") == 0) png = argv[i + 1];
+    int frames_arg = 0;
+    for (int i = 1; i + 1 < argc; i++) {
+        if (strcmp(argv[i], "--headless-render") == 0) png = argv[i + 1];
+        else if (strcmp(argv[i], "--frames") == 0) {
+            int n = atoi(argv[i + 1]);
+            frames_arg = n < 1 ? 1 : (n > 100000 ? 100000 : n);
+        }
+    }
     if (!png) { fprintf(stderr, "usage: smoke_linux --headless-render out.png [--frames N]\n"); return 2; }
+    // Default --headless-render stays silent for --frames N polls unless opted into the script.
+    unsetenv("BLOOD_UI_HEADLESS_SCRIPT");
+    bool silent_ok = true;
+    if (frames_arg > 0) {
+        static const char stitle[] = "Silent";
+        uint64_t sh = blood_linux_open(64, 64, (const uint8_t *)stitle, sizeof(stitle) - 1);
+        HostEvent sev[4];
+        silent_ok = sh != 0;
+        for (int f = 0; f < frames_arg && silent_ok; f++) {
+            silent_ok = blood_linux_poll(sh, 0, sev, 4) == 0;
+        }
+        silent_ok = silent_ok && blood_linux_poll(sh, 0, sev, 4) == 1 && sev[0].kind == 10u;
+        if (sh) blood_linux_close(sh);
+    }
+    // Its window closes first: the PNG checked below is the one the main window writes.
+    bool many_ok = draws_every_instance();
+    printf("smoke_linux: many_instances=%s silent=%s\n",
+           many_ok ? "ok" : "FAILED", silent_ok ? "ok" : "FAILED");
+    setenv("BLOOD_UI_HEADLESS_SCRIPT", "1", 1);
     static const char title[] = "UI Smoke";
     uint64_t host = blood_linux_open(W_PT, H_PT, (const uint8_t *)title, sizeof(title) - 1);
     if (!host) { fprintf(stderr, "smoke_linux: no host\n"); return 2; }
@@ -367,8 +582,8 @@ int main(int argc, char **argv) {
     unsigned passes = 0;
     if (!blood_linux_post_next(host, count_pass, &passes)) return 2;
     static const char family[] = "DejaVu Serif";
-    const char *file = "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf";
-    if (access(file, R_OK) != 0) file = "/usr/share/fonts/TTF/DejaVuSansMono-Bold.ttf";
+    char file[1024];
+    (void)find_mono_font_file(file, sizeof(file));
     static const char missing[] = "No Such Family Anywhere";
     uint64_t fam_ok = blood_linux_font(host, 16, (const uint8_t *)family, sizeof(family) - 1, 2);
     uint64_t file_ok = blood_linux_font(host, 17, (const uint8_t *)file, strlen(file), 0);
@@ -393,6 +608,8 @@ int main(int argc, char **argv) {
 
     static const char text[] = "Blood UI on Linux" "serif" "let x = 1";
     uint32_t keys = 0, frames = 0, ticks = 0;
+    uint64_t unseen_grew = 0;
+    bool unseen_ok = false;
     bool quit = false;
     HostEvent ev[8];
     while (!quit && frames < 100000) {
@@ -426,6 +643,11 @@ int main(int argc, char **argv) {
                         .meta = {UINT32_MAX, 0, 0, 0} };
         blood_ui_present_frame(host, quads, 2, &tri, 1, NULL, 0, runs, 5, (const uint8_t *)text, sizeof(text) - 1, strokes, 2, &img, 1, NULL, 0, 2u, 0);
         frames++;
+        // The frames after this one must show the checker, the newest of these uploads.
+        if (frames == 60) {
+            unseen_ok = replace_unseen(host, external, &unseen_grew)
+                && blood_linux_image(host, external, rgba, sizeof(rgba), 64, 64) == external;
+        }
     }
     blood_linux_close(host);
 
@@ -451,10 +673,12 @@ int main(int argc, char **argv) {
     double rest_ink = loaded ? ink_centre(&p, 176, 170, 168, 24, &rx, &ry) : 0;
     double shift_ink = loaded ? ink_centre(&p, 176, 194, 168, 24, &sx, &sy) : 0;
     bool shift_ok = rest_ink > 100 && fabs(shift_ink - rest_ink) < 0.02 * rest_ink && fabs(sx - rx - 0.5) < 0.06 && fabs(sy - ry - 48.25) < 0.06;
-    free(p.px);
-    bool ok = loaded && lit(&p, 394, 24, 12, 12) > 200 && shift_ok && fam_ok == 1 && file_ok == 1 && miss_ok == 0 && image == 1 && again == 1 && spare == 2 && freed == 1
+    printf("smoke_linux: unseen_replace=%s grew=%lluMB\n", unseen_ok ? "ok" : "FAILED", (unsigned long long)(unseen_grew >> 20));
+    bool ok = loaded && many_ok && unseen_ok && lit(&p, 394, 24, 12, 12) > 200 && shift_ok && fam_ok == 1 && file_ok == 1 && miss_ok == 0 && image == 1 && again == 1 && spare == 2 && freed == 1
         && short_ok == 0 && full == 0 && keys == 6 && ticks > 100 && frames > 100 && loaded
         && pic > 30000 && coloured > 30000 && words > 500 && serif > 200 && lines > 500;
+    ok = ok && silent_ok;
+    free(p.px);
     printf("smoke_linux: family=%llu file=%llu missing=%llu image=%llu replace=%llu spare=%llu freed=%llu short=%llu fullscreen=%llu keys=%u ticks=%u frames=%u png=%zux%zu image_px=%zu coloured=%zu title_px=%zu serif_px=%zu stroke_px=%zu text_shift=%s (%.3f, %.3f) -> %s\n",
            (unsigned long long)fam_ok, (unsigned long long)file_ok, (unsigned long long)miss_ok, (unsigned long long)image,
            (unsigned long long)again, (unsigned long long)spare, (unsigned long long)freed, (unsigned long long)short_ok,

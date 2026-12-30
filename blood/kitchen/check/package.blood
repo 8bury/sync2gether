@@ -1,0 +1,8 @@
+Package {
+    name: "kitchen.check"
+    entry: "kitchen.check.main"
+    deps: [
+        Dep { name: "kitchen", caps: [.Fs, .Process] }
+        Dep { name: "room" }
+    ]
+}

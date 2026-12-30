@@ -398,7 +398,8 @@ test "a blink of the connection does not stop the film" {
     s.welcome(1, back)
     let _ = s.advance(back + WELCOME_MS - 1.0)
     assert !s.state.paused
-    s.seats[0].presence = Presence { clock_ready: false, ..ready_session().seats[0].presence }
+    s.seats[0].presence = ready_session().seats[0].presence.clone()
+    s.seats[0].presence.clock_ready = false
     s.seats[0].announced = true
     let _ = s.advance(back + WELCOME_MS - 1.0)
     assert !s.state.paused && s.seats[0].trusted_until.is_some()

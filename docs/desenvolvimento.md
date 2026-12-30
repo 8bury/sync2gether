@@ -7,7 +7,7 @@ Dependências, modo demo e verificações. Execute os comandos na raiz do projet
 ## Ambiente de desenvolvimento
 
 O app é compilado em Linux x86-64. `scripts/blood-tools.sh`, chamado pelos outros
-scripts, usa o Blood 0.0.20 de `~/.blood` ou baixa o arquivo oficial para
+scripts, usa o Blood 0.0.27 de `~/.blood` ou baixa o arquivo oficial para
 `.cache/blood-tools/`, junto com o wgpu-native, conferindo o conteúdo por SHA-256. Ele
 não mexe na versão global.
 

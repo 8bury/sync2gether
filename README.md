@@ -54,8 +54,8 @@ Baixe o pacote e o arquivo `SHA256SUMS` em
 [Releases](https://github.com/8bury/sync2gether/releases) e instale:
 
 ```sh
-sudo pacman -U ./sync2gether-0.13.0-1-x86_64.pkg.tar.zst   # Arch Linux
-sudo apt install ./sync2gether_0.13.0_amd64.deb           # Ubuntu 24.04
+sudo pacman -U ./sync2gether-0.14.0-1-x86_64.pkg.tar.zst   # Arch Linux
+sudo apt install ./sync2gether_0.14.0_amd64.deb           # Ubuntu 24.04
 ```
 
 Os gerenciadores instalam as dependências, incluindo libmpv. O app
@@ -149,6 +149,7 @@ Para explorar a interface com dados fictícios, sem carregar filmes ou abrir soc
 | [Diagnóstico](docs/diagnostico.md) | Logs e pilhas das threads com GDB |
 | [Empacotamento e Release](docs/empacotamento.md) | Pacotes para Arch Linux e Ubuntu e imagens do servidor |
 | [Histórico de validação](docs/validacao.md) | Ambientes e cenários testados nas revisões anteriores |
+| [Notas da versão 0.14.0](docs/releases/v0.14.0.md) | Falas por escrito durante o filme e conversa da sala |
 | [Notas da versão 0.13.0](docs/releases/v0.13.0.md) | Reações com caras durante o filme |
 | [Notas da versão 0.12.0](docs/releases/v0.12.0.md) | Salas para oito pessoas, telas novas e streaming rápido em conexões ruins |
 | [Notas da versão 0.11.0](docs/releases/v0.11.0.md) | Fila de episódios e som convertido sem falhas |

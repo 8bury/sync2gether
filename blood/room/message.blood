@@ -64,6 +64,8 @@ pub enum Message {
     EpisodeRequest { value: EpisodeControl }
     React { face: Face }
     Reacted { who: u64, face: Face }
+    Say { text: str }
+    Said { who: u64, text: str }
 }
 
 pub fn Message.encode(m: Message) -> str {

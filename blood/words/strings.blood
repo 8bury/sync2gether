@@ -7,6 +7,7 @@ pub struct Strings {
     pub dates: Dates
     pub people: People
     pub reactions: Reactions
+    pub talk: Talk
     pub lobby: Lobby
     pub ending: Ending
     pub browse: Browse
@@ -105,6 +106,16 @@ pub struct Reactions {
     pub react: str
     pub everyone: str
     pub faces: [str; 6]
+}
+
+pub struct Talk {
+    pub say: str
+    pub open: str
+    pub chat: str
+    pub empty: str
+    pub hide: str
+    pub show: str
+    pub hidden: str
 }
 
 pub struct People {
@@ -338,9 +349,13 @@ pub struct States {
     pub episode_missing: str
     pub reacting: str
     pub reacting_together: str
+    pub talking: str
+    pub talking_paused: str
+    pub conversation: str
 }
 
 pub struct Demo {
+    pub sayings: [str; 7]
     pub badge: str
     pub scenarios: str
     pub video: str

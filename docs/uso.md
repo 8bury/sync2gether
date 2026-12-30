@@ -244,6 +244,7 @@ nos campos da sala:
 | Esc | Sair da tela cheia, depois de fechar menus abertos |
 | M | Silenciar ou restaurar o volume local |
 | 1 a 6 | Reagir: rir, chorar, susto, amor, dúvida e sono |
+| C | Falar com a sala |
 
 Durante o filme, cada pessoa pode reagir com uma das seis caras pelas teclas de 1 a 6
 ou clicando no próprio círculo, no canto superior direito. O círculo de quem reagiu
@@ -253,6 +254,25 @@ trazem os controles de volta. Quando todos os presentes têm a mesma cara ao mes
 os rostos se juntam com o texto **Todo mundo**. Clicar nos outros círculos continua
 abrindo o painel da sala. Reações não pausam o filme nem ficam guardadas. Quem está numa
 versão anterior do app continua na sala, mas não vê nem envia reações.
+
+Para falar com a sala por escrito, aperte **C** ou clique no próprio círculo, escreva e
+aperte **Enter**. Cada fala tem uma linha de até 140 letras e aparece para todos no canto
+superior direito, com o nome e o tom de quem falou. Se a pessoa também reagiu, a cara
+aparece dentro da fala. Com o filme rodando, a fala some sozinha em 4 a 10 segundos,
+conforme o tamanho, sem trazer os controles. Com o filme pausado, as falas ficam na tela e
+somem pouco depois de o filme voltar. **Esc** fecha o campo e guarda o rascunho. Enquanto
+você escreve, os números entram no texto em vez de reagir. As versões até a 0.13.0 não veem
+nem enviam falas.
+
+O painel da sala tem duas abas: **Sala** e **Conversa**. A **Conversa** guarda o que foi dito
+desde que você entrou, até as 200 últimas falas, com o horário do seu computador em que cada
+uma foi mandada, e tem um campo para escrever. Com ela aberta, as falas novas aparecem só ali,
+não sobre o filme. O histórico some quando você sai da sala, nunca vai para o disco, e quem
+chega depois não vê o que já foi dito.
+
+O balão na barra do filme, ao lado das legendas, desliga as falas na tela só para você. Elas
+continuam chegando à **Conversa**, e **C** passa a abrir essa aba. A escolha vale até fechar o
+app ou recarregar a página.
 
 Com a barra de volume focada pelo teclado, ← e → ajustam o volume em 5%.
 

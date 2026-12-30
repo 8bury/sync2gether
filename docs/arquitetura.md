@@ -164,6 +164,26 @@ cada 250 ms por pessoa, conferido por quem envia e pelo anfitrião. O tempo em q
 fica na tela é decidido por cada tela (`screens/reactions.blood` e
 `web/static/reactions.js`); nada é guardado.
 
+## Falas
+
+`room/talk.blood` cuida das falas do mesmo jeito: quem fala vê a própria fala na hora e
+envia `Say`; o anfitrião repassa `Said`, com o número de quem falou, a quem anuncia
+`Presence.talks`. O texto é uma linha de até 140 caracteres, sem controles nem marcas que
+invertem a direção; `saying` limpa o que foi digitado e `valid_saying` recusa o resto,
+derrubando a conexão como em qualquer mensagem inválida. Quem fala pode mandar 5 falas
+seguidas e depois uma a cada 700 ms. O anfitrião aceita mais do que isso (12 e uma a cada
+500 ms), para não perder falas que chegaram juntas depois de um atraso da rede.
+
+O relay só vê a mensagem cifrada. O texto não vai para o disco nem para o diagnóstico. O
+tempo na tela é decidido por `screens/talk.blood` e `web/static/talk.js`: enquanto o filme
+está pausado, as falas ficam, até as 12 últimas.
+
+O histórico da aba **Conversa** fica só na memória da interface (`Talk.keep` e
+`screens/conversation.blood` no app, `web/static/chat.js` na página), com no máximo 200 falas.
+O horário não vai na mensagem: cada lado marca a hora local em que a fala chegou, que é a hora
+do envio mais o atraso da rede e fica certa em fusos diferentes. Desligar as falas na tela
+também é local e não muda nada para os outros.
+
 O decodificador que o Blood 0.0.20 gera para `Message` deixa de compilar quando o tipo
 cresce demais (`inconsistent unit input`). Por isso `room/message.blood` lê à mão a chave
 das mensagens grandes (`State`, `Presence` e `WebStreamAnswer`), como já fazia com

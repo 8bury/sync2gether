@@ -144,6 +144,15 @@ pub struct Reaction {
 }
 
 @derive(Eq)
+pub struct Saying {
+    pub serial: u64
+    pub who: u64
+    pub text: str
+    pub at: f64
+    pub minute: u32 = 0
+}
+
+@derive(Eq)
 pub struct View {
     pub role: Role = .Local
     pub hosting: bool = false
@@ -161,6 +170,8 @@ pub struct View {
     pub news: Vec<Headline> = []
     pub reactions: Vec<Reaction> = []
     pub can_react: bool = false
+    pub sayings: Vec<Saying> = []
+    pub can_talk: bool = false
     pub paused_name: Option<str> = .None
     pub watching: bool = false
     pub connected: bool = false
@@ -264,6 +275,7 @@ pub enum Command {
     SetLanguage(words.Language)
     SetName(str)
     React(room.Face)
+    Say(str)
 }
 
 pub enum PlayerOrder {

@@ -32,6 +32,7 @@ pub enum Order {
     WebStreamOffer { id: u64, sdp: str, @std.Json(omit_empty: true) name: Option<str> = .None }
     StreamStop { id: u64 }
     Reacted { who: u64, face: room.Face }
+    Said { who: u64, text: str }
     PersonNews { name: str, change: room.Change }
 }
 

@@ -104,6 +104,15 @@ pub const EN: Strings = Strings {
         one_stranded: "{} is without the movie",
         many_stranded: "{} are without the movie",
     },
+    talk: Talk {
+        say: "Talk to the room",
+        open: "React or talk",
+        chat: "Chat",
+        empty: "Nobody has said anything yet",
+        hide: "Hide messages on screen",
+        show: "Show messages on screen",
+        hidden: "Messages hidden only for you",
+    },
     reactions: Reactions {
         react: "React · 1 to 6",
         everyone: "Everyone",
@@ -305,8 +314,12 @@ pub const EN: Strings = Strings {
         episode_missing: "Missing episode",
         reacting: "Reacting",
         reacting_together: "Everyone reacting the same",
+        talking: "Talking during the film",
+        talking_paused: "Talking while paused",
+        conversation: "Chat history",
     },
     demo: Demo {
+        sayings: ["She won't look", "oh she will", "Paused, getting some water", "That boat isn't coming back", "In the book it does, but without him", "LÉO", "Sorry! I promise to keep quiet until the end of the film"],
         badge: "OFFLINE DEMO",
         scenarios: "Fictional scenarios, no video or network",
         video: "Fictional video",

@@ -49,7 +49,7 @@ Uso: sync2gether [OPÇÕES]
   --demo-light             modo demo com o tema claro
   --demo-room-panel        modo demo com o painel da sala aberto
   --demo-open PARTE        abre settings, tracks, volume, scenarios, leave,
-                           details ou lan
+                           details, lan, chat ou quiet
   --demo-size LxA          tamanho da janela do modo demo
   --help, --version
 """

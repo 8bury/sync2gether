@@ -1,4 +1,4 @@
-import { askInvite, bindEvents, renderRoom, setAudioTracks, setPopoverOpen, setRefused, setSubtitleMenuOpen, setTrayOpen, show, showEnded, showEntry, showReaction, showRoom, start, subtitles } from "./app.js";
+import { askInvite, bindEvents, renderRoom, setAudioTracks, setChatTab, setPopoverOpen, setQuiet, setRefused, setSubtitleMenuOpen, setTrayOpen, show, showEnded, showEntry, showReaction, showRoom, showSaying, start, subtitles } from "./app.js";
 import { today } from "./sittings.js";
 
 const FILM = { hash: "a".repeat(64), bytes: 1_450_000_000 };
@@ -68,7 +68,11 @@ const ROOMS = {
   countdown: { ...base, host_file_name: EPISODES[1].name, paused: true, playing: false, episodes: { ...queue, countdown_ms: 7000 } },
   reacting: { ...base, people: FOUR, can_react: true },
   "reacting-together": { ...base, people: FOUR, can_react: true },
-  faces: { ...base, people: FOUR, can_react: true },
+  faces: { ...base, people: FOUR, can_react: true, can_talk: true },
+  talking: { ...base, people: FOUR, can_react: true, can_talk: true },
+  "talking-paused": { ...base, people: FOUR, can_react: true, can_talk: true, paused: true, playing: false, paused_by: "Guest", paused_name: "Bia" },
+  conversation: { ...base, people: FOUR, can_react: true, can_talk: true },
+  quiet: { ...base, people: FOUR, can_react: true, can_talk: true },
   "audio-menu": base,
   subtitles: base,
   "subtitles-menu": base,
@@ -94,6 +98,20 @@ const SCREENS = {
 const MORE = {
   panel: () => setPopoverOpen(true),
   faces: () => setTrayOpen(true),
+  talking: () => {
+    keepReacting([[1, "scare"]]);
+    keepTalking([[1, "Não vai olhar"], [2, "ela vai olhar"]], 5000);
+  },
+  "talking-paused": () => {
+    keepReacting([[2, "laugh"]]);
+    keepTalking([[3, "Pausei, fui pegar água"], [1, "Esse barco não volta"], [2, "No livro volta, mas sem ele"], [1, "LÉO"], [2, "Desculpa! Prometo ficar quieto até o fim do filme"]]);
+  },
+  conversation: () => {
+    keepTalking([[1, "Não vai olhar"], [2, "ela vai olhar"], [3, "Pausei, fui pegar água"], [1, "Esse barco não volta"], [2, "No livro volta, mas sem ele"], [1, "LÉO"], [2, "Desculpa! Prometo ficar quieto até o fim do filme"]]);
+    setPopoverOpen(true);
+    setChatTab(true);
+  },
+  quiet: () => setQuiet(true),
   reacting: () => keepReacting([[0, "scare"], [2, "laugh"]]),
   "reacting-together": () => keepReacting(FOUR.map(({ id }) => [id, "cry"])),
   "host-panel": () => setPopoverOpen(true),
@@ -121,6 +139,12 @@ function keepReacting(felt) {
   const again = () => felt.forEach(([who, face]) => showReaction({ who, face }));
   again();
   setInterval(again, 2000);
+}
+
+function keepTalking(lines, every) {
+  const again = () => lines.forEach(([who, text]) => showSaying({ who, text }));
+  again();
+  if (every) setInterval(again, every);
 }
 
 function showSubtitle(open) {

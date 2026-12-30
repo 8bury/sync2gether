@@ -58,7 +58,7 @@ export function centreState(view, { stream, over }) {
   if (view.buffering) return loading("Carregando o filme…", stream);
   const counting = view.episodes?.countdown_ms !== null && view.episodes?.countdown_ms !== undefined;
   if (!view.paused || view.blocked || counting) return null;
-  return { dim: "paused", title: pausedTitle(view), detail: `em ${formatTime(view.position)}` };
+  return { dim: "paused", title: pausedTitle(view), calm: true, detail: `em ${formatTime(view.position)}` };
 }
 
 export function bannerState(view, notice, toast, hint) {

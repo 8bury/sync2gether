@@ -29,9 +29,12 @@ pub enum Scenario {
     EpisodeMissing
     Reacting
     ReactingTogether
+    Talking
+    TalkingPaused
+    Conversation
 }
 
-pub const SCENARIOS: [(str, Scenario); 27] = [
+pub const SCENARIOS: [(str, Scenario); 30] = [
     ("idle", Scenario.Idle),
     ("sittings", Scenario.Sittings),
     ("join", Scenario.Join),
@@ -59,6 +62,9 @@ pub const SCENARIOS: [(str, Scenario); 27] = [
     ("episode-missing", Scenario.EpisodeMissing),
     ("reacting", Scenario.Reacting),
     ("reacting-together", Scenario.ReactingTogether),
+    ("talking", Scenario.Talking),
+    ("talking-paused", Scenario.TalkingPaused),
+    ("conversation", Scenario.Conversation),
 ]
 
 pub fn Scenario.parse(name: str) -> Option<Scenario> {
@@ -95,9 +101,13 @@ pub fn Scenario.label(s: Scenario, t: words.States) -> str {
         .EpisodeMissing => t.episode_missing.clone(),
         .Reacting => t.reacting.clone(),
         .ReactingTogether => t.reacting_together.clone(),
+        .Talking => t.talking.clone(),
+        .TalkingPaused => t.talking_paused.clone(),
+        .Conversation => t.conversation.clone(),
     }
 }
 
+priv const DEMO_MINUTE: u32 = 1307
 priv const TODAY: i64 = 20_440
 priv const LENGTH: f64 = 6720.0
 priv const STOPPED: f64 = 4360.0
@@ -145,7 +155,7 @@ priv fn crowd(moods: Vec<room.Mood>) -> Vec<room.Person> {
 
 priv fn alone(s: Scenario) -> bool { s == .Waiting || s == .Approval || s == .Choosing || s == .Verifying || s == .Settling || s == .PlayerError }
 
-priv fn on_screen(s: Scenario) -> bool { s == .Reacting || s == .ReactingTogether || s == .Watching || s == .Paused || s == .Awaited || s == .Behind || s == .Reconnecting || s == .Ended || s == .EpisodeCountdown }
+priv fn on_screen(s: Scenario) -> bool { s == .Conversation || s == .Talking || s == .TalkingPaused || s == .Reacting || s == .ReactingTogether || s == .Watching || s == .Paused || s == .Awaited || s == .Behind || s == .Reconnecting || s == .Ended || s == .EpisodeCountdown }
 
 pub fn Scenario.view(s: Scenario, language: words.Language) -> desk.View {
     let t = language.text()
@@ -159,9 +169,10 @@ pub fn Scenario.view(s: Scenario, language: words.Language) -> desk.View {
     v.verified = true
     v.player.status.loaded = true
     v.player.status.duration = LENGTH
-    v.player.status.paused = !(s == .Watching || s == .Behind || s == .Reacting || s == .ReactingTogether)
+    v.player.status.paused = !(s == .Watching || s == .Behind || s == .Reacting || s == .ReactingTogether || s == .Talking || s == .Conversation)
     v.watching = on_screen(s)
     v.can_react = v.watching && v.connected
+    v.can_talk = v.can_react
     if v.watching {
         v.player.status.position = 1865.0
         v.shared_subtitle = .Some(t.demo.subtitle.clone())
@@ -185,6 +196,12 @@ priv fn show_queue(mut v: desk.View, names: [str; 4], copies: [desk.EpisodeCopy;
 priv fn felt(faces: Vec<(u64, room.Face)>) -> Vec<desk.Reaction> {
     let out: Vec<desk.Reaction> = []
     for (who, face) in faces { out.push(desk.Reaction { serial: out.len() + 1, who, face, at: 0.0 }) }
+    out
+}
+
+priv fn told(sayings: [str; 7], lines: Vec<(u64, u64)>) -> Vec<desk.Saying> {
+    let out: Vec<desk.Saying> = []
+    for (who, at) in lines { out.push(desk.Saying { serial: out.len() + 1, who, text: sayings[at].clone(), at: 0.0, minute: DEMO_MINUTE - lines.len().to_u32() + out.len().to_u32() }) }
     out
 }
 
@@ -268,6 +285,16 @@ priv fn Scenario.adjust(s: Scenario, mut v: desk.View, t: words.Strings) {
         },
         .Reacting => v.reactions = felt([(1u64, room.Face.Scare), (2u64, room.Face.Laugh)]),
         .ReactingTogether => v.reactions = felt([(0u64, room.Face.Cry), (1u64, room.Face.Cry), (2u64, room.Face.Cry), (3u64, room.Face.Cry)]),
+        .Talking => {
+            v.sayings = told(t.demo.sayings, [(1u64, 0u64), (2u64, 1u64)])
+            v.reactions = felt([(1u64, room.Face.Scare)])
+        },
+        .TalkingPaused => {
+            v.paused_by = .Some(room.Side.Guest)
+            v.paused_name = .Some("Bia")
+            v.sayings = told(t.demo.sayings, [(3u64, 2u64), (1u64, 3u64), (2u64, 4u64), (1u64, 5u64), (2u64, 6u64)])
+        },
+        .Conversation => v.sayings = told(t.demo.sayings, [(1u64, 0u64), (2u64, 1u64), (3u64, 2u64), (1u64, 3u64), (2u64, 4u64), (1u64, 5u64), (2u64, 6u64)]),
         .EpisodeMissing => {
             let queue = show_queue(mut v, t.demo.episodes, [.Ready, .Missing, .Found, .Different])
             v.episodes = .Some(desk.EpisodesView { editable: false, missing: .Some(2), ..queue })
@@ -295,13 +322,20 @@ pub fn App.reveal(mut a: App, name: str) -> bool {
     if name == "leave" { a.confirm = true } else if name == "details" {
         a.room_panel = true
         a.details = true
-    } else if name == "calm" { a.controls = false } else if name == "lan" { a.lan = true } else if Menu.parse(name) is .Some(menu) { a.menu = menu } else { return false }
+    } else if name == "calm" { a.controls = false } else if name == "chat" {
+        a.room_panel = true
+        a.chat = true
+    } else if name == "quiet" {
+        a.quiet = true
+        a.quiet_told = true
+    } else if name == "lan" { a.lan = true } else if Menu.parse(name) is .Some(menu) { a.menu = menu } else { return false }
     true
 }
 
 pub fn App.show(mut a: App, s: Scenario) {
     a.scenario = .Some(s)
     a.faces = Faces.new()
+    a.talk = Talk.new()
     a.joining = s == Scenario.Connecting
     a.place = if s == Scenario.Browsing { .Browse } else if s == Scenario.Join || s == Scenario.Connecting { .Join } else { .Home }
     a.code.set(if a.place == Place.Join && s == Scenario.Connecting { a.text().common.example_code.clone() } else { "" })
@@ -310,6 +344,8 @@ pub fn App.show(mut a: App, s: Scenario) {
     a.fullscreen = false
     a.view = s.view(a.view.language)
     a.position = a.view.player.status.position
+    a.chat = s == Scenario.Conversation
+    if a.chat { a.room_panel = true }
     a.link = web_link(.Some("https://assistir.example"), a.view)
     a.follow()
 }

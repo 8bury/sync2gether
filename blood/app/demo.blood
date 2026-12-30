@@ -12,7 +12,7 @@ pub fn demo(o: Options, language: words.Language) -> u8 needs { ui.WindowHost, A
     let a = screens.App.new(language)
     a.light = o.light
     a.show(o.scenario)
-    a.room_panel = o.room_panel
+    if o.room_panel { a.room_panel = true }
     if o.reveal is .Some(part) && !a.reveal(part) {
         std.sys.Stdio.eprintln("parte desconhecida: ${part}")
         sh.close()

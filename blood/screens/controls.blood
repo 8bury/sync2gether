@@ -80,7 +80,7 @@ priv fn controls(a: App, mut v: ui.View<Msg>, width: f32, wide: bool) {
         control(mut v, "toggle", which, a.can_toggle(), false, label, .Toggle)
         control(mut v, "back", .Back, live, false, t.back, .Skip(-10.0))
         control(mut v, "forward", .Forward, live, false, t.forward, .Skip(10.0))
-        let spare: f32 = width - 248.0 - (if wide { 236.0 } else { 132.0 })
+        let spare: f32 = width - 248.0 - (if wide { 236.0 } else { 132.0 }) - (if talks(a) { 42.0 } else { 0.0 })
         let steps: f32 = if !queued(a.view) || spare < 42.0 { 0.0 } else if spare < 84.0 { 1.0 } else { 2.0 }
         if steps > 0.0 && a.view.episodes is .Some(q) {
             if steps > 1.0 { control(mut v, "previous", .PreviousEpisode, q.previous.is_some(), false, "${titled(strings.episodes.previous, episode_title(q, q.previous))} · Shift+P", .Step(false)) }
@@ -89,12 +89,13 @@ priv fn controls(a: App, mut v: ui.View<Msg>, width: f32, wide: bool) {
         v.spacer("time-gap", pt(6.0), pt(1.0))
         v.row("time", ui.Box { w: .Hug, h: .Hug }) { mut v =>
             text(mut v, "here", here, mono(13.0), Palette.player().accent)
-            text(mut v, "whole", whole, mono(13.0), ui.Color.srgb(164, 164, 161, 1.0))
+            if width >= 440.0 { text(mut v, "whole", whole, mono(13.0), ui.Color.srgb(164, 164, 161, 1.0)) }
         }
         v.spacer("gap", .Fill, pt(1.0))
         control(mut v, "volume", if a.volume == 0.0 { .Muted } else { .Volume }, true, false, t.volume, if wide { .Mute } else { .Open(.Volume) })
         if wide { volume_bar(a, mut v, 86.0) }
         let subtitled = a.view.player.tracks.any { track => track.kind == desk.TrackKind.Subtitle && track.selected }
+        if talks(a) { control(mut v, "sayings", if a.quiet { .BalloonOff } else { .Balloon }, true, a.quiet, if a.quiet { strings.talk.show } else { strings.talk.hide }, .Quiet) }
         control(mut v, "tracks", .Captions, true, subtitled, t.audio_subtitles, .Open(.Tracks))
         control(mut v, "fullscreen", .Fullscreen, true, false, if a.fullscreen { t.exit_fullscreen } else { t.fullscreen }, .Fullscreen)
     }

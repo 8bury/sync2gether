@@ -314,6 +314,7 @@ pub fn engine(w: Wires, language: words.Language, known: Known, origin: u64) nee
         if now >= beat_at {
             beat_at = now + BEAT_MS
             e.d.view.today = Assets.today()
+            e.d.minute = Assets.minute()
             e.d.allow_remux(w.remux.load(.Acquire))
             e.d.heartbeat()
             e.show = true

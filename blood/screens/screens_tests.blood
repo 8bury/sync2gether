@@ -115,6 +115,7 @@ priv fn order_name(order: desk.Command) -> str {
         .ForgetSitting(id) => "forget ${id}",
         .SetName(name) => "name ${name}",
         .React(face) => "react $face",
+        .Say(text) => "say ${text}",
         .StartStream => "stream",
         .StopStream => "stop stream",
         .Volume(level) => "volume ${level.round().to_i64()}",
@@ -1193,3 +1194,278 @@ test "a reaction already seen does not come back on another screen" {
 }
 
 priv struct Missing {}
+
+priv fn talkative() -> desk.View {
+    let view = cinema()
+    view.can_talk = true
+    view
+}
+
+priv fn Bench.hear(mut b: Bench, who: u64, text: str) {
+    let view = b.a.view.clone()
+    let serial: u64 = 50
+    for each in view.sayings { serial = std.num.max(serial, each.serial) }
+    view.sayings.push(desk.Saying { serial: serial + 1, who, text: text.clone(), at: 0.0 })
+    b.adopt(view)
+    b.pass(700)
+}
+
+priv fn Bench.holds(mut b: Bench, paused: bool) {
+    let view = b.a.view.clone()
+    view.player.status.paused = paused
+    b.adopt(view)
+}
+
+test "C opens the field ready to write and Enter says it" {
+    let b = Bench.new()
+    b.adopt(talkative())
+    b.a.controls = false
+    b.paint()
+    b.press(.Char { ch: 99 })
+    assert b.a.menu == Menu.Faces
+    b.write("café")
+    b.press(.Space)
+    b.press(.Char { ch: 49 })
+    assert b.asked() == "" && b.a.saying.value == "café 1"
+    b.press(.Enter)
+    assert b.asked() == "say café 1"
+    assert b.a.menu == Menu.Nothing && b.a.saying.value.is_empty()
+    b.press(.Space)
+    assert b.asked() == "pause"
+}
+
+test "opened by the circle, the numbers still react" {
+    let b = Bench.new()
+    b.adopt(talkative())
+    assert b.click("React or talk")
+    b.press(digit(2))
+    assert b.asked() == "react Face.Cry" && b.a.menu == Menu.Nothing
+}
+
+test "Escape keeps the draft and an empty Enter only closes" {
+    let b = Bench.new()
+    b.adopt(talkative())
+    b.press(.Char { ch: 99 })
+    b.press(.Enter)
+    assert b.asked() == "" && b.a.menu == Menu.Nothing
+    b.press(.Char { ch: 99 })
+    b.write("espera")
+    b.press(.Escape)
+    assert b.a.menu == Menu.Nothing && b.a.saying.value == "espera" && b.asked() == ""
+}
+
+test "a draft survives a connection that blinks" {
+    let b = Bench.new()
+    b.adopt(talkative())
+    b.press(.Char { ch: 99 })
+    b.write("espera")
+    let gone = talkative()
+    gone.can_talk = false
+    b.adopt(gone)
+    b.a.say()
+    assert b.asked() == "" && b.a.saying.value == "espera"
+    b.adopt(talkative())
+    b.a.say()
+    assert b.asked() == "say espera"
+}
+
+test "a saying stops at its limit" {
+    let b = Bench.new()
+    b.adopt(talkative())
+    b.press(.Char { ch: 99 })
+    let long = ""
+    for _ in 0..200u64 { long.push("é") }
+    b.write(long)
+    assert letters_left(b.a.saying.value) == 0 && b.a.saying.value.len() == room.MAX_SAYING * 2
+}
+
+test "a room that cannot hear sayings offers no field" {
+    let b = Bench.new()
+    b.adopt(cinema())
+    b.press(.Char { ch: 99 })
+    assert b.a.menu == Menu.Nothing
+    assert b.click("React · 1 to 6")
+    assert !shown(b).contains("Talk to the room")
+}
+
+test "what is said shows with its name, leaves on its own and does not bring the controls" {
+    let b = Bench.new()
+    b.adopt(talkative())
+    b.a.controls = false
+    b.hear(1, "ela vai olhar")
+    assert shown(b).contains("ela vai olhar") && shown(b).contains("Ana") && !b.a.controls
+    b.pass(6000)
+    assert b.a.talk.is_empty() && !shown(b).contains("ela vai olhar")
+    assert !b.a.animate(b.clock + FRAME_NS)
+}
+
+test "while the film is paused the talk stays, without redrawing all the time" {
+    let b = Bench.new()
+    b.adopt(talkative())
+    b.holds(true)
+    b.hear(1, "volta um pouco")
+    b.pass(30_000)
+    assert shown(b).contains("volta um pouco")
+    assert !b.a.animate(b.clock + FRAME_NS)
+    b.holds(false)
+    b.pass(2000)
+    assert shown(b).contains("volta um pouco")
+    b.pass(1500)
+    assert b.a.talk.is_empty()
+}
+
+test "paused, the room is invited to talk" {
+    let b = Bench.new()
+    b.adopt(talkative())
+    assert !b.has("Talk to the room")
+    b.holds(true)
+    assert b.click("Talk to the room")
+    assert b.a.menu == Menu.Faces
+    b.write("oi")
+    b.press(.Enter)
+    assert b.asked() == "say oi"
+}
+
+test "whoever speaks wears the face in the saying, not beside it" {
+    let b = Bench.new()
+    b.adopt(talkative())
+    b.a.controls = false
+    b.hear(1, "não vai olhar")
+    b.feel([(1u64, room.Face.Scare)])
+    assert sizes(b, false).is_empty() && b.a.faces.pose(1).is_some()
+    b.feel([(2u64, room.Face.Scare)])
+    assert sizes(b, false).len() == 1
+}
+
+test "long sayings fold inside a narrow window and only the newest fit" {
+    let b = Bench.sized(.En, 480.0, 480.0)
+    b.adopt(talkative())
+    b.holds(true)
+    let long = ""
+    for _ in 0..140u64 { long.push("w") }
+    for _ in 0..14u64 { b.hear(2, long) }
+    assert b.a.talk.count() == 12
+    let rows = folded(mut b.scene.slab.v, long, medium(15.0), 160.0)
+    assert rows.len() > 1 && std.text.join(rows, "") == long
+    for row in rows { assert b.scene.slab.v.measure_text(row, medium(15.0)) <= 160.0 }
+    let .Some(invite) = b.named("Talk to the room") else { fail Missing {} }
+    assert invite.y + invite.h < 480.0 - CONTROLS && invite.x >= 0.0
+}
+
+test "a saying already seen does not come back on another screen" {
+    let b = Bench.new()
+    let view = talkative()
+    view.watching = false
+    b.adopt(view)
+    b.hear(1, "oi")
+    assert b.a.talk.is_empty()
+    b.a.view.watching = true
+    b.adopt(b.a.view.clone())
+    b.pass(100)
+    assert b.a.talk.is_empty()
+}
+
+priv fn Bench.settle_chat(mut b: Bench) {
+    b.a.follow_told(mut b.scene)
+    b.wait(1000)
+    b.wait(1000)
+}
+
+test "the history keeps what left the screen, with the time it was sent, until the room is left" {
+    let b = Bench.new()
+    let view = talkative()
+    view.sayings.push(desk.Saying { serial: 9, who: 1, text: "ela vai olhar", at: 0.0, minute: 1267 })
+    b.adopt(view)
+    b.adopt(talkative())
+    b.pass(8000)
+    assert b.a.talk.is_empty() && !shown(b).contains("ela vai olhar")
+    b.a.room_panel = true
+    b.paint()
+    assert b.click("Chat")
+    assert shown(b).contains("ela vai olhar") && shown(b).contains("21:07") && shown(b).contains("Ana")
+    assert b.click("Room")
+    assert !shown(b).contains("ela vai olhar")
+    b.adopt(desk.View {})
+    b.adopt(talkative())
+    b.a.room_panel = true
+    b.a.chat = true
+    b.paint()
+    assert shown(b).contains("Nobody has said anything yet")
+}
+
+test "the clock is always two and two" {
+    assert clock(0) == "00:00" && clock(545) == "09:05" && clock(1439) == "23:59"
+}
+
+test "with the sayings off nothing covers the film and the history still fills" {
+    let b = Bench.new()
+    b.adopt(talkative())
+    b.hear(1, "antes")
+    assert b.click("Hide messages on screen")
+    assert shown(b).contains("Messages hidden only for you")
+    b.pass(600)
+    assert b.a.talk.is_empty()
+    b.hear(1, "depois")
+    b.holds(true)
+    assert b.a.talk.is_empty() && !shown(b).contains("depois") && !b.has("Talk to the room")
+    b.press(.Char { ch: 99 })
+    assert b.a.menu == Menu.Nothing && b.a.room_panel && shown(b).contains("depois")
+    b.write("oi")
+    b.press(.Enter)
+    assert b.asked() == "say oi"
+    assert b.click("Show messages on screen")
+    b.press(.Escape)
+    b.pass(100)
+    assert !b.a.room_panel && b.a.talk.is_empty()
+    b.hear(1, "agora")
+    assert shown(b).contains("agora")
+}
+
+test "typing in the chat never reaches the film" {
+    let b = Bench.new()
+    b.adopt(talkative())
+    b.a.room_panel = true
+    b.a.chat = true
+    b.paint()
+    b.press(.Char { ch: 99 })
+    b.write("fim")
+    b.press(.Space)
+    b.press(.Char { ch: 109 })
+    b.press(.Char { ch: 49 })
+    assert b.asked() == "" && b.a.saying.value == "fim m1" && !b.a.fullscreen
+    b.press(.Enter)
+    assert b.asked() == "say fim m1" && b.a.room_panel
+}
+
+test "the history follows the newest unless someone scrolled up" {
+    for wide in [960.0f32, 560.0f32] {
+        let b = Bench.sized(.En, wide, 480.0)
+        b.adopt(talkative())
+        b.a.room_panel = true
+        b.a.chat = true
+        for i in 0..20u64 { b.hear(1, "fala ${i}") }
+        b.settle_chat()
+        b.settle_chat()
+        let list = b.a.chat_id().child("told")
+        let end = b.scene.scroll_of(list)
+        assert end > 200.0
+        b.hear(1, "mais uma")
+        b.settle_chat()
+        assert b.scene.scroll_of(list) > end
+        b.scene.input(mut b.a, .Wheel { x: wide - 100.0, y: 200.0, dy: 0.0 - 300.0 })
+        let up = b.scene.scroll_of(list)
+        assert up < end
+        b.hear(1, "outra")
+        b.settle_chat()
+        assert b.scene.scroll_of(list) == up
+    }
+}
+
+test "the history is bounded" {
+    let b = Bench.new()
+    b.adopt(talkative())
+    let view = talkative()
+    for i in 0..260u64 { view.sayings.push(desk.Saying { serial: i + 1, who: 1, text: "${i}", at: 0.0 }) }
+    b.adopt(view)
+    assert b.a.talk.told.len() == 200 && b.a.talk.told[199].text == "259"
+}

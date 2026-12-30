@@ -55,7 +55,7 @@ pub fn Guest.react(mut g: Guest, face: Face, now: f64) -> bool {
     true
 }
 
-priv fn Guest.me(g: Guest) -> Option<u64> {
+fn Guest.me(g: Guest) -> Option<u64> {
     let .Some(state) = g.snapshot else { return .None }
     let .Some(crowd) = state.crowd else { return .None }
     .Some(crowd.you)

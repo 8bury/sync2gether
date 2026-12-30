@@ -45,12 +45,15 @@ priv fn player(a: App, mut v: ui.View<Msg>, wide: f32, high: f32) {
         touch(a, mut v)
         if shown { chrome(a, mut v, at, wide, high) }
         reaction_layer(a, mut v, wide, high, shown)
+        talk_layer(a, mut v, wide, high, shown)
+        if a.quiet_told && shown { quiet_note(a, mut v, wide) }
         if at != .Ended { toast(a, mut v, wide, CONTROLS + 14.0) }
         countdown_card(a, mut v, wide, high, CONTROLS + 12.0)
     }
     if a.menu == Menu.Nothing && !a.confirm {
         v.key(.Space, ui.Mods {}, .Toggle)
         reaction_keys(mut v)
+        if talks(a) { v.key(.Char { ch: 99 }, ui.Mods {}, .Talk) }
         v.key(.Left, ui.Mods {}, .Skip(-10.0))
         v.key(.Right, ui.Mods {}, .Skip(10.0))
         v.key(.Char { ch: 102 }, ui.Mods {}, .Fullscreen)
@@ -114,7 +117,8 @@ priv fn chrome(a: App, mut v: ui.View<Msg>, at: Centre, wide: f32, high: f32) {
         scrim(mut v, "bottom", CONTROLS + 26.0, false)
     }
     let top: f32 = bar + if noticed(a.view) { 76.0 } else { 0.0 }
-    middle(a, mut v, at, wide, top, std.num.max<f32>(high - CONTROLS - 4.0 - top, 48.0))
+    let covered = at == .Paused && wide < 760.0 && !a.talk.is_empty()
+    middle(a, mut v, if covered { .Nothing } else { at }, wide, top, std.num.max<f32>(high - CONTROLS - 4.0 - top, 48.0))
     v.col("bars", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         v.row("title-bar", ui.Box { style: pad, w: .Fill, h: pt(bar), align: .Center }) { mut v => title_bar(a, mut v, wide - side * 2.0) }
         if noticed(a.view) {
@@ -167,7 +171,7 @@ priv fn own_circle(a: App, mut v: ui.View<Msg>, ring: Ring) {
             v.spacer("before", pt(spot.x), pt(1.0))
             v.rect("mine", ui.Box { style: look, w: pt(ring.size), h: pt(ring.size) })
             v.on_click(.Open(.Faces))
-            v.describe(0, a.text().reactions.react)
+            v.describe(0, if talks(a) { a.text().talk.open } else { a.text().reactions.react })
         }
     }
 }

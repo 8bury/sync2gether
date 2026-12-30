@@ -34,6 +34,19 @@ pub fn Faces.of(f: Faces, who: u64) -> Option<room.Face> {
     .None
 }
 
+@derive(Copy)
+pub struct Pose {
+    pub face: room.Face
+    pub pop: f32
+    pub phase: f32
+}
+
+fn Faces.pose(f: Faces, who: u64) -> Option<Pose> {
+    if f.union > 0.05 { return .None }
+    for each in f.live { if each.who == who { return .Some(Pose { face: each.face, pop: spring(seconds(f.now - each.faced)), phase: ((f.now - each.faced) % LOOP_NS).to_f32() / LOOP_NS.to_f32() }) } }
+    .None
+}
+
 pub fn everyone_agrees(f: Faces, people: Vec<room.Person>) -> bool {
     let shared: Option<room.Face> = .None
     let count: u64 = 0
@@ -78,13 +91,18 @@ priv fn Faces.step(mut f: Faces, view: desk.View, now: u64, lasting: bool) {
 
 pub fn App.animate(mut a: App, now_ns: u64) -> bool {
     let before = !a.faces.is_empty()
+    let talking = false
     if a.watching() {
-        a.faces.step(a.view, now_ns, a.scenario == .Some(Scenario.Reacting) || a.scenario == .Some(Scenario.ReactingTogether))
+        a.faces.step(a.view, now_ns, a.scenario == .Some(Scenario.Reacting) || a.scenario == .Some(Scenario.ReactingTogether) || a.scenario == .Some(Scenario.Talking))
+        let stays = resting(a.view) || a.scenario == .Some(Scenario.Talking)
+        talking = a.talk.step(a.view, now_ns, stays, a.controls || a.must_show_controls(), a.menu == Menu.Faces, a.quiet || conversing(a))
     } else {
         a.faces.live.clear()
+        talking = !a.talk.is_empty()
+        a.talk.forget(a.view)
         for reaction in a.view.reactions { a.faces.seen = std.num.max(a.faces.seen, reaction.serial) }
     }
-    before || !a.faces.is_empty()
+    before || talking || !a.faces.is_empty()
 }
 
 priv fn seconds(ns: u64) -> f32 { (ns.to_f64() / 1_000_000_000.0).to_f32() }
@@ -122,16 +140,17 @@ priv fn seats(a: App, right: f32, room: f32, shown: bool) -> Vec<Seat> {
         let spot = line[line.len() - 1 - back]
         let live: Option<Live> = .None
         for each in f.live { if each.who == spot.person.id { live = .Some(each) } }
-        if live.is_none() && !shown { continue }
+        let speaks = a.talk.speaks(spot.person.id)
+        if (live.is_none() || (speaks && f.union < 0.01)) && !shown { continue }
         let seat = Seat { person: spot.person.clone(), shade: spot.shade, x: 0.0, size: SMALL, level: 0.0, face: .None, pop: 0.0, phase: 0.0, bob: 0.0 }
         if live is .Some(each) {
             let left = each.until.saturating_sub(f.now)
             let leaving: f32 = soft(1.0 - seconds(left) / seconds(LEAVING_NS))
-            let grown: f32 = spring(seconds(f.now - each.since)) * (1.0 - leaving)
+            let grown: f32 = spring(seconds(f.now - each.since)) * (1.0 - leaving) * if speaks { f.union } else { 1.0 }
             seat.level = unit(grown)
             seat.size = SMALL + (big - SMALL) * grown
             if !shown { seat.size *= soft(seconds(f.now - each.since) / 0.15) * soft(seconds(left) / 0.2) }
-            if left > LEAVING_NS / 2 && f.now - each.faced > FLIP_NS { seat.face = .Some(each.face) }
+            if (!speaks || f.union > 0.05) && left > LEAVING_NS / 2 && f.now - each.faced > FLIP_NS { seat.face = .Some(each.face) }
             seat.pop = spring(seconds((f.now - each.faced).saturating_sub(FLIP_NS)))
             seat.phase = ((f.now - each.faced) % LOOP_NS).to_f32() / LOOP_NS.to_f32()
             seat.bob = std.f32.sin(seconds(f.now - each.since) * 4.2) * 2.0 * seat.level
@@ -202,7 +221,6 @@ pub fn face_circle(mut v: ui.View<Msg>, key: str, face: room.Face, fill: ui.Colo
 }
 
 priv const TRAY: f32 = 330.0
-priv const CELL: f32 = 51.0
 
 pub fn reacts(a: App) -> bool { a.view.can_react && a.watching() }
 
@@ -213,19 +231,22 @@ priv fn face_menu(a: App, mut v: ui.View<Msg>) {
     let demo: f32 = if a.scenario.is_some() { 47.0 } else { 0.0 }
     let bar: f32 = if v.height() - demo < 420.0 { 50.0 } else { 58.0 }
     let side: f32 = if wide < WIDE { 16.0 } else { 28.0 }
-    let spot = Spot { left: wide - side - TRAY, top: demo + bar, bottom: 0.0, width: TRAY, tall: 100.0 }
+    let width: f32 = if talks(a) { std.num.min<f32>(TALK_TRAY, wide - side * 2.0) } else { TRAY }
+    let spot = Spot { left: wide - side - width, top: demo + bar, bottom: 0.0, width, tall: tray_height(a) + 2.0 }
+    let numbered = !a.writing && a.saying.value.is_empty()
     menu(mut v, "face-menu", spot, c) { mut v =>
         v.row("faces", ui.Box { w: .Fill, h: .Hug }) { mut v =>
             for i in 0..room.FACES.len {
                 let look = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(white(0.1)), radius: 8.0, pad: ui.Insets.xy(0.0, 5.0) })
-                v.col("face-${i}", ui.Box { style: look, w: pt(CELL), h: .Hug, gap: 5.0, align: .Center }) { mut v =>
+                v.col("face-${i}", ui.Box { style: look, w: pt((width - 26.0) / 6.0), h: .Hug, gap: 5.0, align: .Center }) { mut v =>
                     v.on_click(.React(room.FACES[i]))
                     v.describe(0, t.faces[i])
                     face_circle(mut v, "circle", room.FACES[i], c.text, Ring { size: 40.0, edge: 0.0, back: c.text }, 1.0, 0.0)
-                    text(mut v, "key", "${i + 1}", mono(11.0), c.muted)
+                    text(mut v, "key", "${i + 1}", mono(11.0), if numbered { c.muted } else { ui.Color.clear() })
                 }
             }
         }
+        if talks(a) { talk_field(a, mut v, c) }
         reaction_keys(mut v)
     }
 }

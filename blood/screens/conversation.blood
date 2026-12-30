@@ -1,0 +1,98 @@
+namespace screens
+
+priv const FIELD_FOOT: f32 = 76.0
+priv const HEAD: f32 = 70.0
+priv const NEAR_END: f32 = 60.0
+priv const NOTE_MS: i64 = 2600
+
+@derive(Copy, Eq)
+priv struct Rolled {
+    list: ui.Id
+    most: f32
+}
+
+fn has_chat(a: App) -> bool { talks(a) || !a.talk.told.is_empty() }
+
+fn conversing(a: App) -> bool { a.watching() && a.room_panel && a.chat && has_chat(a) }
+
+fn clock(minute: u32) -> str { "${two((minute / 60 % 24).to_u64())}:${two((minute % 60).to_u64())}" }
+
+fn App.chat_id(a: App) -> ui.Id {
+    let root = ui.Id.root().child("root")
+    let around = if a.wide_panel { root.child("frame").child("watching") } else { root.child("room-sheet").child("place") }
+    around.child("chat")
+}
+
+fn App.hush(mut a: App, mut cmds: ui.Cmds<Msg>) {
+    a.quiet = !a.quiet
+    a.quiet_told = a.quiet
+    a.quiet_turn += 1
+    if a.quiet { cmds.after(std.time.millis(NOTE_MS), .QuietTold(a.quiet_turn)) }
+}
+
+pub fn App.follow_told(mut a: App, mut scene: ui.Scene<Msg>) {
+    a.wide_panel = scene.vp().w >= 720.0
+    if !conversing(a) {
+        a.rolled = .None
+        return
+    }
+    let list = a.chat_id().child("told")
+    let .Some(area) = scene.rect_of(list) else { return }
+    let .Some(told) = scene.rect_of(list.child("lines")) else { return }
+    let most = std.num.max<f32>(told.h - area.h, 0.0)
+    let at = scene.scroll_of(list)
+    let follows = match a.rolled {
+        .Some(rolled) => rolled.list != list || (rolled.most != most && at >= rolled.most - NEAR_END),
+        .None => true,
+    }
+    a.rolled = .Some(Rolled { list, most })
+    if follows && at != most && scene.eph.scroll_by(list, most - at, most, scene.now_ns) { scene.invalidate() }
+}
+
+priv fn conversation(a: App, mut v: ui.View<Msg>, high: f32, look: ui.StyleId, c: Palette) {
+    let t = a.text().talk
+    let live = talks(a)
+    let left: f32 = high - HEAD - (if live { FIELD_FOOT } else { 0.0 })
+    let head = v.style(ui.Style { pad: ui.Insets { left: 16.0, right: 16.0, top: 16.0, bottom: 0.0 } })
+    let lines = v.style(ui.Style { pad: ui.Insets { left: 16.0, right: 16.0, top: 8.0, bottom: 12.0 } })
+    let foot = v.style(ui.Style { pad: ui.Insets { left: 16.0, right: 16.0, top: 16.0, bottom: 16.0 } })
+    v.col("chat", ui.Box { style: look, w: pt(PANEL), h: pt(high) }) { mut v =>
+        v.row("head", ui.Box { style: head, w: .Fill, h: pt(HEAD) }) { mut v => panel_head(a, mut v, c) }
+        v.scroll("told", ui.Box { w: .Fill, h: pt(std.num.max<f32>(left, 40.0)) }) { mut v =>
+            v.col("lines", ui.Box { style: lines, w: .Fill, h: .Hug, min_h: std.num.max<f32>(left, 40.0), gap: 14.0, justify: .End }) { mut v =>
+                if a.talk.told.is_empty() { wrapped(mut v, "empty", t.empty, sans(14.0), c.muted) }
+                for i in 0..a.talk.told.len() { told_row(mut v, "told-${i}", a.talk.told[i], c) }
+            }
+        }
+        if live { v.row("foot", ui.Box { style: foot, w: .Fill, h: pt(FIELD_FOOT) }) { mut v => talk_field(a, mut v, c) } }
+    }
+}
+
+priv fn told_row(mut v: ui.View<Msg>, key: str, told: Told, c: Palette) {
+    let ring = Ring { size: 28.0, edge: 0.0, back: c.surface }
+    let width: f32 = PANEL - 32.0 - 38.0
+    v.row(key, ui.Box { w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+        circle(mut v, "circle", room.Person { mood: .Here, ..told.person.clone() }, told.shade, ring, c)
+        v.col("said", ui.Box { w: pt(width), h: .Hug, gap: 1.0 }) { mut v =>
+            v.row("top", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
+                single(mut v, "name", told.person.name, medium(13.0), c.muted, width - 48.0)
+                v.spacer("gap", .Fill, pt(1.0))
+                text(mut v, "when", clock(told.minute), mono(12.0), c.muted)
+            }
+            wrapped(mut v, "words", told.text, sans(15.0), c.text)
+        }
+    }
+}
+
+priv fn quiet_note(a: App, mut v: ui.View<Msg>, wide: f32) {
+    let side: f32 = if wide < WIDE { 16.0 } else { 28.0 }
+    let look = v.style(ui.Style { bg: .Some(ui.Color.srgb(26, 26, 26, 0.94)), radius: 8.0, pad: ui.Insets.xy(12.0, 7.0) })
+    let row = v.style(ui.Style { pad: ui.Insets.xy(side, 0.0) })
+    v.col("quiet-place", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.spacer("above", pt(1.0), .Fill)
+        v.row("quiet-row", ui.Box { style: row, w: .Fill, h: .Hug, justify: .End }) { mut v =>
+            v.row("quiet", ui.Box { style: look, w: .Hug, h: .Hug }) { mut v => text(mut v, "words", a.text().talk.hidden, medium(14.0), white(1.0)) }
+        }
+        space(mut v, "below", CONTROLS)
+    }
+}

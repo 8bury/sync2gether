@@ -1,0 +1,343 @@
+namespace screens
+
+priv const SPOKEN_NS: u64 = 3_500_000_000
+priv const LETTER_NS: u64 = 55_000_000
+priv const LONGEST_NS: u64 = 10_000_000_000
+priv const RESUMED_NS: u64 = 2_500_000_000
+priv const UNROLL_NS: u64 = 340_000_000
+priv const FOLD_NS: u64 = 280_000_000
+priv const MOST_LINES: u64 = 12
+priv const MOST_TOLD: u64 = 200
+priv const LINE_GAP: f32 = 10.0
+priv const INVITE: f32 = 290.0
+pub const TALK_TRAY: f32 = 412.0
+pub const TALK_FIELD: f32 = 44.0
+
+priv struct Line {
+    serial: u64
+    person: room.Person
+    shade: f32
+    text: str
+    since: u64
+    until: u64
+}
+
+priv struct Told {
+    person: room.Person
+    shade: f32
+    text: str
+    minute: u32
+}
+
+pub struct Talk {
+    priv lines: Vec<Line>
+    priv told: Vec<Told>
+    priv kept: u64
+    priv seen: u64
+    priv now: u64
+    priv lowered: f32
+    priv tray: f32
+}
+
+pub fn Talk.new() -> Talk { Talk { lines: [], told: [], kept: 0, seen: 0, now: 0, lowered: 0.0, tray: 0.0 } }
+
+pub fn Talk.is_empty(t: Talk) -> bool { t.lines.is_empty() }
+
+pub fn Talk.count(t: Talk) -> u64 { t.lines.len() }
+
+fn Talk.speaks(t: Talk, who: u64) -> bool { t.lines.any { line => line.person.id == who } }
+
+fn Talk.keep(mut t: Talk, view: desk.View) {
+    if view.role is .Local { t.told.clear() }
+    for saying in view.sayings {
+        if saying.serial <= t.kept { continue }
+        t.kept = saying.serial
+        for i in 0..view.people.len() {
+            if view.people[i].id != saying.who { continue }
+            t.told.push(Told { person: view.people[i].clone(), shade: SHADES[i % 4], text: saying.text.clone(), minute: saying.minute })
+        }
+    }
+    if t.told.len() > MOST_TOLD { t.told.drop_front(t.told.len() - MOST_TOLD) }
+}
+
+fn Talk.forget(mut t: Talk, view: desk.View) {
+    t.lines.clear()
+    for saying in view.sayings { t.seen = std.num.max(t.seen, saying.serial) }
+}
+
+priv fn reading_ns(text: str) -> u64 {
+    let letters: u64 = 0
+    for _ in text.chars() { letters += 1 }
+    std.num.min(SPOKEN_NS + letters * LETTER_NS, LONGEST_NS)
+}
+
+priv fn Talk.hear(mut t: Talk, view: desk.View, saying: desk.Saying) {
+    for i in 0..view.people.len() {
+        if view.people[i].id != saying.who { continue }
+        t.lines.push(Line { serial: saying.serial, person: view.people[i].clone(), shade: SHADES[i % 4], text: saying.text.clone(), since: t.now, until: t.now + reading_ns(saying.text) })
+    }
+    if t.lines.len() > MOST_LINES { t.lines.drop_front(t.lines.len() - MOST_LINES) }
+}
+
+priv fn toward(from: f32, on: bool, passed: f32) -> f32 {
+    let target: f32 = if on { 1.0 } else { 0.0 }
+    let next = from + (target - from) * std.num.min<f32>(passed * 12.0, 1.0)
+    if std.num.max<f32>(next - target, target - next) < 0.004 { target } else { next }
+}
+
+fn Talk.step(mut t: Talk, view: desk.View, now: u64, stays: bool, lowered: bool, tray: bool, silent: bool) -> bool {
+    let quiet = t.lines.is_empty()
+    let passed: f32 = if quiet { 1.0 } else { std.num.min<f32>(seconds(now.saturating_sub(t.now)), 0.034) }
+    let before = (t.lowered, t.tray)
+    t.now = now
+    for saying in view.sayings {
+        if saying.serial <= t.seen { continue }
+        t.seen = saying.serial
+        if !silent { t.hear(view, saying) }
+    }
+    if silent {
+        for i in 0..t.lines.len() { t.lines[i].until = std.num.min(t.lines[i].until, now + FOLD_NS) }
+    } else if stays {
+        for i in 0..t.lines.len() { t.lines[i].until = std.num.max(t.lines[i].until, now + RESUMED_NS) }
+    }
+    let count = t.lines.len()
+    t.lines.retain { line => line.until > now }
+    t.lowered = toward(t.lowered, lowered, passed)
+    t.tray = toward(t.tray, tray, passed)
+    if t.lines.is_empty() { return !quiet }
+    let (was_lowered, was_tray) = before
+    t.lines.len() != count || was_lowered != t.lowered || was_tray != t.tray || t.lines.any { line => now - line.since < UNROLL_NS * 2 || line.until - now < FOLD_NS + 50_000_000 }
+}
+
+pub fn talks(a: App) -> bool { a.view.can_talk && a.watching() }
+
+priv fn resting(v: desk.View) -> bool { v.player.status.paused || v.player.status.ended }
+
+pub fn folded(mut v: ui.View<Msg>, words: str, font: ui.Font, width: f32) -> Vec<str> {
+    let out: Vec<str> = []
+    let line: str = ""
+    for word in std.text.split(words, " ") {
+        let longer = if line.is_empty() { word.clone() } else { "${line} ${word}" }
+        if v.measure_text(longer, font) <= width {
+            line = longer
+            continue
+        }
+        if !line.is_empty() { out.push(line.clone()) }
+        line = ""
+        for c in word.chars() {
+            let more = line.clone()
+            std.text.push_scalar(mut more, c)
+            if !line.is_empty() && v.measure_text(more, font) > width {
+                out.push(line.clone())
+                line = ""
+                std.text.push_scalar(mut line, c)
+            } else { line = more }
+        }
+    }
+    if !line.is_empty() { out.push(line.clone()) }
+    out
+}
+
+@derive(Copy)
+priv struct Shape {
+    pill: f32
+    words: f32
+    name: f32
+    row: f32
+}
+
+priv fn Shape.of(wide: f32, high: f32) -> Shape {
+    if wide < 640.0 || high < 420.0 { Shape { pill: 36.0, words: 15.0, name: 12.0, row: 20.0 } } else { Shape { pill: 44.0, words: 17.0, name: 13.0, row: 23.0 } }
+}
+
+priv struct Spoken {
+    at: u64
+    rows: Vec<str>
+    name: str
+    name_width: f32
+    width: f32
+    height: f32
+    grown: f32
+    last: bool
+}
+
+priv fn spoken(a: App, mut v: ui.View<Msg>, shape: Shape, wide: f32) -> Vec<Spoken> {
+    let t = a.talk
+    let out: Vec<Spoken> = []
+    let most: f32 = (wide * 0.5 - 110.0).clamp(std.num.min<f32>(270.0, wide - 32.0), 420.0) - shape.pill - 38.0
+    for at in 0..t.lines.len() {
+        let line = t.lines[at]
+        let name = shorten(mut v, line.person.name, medium(shape.name), 84.0)
+        let name_width = v.measure_text(name, medium(shape.name))
+        let rows = folded(mut v, line.text, medium(shape.words), std.num.max<f32>(most - name_width, 60.0))
+        let longest: f32 = 0.0
+        for row in rows { longest = std.num.max<f32>(longest, v.measure_text(row, medium(shape.words))) }
+        let opened: f32 = seconds(t.now - line.since) / seconds(UNROLL_NS)
+        let left: f32 = seconds(line.until.saturating_sub(t.now)) / seconds(FOLD_NS)
+        let last = !t.lines[at + 1..].any { later => later.person.id == line.person.id }
+        out.push(Spoken {
+            at,
+            name,
+            name_width,
+            width: std.f32.ceil(longest) + name_width + shape.pill + 38.0,
+            height: shape.pill + shape.row * (rows.len().to_f32() - 1.0),
+            rows: move rows,
+            grown: soft(opened) * soft(left),
+            last,
+        })
+    }
+    out
+}
+
+priv fn talk_top(a: App, wide: f32, high: f32, shown: bool) -> f32 {
+    let t = a.talk
+    let bar: f32 = if high < 420.0 { 52.0 } else { 64.0 }
+    let side: f32 = if wide < WIDE { 16.0 } else { 28.0 }
+    let top: f32 = 14.0 + (bar - 14.0) * t.lowered
+    if noticed(a.view) && shown && wide < 1000.0 { top += 76.0 }
+    for seat in seats(a, wide - side - 6.0, wide - side * 2.0, shown) {
+        if seat.level > 0.0 { top = std.num.max<f32>(top, top + ((bar - SMALL) / 2.0 + seat.size + 42.0 - top) * seat.level) }
+    }
+    std.num.max<f32>(top, (bar + tray_height(a) + 6.0) * t.tray)
+}
+
+priv fn talk_layer(a: App, mut v: ui.View<Msg>, wide: f32, high: f32, shown: bool) {
+    let calling = !a.quiet && !conversing(a) && shown && talks(a) && resting(a.view) && a.menu != Menu.Faces && !a.view.preparing && !a.view.scheduled
+    if a.talk.is_empty() && !calling { return }
+    let c = Palette.player()
+    let shape = Shape.of(wide, high)
+    let side: f32 = if wide < WIDE { 16.0 } else { 28.0 }
+    let top = talk_top(a, wide, high, shown)
+    let floor: f32 = if resting(a.view) { high - CONTROLS - 62.0 } else { high * 0.62 }
+    let said = spoken(a, mut v, shape, wide)
+    let tall: f32 = 0.0
+    let first = said.len()
+    while first > 0 {
+        let next: f32 = tall + (said[first - 1].height + LINE_GAP) * said[first - 1].grown
+        if first < said.len() && top + next > floor { break }
+        tall = next
+        first -= 1
+    }
+    v.col("talk", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        space(mut v, "above", top)
+        for i in first..said.len() {
+            let each = said[i]
+            v.row("line-${a.talk.lines[each.at].serial}", ui.Box { w: .Fill, h: pt((each.height + LINE_GAP) * each.grown) }) { mut v =>
+                let width: f32 = shape.pill + (each.width - shape.pill) * each.grown
+                v.spacer("before", pt(std.num.max<f32>(wide - side - width, 0.0)), pt(1.0))
+                pill(a, mut v, each, shape, width, c)
+            }
+        }
+        if calling { talk_invite(a, mut v, std.num.min<f32>(INVITE, wide - side * 2.0), wide - side, c) }
+    }
+}
+
+priv fn pill(a: App, mut v: ui.View<Msg>, each: Spoken, shape: Shape, width: f32, c: Palette) {
+    let line = a.talk.lines[each.at]
+    let tone = ui.Color.mix_srgb(c.text, c.background, line.shade)
+    let ink = c.action_ink
+    let look = v.style(ui.Style { bg: .Some(tone), radius: shape.pill * 0.5, pad: ui.Insets.zero(), clip_children: true, opacity: unit(each.grown * 3.0) })
+    let inner = v.style(ui.Style { pad: ui.Insets { left: 18.0, right: 0.0, top: 0.0, bottom: 0.0 }, opacity: unit(each.grown * 3.0 - 2.0) })
+    v.stack("pill", ui.Box { style: look, w: pt(width), h: pt(each.height) }) { mut v =>
+        if each.grown > 0.66 {
+            v.row("said", ui.Box { style: inner, w: .Fill, h: .Fill, gap: 10.0, align: .Center }) { mut v =>
+                text(mut v, "name", each.name, medium(shape.name), ink)
+                v.col("rows", ui.Box { w: .Hug, h: .Hug }) { mut v =>
+                    for r in 0..each.rows.len() {
+                        v.row("row-${r}", ui.Box { w: .Hug, h: pt(shape.row), align: .Center }) { mut v => text(mut v, "words", each.rows[r], medium(shape.words), ink) }
+                    }
+                }
+            }
+        }
+        v.row("end", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+            v.spacer("until", pt(std.num.max<f32>(width - shape.pill, 0.0)), pt(1.0))
+            v.row("own", ui.Box { w: pt(shape.pill), h: pt(shape.pill), align: .Center, justify: .Center }) { mut v =>
+                if each.last && a.faces.pose(line.person.id) is .Some(pose) {
+                    face_circle(mut v, "face", pose.face, tone, Ring { size: shape.pill - 6.0, edge: 0.0, back: tone }, pose.pop, pose.phase)
+                } else {
+                    text(mut v, "letter", initial(line.person.name), medium(shape.name + 2.0), ink)
+                }
+            }
+        }
+    }
+}
+
+priv fn keycap(mut v: ui.View<Msg>, key: str, label: str, c: Palette) {
+    let look = v.style(ui.Style { bg: .Some(white(0.14)), radius: 6.0, pad: ui.Insets.xy(9.0, 0.0) })
+    v.row(key, ui.Box { style: look, w: .Hug, h: pt(24.0), align: .Center }) { mut v => text(mut v, "label", label, mono(12.0), c.text) }
+}
+
+priv fn talk_invite(a: App, mut v: ui.View<Msg>, width: f32, right: f32, c: Palette) {
+    let look = v.style(ui.Style { bg: .Some(ui.Color.srgb(26, 26, 26, 0.92)), hover_bg: .Some(ui.Color.srgb(42, 42, 42, 0.96)), radius: 22.0, pad: ui.Insets { left: 18.0, right: 10.0, top: 0.0, bottom: 0.0 } })
+    v.row("invite", ui.Box { w: .Fill, h: pt(44.0) }) { mut v =>
+        v.spacer("before", pt(std.num.max<f32>(right - width, 0.0)), pt(1.0))
+        v.row("say", ui.Box { style: look, w: pt(width), h: pt(44.0), align: .Center }) { mut v =>
+            v.on_click(.Talk)
+            v.describe(0, a.text().talk.say)
+            text(mut v, "words", if a.saying.value.is_empty() { a.text().talk.say } else { shorten(mut v, a.saying.value, sans(16.0), width - 72.0) }, sans(16.0), c.muted)
+            v.spacer("gap", .Fill, pt(1.0))
+            keycap(mut v, "key", "C", c)
+        }
+    }
+}
+
+fn tray_height(a: App) -> f32 { 98.0 + if talks(a) { TALK_FIELD + 8.0 } else { 0.0 } }
+
+priv fn letters_left(typed: str) -> u64 {
+    let count: u64 = 0
+    for _ in typed.chars() { count += 1 }
+    room.MAX_SAYING.saturating_sub(count)
+}
+
+priv fn talk_field(a: App, mut v: ui.View<Msg>, c: Palette) {
+    let hint = a.text().talk.say
+    let font = sans(16.0)
+    let box = v.style(ui.Style { bg: .Some(c.inset), border_w: 1.0, border: .Some(c.border), radius: 8.0, pad: ui.Insets { left: 0.0, right: 10.0, top: 0.0, bottom: 0.0 } })
+    let look = v.style(ui.Style { font, color: .Some(if a.saying.value.is_empty() { c.muted } else { c.text }), bg: .Some(ui.Color.clear()), pad: ui.Insets.xy(14.0, (TALK_FIELD - 20.0) * 0.5) })
+    v.row("saying", ui.Box { style: box, w: .Fill, h: pt(TALK_FIELD), align: .Center }) { mut v =>
+        v.text_field("input", hint, a.saying, ui.FieldSpec { w: .Fill, h: pt(TALK_FIELD), font: .Some(font), style: look }) { move change => .Saying(change) }
+        v.on_key(.Enter, ui.Mods {}, .Say)
+        let left = letters_left(a.saying.value)
+        if left <= 25 { text(mut v, "left", "${left}", mono(12.0), if left == 0 { c.warning } else { c.muted }) } else { keycap(mut v, "enter", "Enter", c) }
+    }
+}
+
+fn App.open_talk(mut a: App, mut cmds: ui.Cmds<Msg>) {
+    if !talks(a) { return }
+    if a.quiet || conversing(a) {
+        a.menu = .Nothing
+        a.room_panel = true
+        a.chat = true
+        return cmds.focus(a.chat_id().child("foot").child("saying").child("input"))
+    }
+    a.menu = .Faces
+    a.writing = true
+    cmds.focus(ui.Id.root().child("root").child("face-menu").child("across").child("down").child("panel").child("scroll").child("items").child("saying").child("input"))
+}
+
+fn App.edit_saying(mut a: App, change: ui.FieldChange) {
+    let _ = a.saying.apply_change(change)
+    let kept = ""
+    let count: u64 = 0
+    for c in a.saying.value.chars() {
+        if count == room.MAX_SAYING { return a.saying.set(kept) }
+        std.text.push_scalar(mut kept, c)
+        count += 1
+    }
+}
+
+fn App.say(mut a: App) {
+    let text = room.saying(a.saying.value)
+    if text.is_empty() {
+        a.menu = .Nothing
+        return
+    }
+    if !talks(a) { return }
+    a.saying.set("")
+    a.menu = .Nothing
+    a.rolled = .None
+    if a.scenario.is_none() { return a.do(.Say(text)) }
+    let serial: u64 = a.talk.seen + 1
+    a.view.sayings.push(desk.Saying { serial, who: a.view.me, text, at: 0.0, minute: DEMO_MINUTE })
+    a.talk.keep(a.view)
+}

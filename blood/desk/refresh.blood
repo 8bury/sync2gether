@@ -135,6 +135,7 @@ pub fn Desk.refresh(mut d: Desk) {
     d.view.rtt_ms = clock.rtt_ms
     if d.snapshot.clone() is .Some(state) { show_state(mut d, state, clock) }
     d.keep_reactions()
+    d.keep_sayings()
     keep_roster(mut d)
     let status = status_of(d)
     d.view.status = status

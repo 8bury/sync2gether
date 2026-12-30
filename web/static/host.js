@@ -70,7 +70,7 @@ export async function copyText(value) {
 }
 
 export class HostController {
-  constructor({ player, relayUrl, onView, onStreamOffer, onStreamStop, onPersonNews, onReacted, onTick }) {
+  constructor({ player, relayUrl, onView, onStreamOffer, onStreamStop, onPersonNews, onReacted, onSaid, onTick }) {
     this.player = player;
     this.relayUrl = relayUrl;
     this.onView = onView;
@@ -78,6 +78,7 @@ export class HostController {
     this.onStreamStop = onStreamStop;
     this.onPersonNews = onPersonNews;
     this.onReacted = onReacted;
+    this.onSaid = onSaid;
     this.onTick = onTick;
     this.host = null;
     this.controlSocket = null;
@@ -175,6 +176,8 @@ export class HostController {
         this.onPersonNews?.(command);
       } else if (command.kind === "reacted") {
         this.onReacted?.(command);
+      } else if (command.kind === "said") {
+        this.onSaid?.(command);
       } else {
         this.player.run(command);
       }

@@ -104,6 +104,15 @@ pub const PT_BR: Strings = Strings {
         one_stranded: "{} está sem o filme",
         many_stranded: "{} estão sem o filme",
     },
+    talk: Talk {
+        say: "Falar com a sala",
+        open: "Reagir ou falar",
+        chat: "Conversa",
+        empty: "Ninguém falou nada ainda",
+        hide: "Desligar falas na tela",
+        show: "Ligar falas na tela",
+        hidden: "Falas desligadas só para você",
+    },
     reactions: Reactions {
         react: "Reagir · 1 a 6",
         everyone: "Todo mundo",
@@ -305,8 +314,12 @@ pub const PT_BR: Strings = Strings {
         episode_missing: "Episódio ausente",
         reacting: "Reagindo",
         reacting_together: "Todos com a mesma reação",
+        talking: "Falando durante o filme",
+        talking_paused: "Conversa com o filme pausado",
+        conversation: "Histórico da conversa",
     },
     demo: Demo {
+        sayings: ["Não vai olhar", "ela vai olhar", "Pausei, fui pegar água", "Esse barco não volta", "No livro volta, mas sem ele", "LÉO", "Desculpa! Prometo ficar quieto até o fim do filme"],
         badge: "DEMO OFFLINE",
         scenarios: "Cenários fictícios, sem vídeo ou rede",
         video: "Vídeo fictício",

@@ -135,6 +135,14 @@
           <span class="reactions-all">Todo mundo</span>
         </div>
 
+        <div class="talk" id="talk">
+          <div class="talk-lines" role="log" aria-live="polite" aria-label="Falas da sala"></div>
+          <button class="talk-invite" id="talk-invite" type="button" hidden>
+            <span id="talk-invite-text">Falar com a sala</span>
+            <span class="keycap" aria-hidden="true">C</span>
+          </button>
+        </div>
+
         <div class="center-notice" id="center-notice" role="status" aria-live="polite" hidden>
           <span class="spinner" id="center-spinner" aria-hidden="true"></span>
           <p class="center-notice-title" id="center-notice-title"></p>
@@ -164,29 +172,51 @@
         <button class="overlay-btn primary" id="unlock" type="button" hidden>Toque para iniciar</button>
         <button class="overlay-btn primary small" id="unmute" type="button" hidden>Toque para ativar o som</button>
 
-        <div class="face-tray" id="face-tray" role="group" aria-label="Reagir" hidden></div>
+        <div class="face-tray" id="face-tray" role="group" aria-label="Reagir ou falar" hidden>
+          <div class="face-row" id="face-row"></div>
+          <form class="talk-form" id="talk-form" hidden>
+            <input id="talk-input" type="text" placeholder="Falar com a sala" aria-label="Falar com a sala" autocomplete="off" enterkeyhint="send" />
+            <span class="talk-left" id="talk-left" hidden></span>
+            <button class="keycap" id="talk-send" type="submit" aria-label="Enviar">Enter</button>
+          </form>
+        </div>
 
         <aside class="room-popover" id="room-popover" hidden>
           <div class="popover-head">
-            <span class="popover-title">Sala</span>
+            <span class="popover-title" id="room-title">Sala</span>
+            <div class="tabs" id="room-tabs" role="tablist" aria-label="Painel da sala" hidden>
+              <button class="tab" id="tab-room" type="button" role="tab" aria-selected="true" aria-controls="room-pane">Sala</button>
+              <button class="tab" id="tab-chat" type="button" role="tab" aria-selected="false" aria-controls="chat-pane">Conversa</button>
+            </div>
             <button class="ghost small" id="popover-close" type="button" aria-label="Fechar">Fechar</button>
           </div>
-          <div class="people" id="popover-people"></div>
-          <button class="secondary medium" id="popover-invite" type="button">Copiar convite</button>
-          <div class="popover-section">
-            <p class="popover-label">Filme</p>
-            <p class="popover-film" id="popover-film"></p>
-            <p class="popover-meta" id="popover-flow"></p>
-            <button class="secondary medium" id="popover-change" type="button"></button>
-          </div>
-          <div class="popover-episodes" id="popover-episodes" hidden>
-            <div class="episodes-head">
-              <span class="popover-label">Episódios</span>
-              <span class="episodes-counter muted small-text" id="popover-episodes-counter"></span>
+          <div class="room-pane" id="room-pane">
+            <div class="people" id="popover-people"></div>
+            <button class="secondary medium" id="popover-invite" type="button">Copiar convite</button>
+            <div class="popover-section">
+              <p class="popover-label">Filme</p>
+              <p class="popover-film" id="popover-film"></p>
+              <p class="popover-meta" id="popover-flow"></p>
+              <button class="secondary medium" id="popover-change" type="button"></button>
             </div>
-            <div class="episodes-list is-compact" id="popover-episodes-list" role="group" aria-label="Episódios"></div>
+            <div class="popover-episodes" id="popover-episodes" hidden>
+              <div class="episodes-head">
+                <span class="popover-label">Episódios</span>
+                <span class="episodes-counter muted small-text" id="popover-episodes-counter"></span>
+              </div>
+              <div class="episodes-list is-compact" id="popover-episodes-list" role="group" aria-label="Episódios"></div>
+            </div>
+            <p class="popover-meta" id="popover-metrics"></p>
           </div>
-          <p class="popover-meta" id="popover-metrics"></p>
+          <div class="chat-pane" id="chat-pane" hidden>
+            <p class="chat-empty" id="chat-empty">Ninguém falou nada ainda</p>
+            <div class="chat-lines" id="chat-lines" role="log" aria-live="polite" aria-label="Histórico da conversa" tabindex="0"></div>
+            <form class="talk-form" id="chat-form">
+              <input id="chat-input" type="text" placeholder="Falar com a sala" aria-label="Falar com a sala" autocomplete="off" enterkeyhint="send" />
+              <span class="talk-left" id="chat-left" hidden></span>
+              <button class="keycap" type="submit" aria-label="Enviar">Enter</button>
+            </form>
+          </div>
         </aside>
 
         <aside class="subtitle-popover" id="subtitle-popover" hidden>
@@ -234,6 +264,8 @@
             </label>
           </div>
         </aside>
+
+        <p class="quiet-note" id="quiet-note" role="status" hidden>Falas desligadas só para você</p>
 
         <div class="controls" id="controls">
           <div class="seek-wrap" id="seek-wrap">
@@ -290,6 +322,13 @@
                 </svg>
               </button>
               <input class="vol-range" id="volume" type="range" min="0" max="1" value="1" step="0.05" aria-label="Volume">
+              <button class="ctrl-btn" id="sayings-btn" type="button" aria-label="Falas na tela" aria-pressed="true" title="Desligar falas na tela" hidden>
+                <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+                  <path d="M2.5 4.5h19v13H9.5L5.5 21v-3.5h-3z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
+                  <path d="M7 9h10M7 13h6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+                  <path class="sayings-off" d="M3 21 21 3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+                </svg>
+              </button>
               <button class="ctrl-btn" id="subtitles-btn" type="button" aria-label="Legendas" aria-expanded="false" aria-controls="subtitle-popover" title="Legendas">
                 <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
                   <rect x="2.5" y="4.5" width="19" height="15" rx="3" fill="none" stroke="currentColor" stroke-width="1.5"/>

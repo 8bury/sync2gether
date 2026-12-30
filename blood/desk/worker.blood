@@ -25,6 +25,7 @@ pub enum Opening { Nothing, Approval, Direct, Internet }
 pub struct Desk {
     pub view: View
     pub now: f64
+    pub minute: u32
     pub player: Vec<PlayerOrder>
     pub lines: Vec<RoomOrder>
     pub files: Vec<FileJob>
@@ -71,6 +72,7 @@ pub fn Desk.new(language: words.Language, seed: u64) -> Desk {
     Desk {
         view: View { language, status: language.text().common.local_playback },
         now: 0.0,
+        minute: 0,
         player: [],
         lines: [],
         files: [],
@@ -265,6 +267,7 @@ pub fn Desk.command(mut d: Desk, command: Command) {
             d.player.push(PlayerOrder.SubtitleTrack(id))
         },
         .React(face) => d.react(face),
+        .Say(text) => d.say(text),
         .SetLanguage(language) => {
             d.view.language = language
             d.keep_preferences()

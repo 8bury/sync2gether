@@ -774,6 +774,7 @@ priv struct Group {
 priv fn note(mut news: Vec<str>, order: Order) { 
     if order is .PersonNews { name, change } { news.push("$name $change") }
     if order is .Reacted { who, face } { news.push("$who $face") }
+    if order is .Said { who, text } { news.push("$who $text") }
 }
 
 priv fn act(mut p: FakePlayer, now: f64) -> (Option<u64>, Option<(u64, f64)>) {
@@ -1049,5 +1050,21 @@ test "a reaction reaches every page once, the sender's own included" {
         turn(mut g, 30)
         assert g.news == ["1 Face.Scare", "0 Face.Love"]
         assert g.watchers[0].news == ["1 Face.Scare", "0 Face.Love"] && g.watchers[1].news == ["1 Face.Scare", "0 Face.Love"]
+    }
+}
+
+test "a saying reaches every page once, the sender's own included" {
+    provide { secure.Sodium } {
+        let g = group(["Ana", "Bia"])?
+        assert g.host.view().can_talk == .Some(true) && g.watchers[0].guest.view().can_talk == .Some(true)
+        g.news.clear()
+        for i in 0..2u64 { g.watchers[i].news.clear() }
+        assert g.watchers[0].guest.say(" ela vai olhar ", g.now)
+        turn(mut g, 30)
+        assert g.host.say("não vai", g.now)
+        turn(mut g, 30)
+        assert !g.host.say("  ", g.now)
+        assert g.news == ["1 ela vai olhar", "0 não vai"]
+        assert g.watchers[0].news == g.news && g.watchers[1].news == g.news
     }
 }

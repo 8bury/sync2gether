@@ -34,6 +34,7 @@ pub enum HostOutput {
     SubtitleRequest { who: u64, track: u8 }
     LoadEpisode { id: u64 }
     Reacted { who: u64, face: Face }
+    Said { who: u64, text: str }
 }
 
 pub struct Host {
@@ -53,6 +54,7 @@ pub struct Host {
     pub episodes: EpisodeQueue
     priv told_at_ease: bool = false
     priv reacted_at: Option<f64> = .None
+    priv pace: Pace = Pace {}
     priv outputs: Vec<HostOutput>
 }
 
@@ -65,7 +67,7 @@ pub fn Host.new(position: f64, now: f64) -> Host {
         clock: Clock.host(),
         driver: PlayerDriver.leader(),
         snapshot: .None,
-        presence: Presence { stream_version: STREAM_VERSION, episodes: true, reactions: true, ..Presence.empty() },
+        presence: Presence { stream_version: STREAM_VERSION, episodes: true, reactions: true, talks: true, ..Presence.empty() },
         player: PlayerStatus {},
         generation: 0,
         watching: WatchingTracker {},
@@ -126,6 +128,7 @@ pub fn Host.can_send(h: Host, who: u64, message: Message) -> bool {
         .SubtitleChunk(_) | .SubtitleClear | .SubtitleFailed(_) => h.guest(who).accepts_subtitles(),
         .Episodes(_) => h.guest(who).episodes,
         .Reacted { .. } => h.guest(who).reactions,
+        .Said { .. } => h.guest(who).talks,
         _ => true,
     }
 }
@@ -263,6 +266,7 @@ pub fn Host.receive_message(mut h: Host, who: u64, move message: Message, receiv
             if h.guest_is_web(who) { h.outputs.push(.SubtitleRequest { who, track }) }
         }
         .React(face) => guest_reacted(mut h, who, face, now),
+        .Say(text) if valid_saying(text) => guest_said(mut h, who, text, now),
         .StreamStop { id, ended } => h.outputs.push(.StreamStop { who, id, ended }),
         _ => {
             h.on_disconnected(who, now)

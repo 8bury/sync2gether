@@ -3,6 +3,7 @@ namespace app
 pub shareable extern service Assets {
     priv fn font(which: i32, mut path: [u8]) -> i32 = "s2g_app_font"
     priv fn today() -> i64 = "s2g_app_today"
+    priv fn minute() -> u32 = "s2g_app_minute"
     priv fn wake(host: u64) = "blood_ui_wake_host"
 }
 
@@ -94,6 +95,7 @@ pub fn Stage.turn(mut s: Stage, mut sh: ui.Window, mut a: screens.App, wait_ms: 
     }
     let kind = s.scene.step_host(a, mut sh)
     a.follow_list(mut s.scene)
+    a.follow_told(mut s.scene)
     let _ = sh.set_idle_inhibit(a.awake(), a.awake_words())
     let _ = sh.set_cursor(if a.hides_pointer() { ui.PointerCursor.Hidden } else { ui.PointerCursor.Default })
     let moving = s.scene.wants_frame_now()

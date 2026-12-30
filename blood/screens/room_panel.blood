@@ -7,19 +7,29 @@ priv fn section(mut v: ui.View<Msg>, key: str, words: str, c: Palette) {
     text(mut v, "${key}-title", words, sans(13.0), c.muted)
 }
 
+priv fn panel_head(a: App, mut v: ui.View<Msg>, c: Palette) {
+    let t = a.text()
+    v.row("title", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+        if has_chat(a) {
+            v.row("tabs", ui.Box { w: .Fill, h: .Hug }) { mut v => segments(mut v, "tab", [(t.room.title.clone(), !a.chat, .Chat(false)), (t.talk.chat.clone(), a.chat, .Chat(true))], c) }
+        } else {
+            text(mut v, "words", t.room.title, sans(22.0), c.text)
+            v.spacer("gap", .Fill, pt(1.0))
+        }
+        icon_button(mut v, "close", .Close, t.room.close, 32.0, 16.0, c, .Panel)
+    }
+}
+
 priv fn room_panel(a: App, mut v: ui.View<Msg>, high: f32, c: Palette) {
     let t = a.text()
     let width: f32 = PANEL - 32.0
     let look = v.style(ui.Style { bg: .Some(c.surface), color: .Some(c.text), border_w: 1.0, border: .Some(c.border) })
     let inset = v.style(ui.Style { pad: ui.Insets.all(16.0) })
+    if conversing(a) { return conversation(a, mut v, high, look, c) }
     v.col("panel", ui.Box { style: look, w: pt(PANEL), h: pt(high) }) { mut v =>
         v.scroll("scroll", ui.Box { w: .Fill, h: pt(high) }) { mut v =>
             v.col("contents", ui.Box { style: inset, w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
-                v.row("title", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
-                    text(mut v, "words", t.room.title, sans(22.0), c.text)
-                    v.spacer("gap", .Fill, pt(1.0))
-                    icon_button(mut v, "close", .Close, t.room.close, 32.0, 16.0, c, .Panel)
-                }
+                panel_head(a, mut v, c)
                 panel_people(a, mut v, width, c)
                 panel_film(a, mut v, width, c)
                 panel_episodes(a, mut v, width, c)

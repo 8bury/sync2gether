@@ -24,6 +24,7 @@ pub enum GuestOutput {
     SubtitleClear
     SubtitleFailed { track: u8 }
     Reacted { who: u64, face: Face }
+    Said { who: u64, text: str }
 }
 
 @derive(Copy)
@@ -54,6 +55,7 @@ pub struct Guest {
     priv reconnect_notice: bool
     priv cancel_notice: Option<CancelNotice>
     priv reacted_at: Option<f64> = .None
+    priv pace: Pace = Pace {}
     pub episodes: EpisodeBook
     priv outputs: Vec<GuestOutput>
 }
@@ -62,7 +64,7 @@ pub fn Guest.new(web_guest: bool) -> Guest {
     Guest {
         clock: Clock.new(),
         pings: [],
-        presence: Presence { web_guest, stream_version: STREAM_VERSION, episodes: true, reactions: true, ..Presence.empty() },
+        presence: Presence { web_guest, stream_version: STREAM_VERSION, episodes: true, reactions: true, talks: true, ..Presence.empty() },
         snapshot: .None,
         player: PlayerStatus {},
         driver: PlayerDriver.new(web_guest),
@@ -270,6 +272,7 @@ pub fn Guest.receive_message(mut g: Guest, move message: Message, received_ms: f
         }
         .SubtitleFailed(track) => g.outputs.push(.SubtitleFailed(track)),
         .Reacted { who, face } => hear_reaction(mut g, who, face),
+        .Said { who, text } if valid_saying(text) => hear_saying(mut g, who, text),
         _ => {
             if !g.presence.web_guest {
                 g.on_disconnected(now)

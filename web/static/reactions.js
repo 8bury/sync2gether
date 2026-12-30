@@ -38,6 +38,8 @@ export class Reactions {
     this.key = "";
     this.seats = new Map();
     this.clearing = null;
+    this.speaks = () => false;
+    this.changed = () => {};
     tray.replaceChildren(...FACES.map(([face, label], index) => {
       const button = document.createElement("button");
       button.type = "button";
@@ -66,6 +68,14 @@ export class Reactions {
     }, SHOWN_MS) });
   }
 
+  faceOf(who) {
+    return this.agreed() ? null : this.live.get(who)?.face ?? null;
+  }
+
+  agreed() {
+    return this.view ? everyoneAgrees(lineUp(this.view).map(([person]) => person), this.live) : false;
+  }
+
   clear() {
     for (const { timer } of this.live.values()) clearTimeout(timer);
     this.live.clear();
@@ -79,7 +89,11 @@ export class Reactions {
     this.seats.clear();
     this.row.replaceChildren();
     this.layer.hidden = true;
-    document.body.classList.remove("reacting-now");
+    document.body.classList.remove("reacting-now", "faces-out");
+  }
+
+  refresh() {
+    if (!this.layer.hidden) this.drawRow();
   }
 
   update(view) {
@@ -88,6 +102,11 @@ export class Reactions {
   }
 
   draw() {
+    this.drawRow();
+    this.changed();
+  }
+
+  drawRow() {
     const line = lineUp(this.view);
     for (const [id, { timer }] of [...this.live]) {
       if (line.some(([person]) => person.id === id)) continue;
@@ -112,15 +131,18 @@ export class Reactions {
       document.body.classList.add("reacting-now");
       void this.row.offsetWidth;
     }
-    const people = line.map(([person]) => person);
     this.layer.style.setProperty("--count", String(Math.max(this.live.size, 1)));
-    this.layer.classList.toggle("is-together", everyoneAgrees(people, this.live));
+    const together = this.agreed();
+    this.layer.classList.toggle("is-together", together);
+    let big = false;
     for (const [id, el] of this.seats) {
-      const face = this.live.get(id)?.face;
+      const face = together || !this.speaks(id) ? this.live.get(id)?.face : null;
+      big ||= Boolean(face);
       el.classList.toggle("is-live", Boolean(face));
       if (!face || el.dataset.face === face) continue;
       el.dataset.face = face;
       el.querySelector(".reacting-face").innerHTML = drawFace(face);
     }
+    document.body.classList.toggle("faces-out", big);
   }
 }

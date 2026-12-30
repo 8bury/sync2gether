@@ -60,6 +60,7 @@ pub struct HostView {
     pub drift_ms: Option<f64> = .None
     pub generation: u64
     @std.Json(omit_empty: true) pub can_react: Option<bool> = .None
+    @std.Json(omit_empty: true) pub can_talk: Option<bool> = .None
 }
 
 priv struct Sending {
@@ -214,6 +215,14 @@ pub fn Host.control(mut h: Host, control: room.Control, now: f64) needs { secure
     h.feed()
     h.core.control(control, HOST_ID, now)
     h.settle()
+}
+
+pub fn Host.say(mut h: Host, text: str, now: f64) -> bool needs { secure.Sodium } {
+    h.now = now
+    let went = h.core.say(text, now)
+    h.flush()
+    h.drain()
+    went
 }
 
 pub fn Host.react(mut h: Host, face: room.Face, now: f64) -> bool needs { secure.Sodium } {
@@ -450,6 +459,7 @@ priv fn Host.flush(mut h: Host) needs { secure.Sodium } {
             .StreamStop { who, id, ended } => if h.sendings.any({ each => each.who == who && (ended || each.id == id) }) { h.stop_sending(who) },
             .SubtitleRequest { who, track } => { let _ = h.reply(who, .SubtitleFailed { track }) },
             .Reacted { who, face } => h.orders.push(.Reacted { who, face }),
+            .Said { who, text } => h.orders.push(.Said { who, text: text.clone() }),
             .WebGuestJoined { .. } | .LoadEpisode { .. } => {},
         }
     }
@@ -526,6 +536,7 @@ pub fn Host.view(h: Host) -> HostView {
     let same = connected && presence.media.is_some() && presence.media == guest.media
     view.waiting_buffer = state.waiting_buffer
     view.can_react = able(h.core.can_react())
+    view.can_talk = able(h.core.can_talk())
     view.matched = h.core.session.has_film()
     view.ready = view.matched && h.core.session.can_play() && view.clock_ready && state.transition.is_none()
     if h.core.clock.host_now(h.now) is .Some(now) {

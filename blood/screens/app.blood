@@ -64,6 +64,12 @@ pub enum Msg {
     VolumeDrop
     Mute
     React(room.Face)
+    Talk
+    Saying(ui.FieldChange)
+    Say
+    Chat(bool)
+    Quiet
+    QuietTold(u64)
     Fullscreen
     Escape
     Stir(bool)
@@ -85,6 +91,7 @@ pub struct App {
     pub controls: bool
     pub refocused: bool
     pub faces: Faces
+    pub talk: Talk
     priv web_url: Option<str>
     priv link: Option<str>
     priv invited: bool
@@ -93,6 +100,14 @@ pub struct App {
     priv relay: ui.TextField
     priv address: ui.TextField
     priv port: ui.TextField
+    priv saying: ui.TextField
+    priv writing: bool
+    priv chat: bool
+    priv wide_panel: bool
+    priv quiet: bool
+    priv quiet_told: bool
+    priv quiet_turn: u64
+    priv rolled: Option<Rolled>
     priv lan: bool
     priv code_entry: bool
     priv code_edited: bool
@@ -139,6 +154,7 @@ pub fn App.new(language: words.Language) -> App {
         controls: true,
         refocused: false,
         faces: Faces.new(),
+        talk: Talk.new(),
         web_url: .None,
         link: .None,
         invited: false,
@@ -147,6 +163,14 @@ pub fn App.new(language: words.Language) -> App {
         relay: field(net.DEFAULT_RELAY),
         address: field(""),
         port: field("${room.PORT}"),
+        saying: field(""),
+        writing: false,
+        chat: false,
+        wide_panel: true,
+        quiet: false,
+        quiet_told: false,
+        quiet_turn: 0,
+        rolled: .None,
         lan: false,
         code_entry: false,
         code_edited: false,
@@ -234,7 +258,13 @@ pub fn App.follow(mut a: App) {
     let role = a.view.role
     let local = role == desk.Role.Local
     if a.view.error.is_none() { a.dismissed = .None }
-    if local { a.invited = false }
+    if local {
+        a.invited = false
+        a.saying.set("")
+        a.chat = false
+    }
+    a.talk.keep(a.view)
+    if a.menu != Menu.Faces { a.writing = false }
     if a.menu != Menu.Settings { a.name.set(a.view.my_name) }
     if a.last_role != desk.Role.Local && local {
         a.place = if a.joining { .Join } else { .Home }
@@ -587,6 +617,12 @@ impl ui.App<Msg> for App {
                 a.do(order.clone())
             },
             .React(face) => a.react(face),
+            .Talk => a.open_talk(mut cmds),
+            .Saying(change) => a.edit_saying(change),
+            .Say => a.say(),
+            .Chat(on) => a.chat = on,
+            .Quiet => a.hush(mut cmds),
+            .QuietTold(turn) => if turn == a.quiet_turn { a.quiet_told = false },
             .Panel => a.room_panel = !a.room_panel,
             .Details => a.details = !a.details,
             .Escape => a.escape(),

@@ -25,6 +25,8 @@ pub enum Glyph {
     Volume
     Muted
     Captions
+    Balloon
+    BalloonOff
     Fullscreen
     PreviousEpisode
     NextEpisode
@@ -81,6 +83,12 @@ priv fn speaker(p: Pen, mut c: ui.canvas.Ctx, muted: bool) {
         p.arc(mut c, -3.0, 0.0, 6.0, -0.75, 0.75)
         p.arc(mut c, -3.0, 0.0, 10.0, -0.75, 0.75)
     }
+}
+
+priv fn balloon(p: Pen, mut c: ui.canvas.Ctx) {
+    p.path(mut c, [(-3.5, 5.0), (-7.0, 9.0), (-7.0, 5.0), (-9.5, 5.0), (-9.5, -7.5), (9.5, -7.5), (9.5, 5.0), (-3.5, 5.0)])
+    p.path(mut c, [(-5.0, -3.5), (5.0, -3.5)])
+    p.path(mut c, [(-5.0, 0.8), (1.5, 0.8)])
 }
 
 priv fn step_mark(p: Pen, mut c: ui.canvas.Ctx, side: f32) {
@@ -170,6 +178,11 @@ pub fn paint(mut c: ui.canvas.Ctx, glyph: Glyph, x: f32, y: f32, size: f32, ink:
             p.path(mut c, [(-5.5, -1.5), (-1.5, -1.5)])
             p.path(mut c, [(1.5, -1.5), (5.5, -1.5)])
             p.path(mut c, [(-5.5, 2.5), (5.5, 2.5)])
+        },
+        .Balloon => balloon(p, mut c),
+        .BalloonOff => {
+            balloon(p, mut c)
+            p.path(mut c, [(-10.0, 9.5), (10.0, -9.5)])
         },
         .Fullscreen => {
             let sides: [(f32, f32); 4] = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]

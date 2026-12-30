@@ -8,8 +8,10 @@ import { isMseSupported } from "./mse.js";
 import { purgeNamespace, sweepStaleCaches } from "./segment-store.js";
 import { EpisodesController, matchTrackPreference, supportsFolderPicker } from "./episodes.js";
 import { canStart, renderInvite, renderLobby } from "./lobby.js";
-import { company, drawCircles, drawPeople, newsText, others } from "./people.js";
+import { company, drawCircles, drawPeople, newsText, others, people, toneOf } from "./people.js";
 import { Reactions } from "./reactions.js";
+import { Chat } from "./chat.js";
+import { MAX_SAYING, Talk, letters } from "./talk.js";
 import { FACES } from "./faces.js";
 import { Sittings, dayLabel, today } from "./sittings.js";
 import {
@@ -38,6 +40,7 @@ const HASH_STORE = "sync2gether.hashes";
 const MAX_HASH_CACHE = 64;
 const CONTROLS_HIDE_MS = 3000;
 const TOAST_MS = 4000;
+const QUIET_NOTE_MS = 2600;
 const COPIED_MS = 2000;
 const NOTICE_MS = 8000;
 const SEEK_STEPS = 10000;
@@ -90,6 +93,9 @@ const app = {
   lastActivity: 0,
   controlsVisible: true,
   popoverOpen: false,
+  chatTab: false,
+  quiet: false,
+  quietTimer: null,
   subtitleMenuOpen: false,
   audioTracks: [],
   activeAudioTrack: null,
@@ -180,6 +186,7 @@ const hostCtrl = new HostController({
   },
   onPersonNews: showPersonNews,
   onReacted: showReaction,
+  onSaid: showSaying,
   onTick: () => {
     hostStream.pump();
     app.hostLocalMse?.pump();
@@ -245,6 +252,7 @@ export function setPopoverOpen(open) {
   app.popoverOpen = Boolean(open);
   $("room-popover").hidden = !app.popoverOpen;
   $("presence-btn").setAttribute("aria-expanded", String(app.popoverOpen));
+  if (app.view) renderChat(app.view);
 }
 
 function renderSubtitles() {
@@ -371,9 +379,7 @@ export function setSubtitleMenuOpen(open) {
   $("subtitle-popover").hidden = !app.subtitleMenuOpen;
   $("subtitles-btn").setAttribute("aria-expanded", String(app.subtitleMenuOpen));
   if (app.subtitleMenuOpen && app.popoverOpen) {
-    app.popoverOpen = false;
-    $("room-popover").hidden = true;
-    $("presence-btn").setAttribute("aria-expanded", "false");
+    setPopoverOpen(false);
   }
   renderSubtitles();
 }
@@ -708,7 +714,103 @@ function setToast(message) {
   app.toastUntil = now() + TOAST_MS;
 }
 
-const reactions = new Reactions($("reactions"), $("face-tray"), (face) => react(face));
+const reactions = new Reactions($("reactions"), $("face-row"), (face) => react(face));
+const talk = new Talk($("talk"), (who) => reactions.faceOf(who), () => reactions.refresh());
+reactions.speaks = (who) => talk.speaks(who);
+reactions.changed = () => talk.wear();
+
+const chat = new Chat($("chat-lines"), $("chat-empty"));
+
+export function showSaying({ who, text }) {
+  const list = people(app.view);
+  const index = list.findIndex((person) => person.id === who);
+  if (index >= 0) chat.keep(list[index], toneOf(index), text);
+  talk.hear(who, text);
+}
+
+const conversing = () => app.popoverOpen && app.chatTab && !$("room-tabs").hidden;
+
+export function setChatTab(open) {
+  app.chatTab = Boolean(open);
+  if (app.view) renderChat(app.view);
+  if (conversing()) chat.toEnd();
+}
+
+export function setQuiet(quiet) {
+  app.quiet = Boolean(quiet);
+  clearTimeout(app.quietTimer);
+  $("quiet-note").hidden = !app.quiet;
+  if (app.quiet) app.quietTimer = setTimeout(() => { $("quiet-note").hidden = true; }, QUIET_NOTE_MS);
+  if (app.view) renderTalk(app.view);
+}
+
+function renderChat(view) {
+  const has = Boolean(view.can_talk) || !chat.isEmpty();
+  $("room-tabs").hidden = !has;
+  $("room-title").hidden = has;
+  const shown = conversing();
+  const appears = shown && $("chat-pane").hidden;
+  $("room-pane").hidden = has && app.chatTab;
+  $("chat-pane").hidden = !(has && app.chatTab);
+  $("chat-form").hidden = !view.can_talk && document.activeElement !== $("chat-input");
+  $("tab-room").setAttribute("aria-selected", String(!app.chatTab));
+  $("tab-chat").setAttribute("aria-selected", String(Boolean(app.chatTab)));
+  $("sayings-btn").hidden = !view.can_talk;
+  $("sayings-btn").classList.toggle("is-active", app.quiet);
+  $("sayings-btn").setAttribute("aria-pressed", String(!app.quiet));
+  $("sayings-btn").title = app.quiet ? "Ligar falas na tela" : "Desligar falas na tela";
+  if (appears) chat.toEnd();
+  const silent = app.quiet || shown;
+  if (silent !== talk.silent) talk.silence(silent);
+}
+
+export function openTalk() {
+  if (!app.view?.can_talk) return;
+  setSubtitleMenuOpen(false);
+  if (app.quiet || conversing()) {
+    setTrayOpen(false);
+    app.chatTab = true;
+    setPopoverOpen(true);
+    $("chat-input").focus();
+    return;
+  }
+  if (app.popoverOpen) setPopoverOpen(false);
+  setTrayOpen(true);
+  $("talk-input").focus();
+}
+
+function say(input) {
+  const text = input.value.trim();
+  if (!text) return true;
+  if (!app.view?.can_talk) return false;
+  let went = false;
+  dispatch((s) => { went = s.say(text, now()); });
+  if (went) input.value = "";
+  return went;
+}
+
+function trimField(input, note) {
+  if (letters(input.value) > MAX_SAYING) input.value = Array.from(input.value).slice(0, MAX_SAYING).join("");
+  const left = MAX_SAYING - letters(input.value);
+  note.hidden = left > 25;
+  note.textContent = String(left);
+}
+
+function trimSaying() {
+  const input = $("talk-input");
+  trimField(input, $("talk-left"));
+  $("talk-invite-text").textContent = input.value.trim() || "Falar com a sala";
+  $("face-tray").classList.toggle("has-draft", Boolean(input.value));
+}
+
+function renderTalk(view) {
+  renderChat(view);
+  talk.update(view);
+  $("talk-form").hidden = !view.can_talk && !app.trayOpen;
+  $("talk-invite").hidden = !(view.can_talk && view.watching && view.paused) || app.trayOpen || talk.silent || view.preparing || view.scheduled;
+  $("react-btn").title = view.can_talk ? "Reagir ou falar" : "Reagir · 1 a 6";
+  $("react-btn").setAttribute("aria-label", view.can_talk ? "Reagir ou falar" : "Reagir");
+}
 
 export function showReaction({ who, face }) {
   reactions.show(who, face);
@@ -720,7 +822,11 @@ function react(face) {
 }
 
 export function setTrayOpen(open) {
+  const was = app.trayOpen;
   app.trayOpen = Boolean(open) && Boolean(app.view?.can_react);
+  if (was && !app.trayOpen && $("face-tray").contains(document.activeElement)) document.activeElement.blur();
+  document.body.classList.toggle("tray-open", app.trayOpen);
+  if (app.trayOpen) $("talk-form").hidden = !app.view.can_talk;
   $("face-tray").hidden = !app.trayOpen;
   $("react-btn").setAttribute("aria-expanded", String(app.trayOpen));
 }
@@ -728,10 +834,11 @@ export function setTrayOpen(open) {
 function renderReactions(view) {
   const button = $("react-btn");
   button.hidden = !view.can_react;
-  if (!view.can_react && app.trayOpen) setTrayOpen(false);
+  if (!view.can_react && app.trayOpen && !$("talk-input").value) setTrayOpen(false);
   const own = $("presence-people").querySelector(`[data-id="${view.me}"]`);
   if (own && !button.hidden) button.style.left = `${$("presence-btn").offsetLeft + own.offsetLeft}px`;
   reactions.update(view);
+  renderTalk(view);
 }
 
 function showPersonNews(news) {
@@ -866,6 +973,8 @@ function pump() {
       showPersonNews(command);
     } else if (command.kind === "reacted") {
       showReaction(command);
+    } else if (command.kind === "said") {
+      showSaying(command);
     } else if (command.kind === "subtitle_cleared") {
       subtitles.clearHost();
     } else if (command.kind === "subtitle_failed") {
@@ -969,6 +1078,10 @@ function freshRoom() {
   app.resumeAt = null;
   app.resumedFrom = null;
   app.popoverOpen = false;
+  app.chatTab = false;
+  chat.clear();
+  $("chat-input").value = "";
+  trimField($("chat-input"), $("chat-left"));
   app.dragging = false;
   app.pendingSeek = null;
   app.toast = null;
@@ -1383,9 +1496,10 @@ function setPlayerMode(active) {
     setTrayOpen(false);
     $("react-btn").hidden = true;
     reactions.clear();
-    app.popoverOpen = false;
-    $("room-popover").hidden = true;
-    $("presence-btn").setAttribute("aria-expanded", "false");
+    talk.clear();
+    $("talk-input").value = "";
+    trimSaying();
+    setPopoverOpen(false);
     setSubtitleMenuOpen(false);
   }
 }
@@ -1680,6 +1794,7 @@ function renderCentre(view, { isHost, film, over }) {
   $("stage-dim").dataset.dim = centre ? centre.dim : "";
   $("ending").hidden = !ending;
   $("center-notice").hidden = !centre || ending;
+  $("center-notice").toggleAttribute("data-calm", centre?.calm === true);
   if (ending) {
     drawCircles($("ending-people"), view);
     $("ending-seen").textContent = `Você viu ${film}${others(view).length ? ` com ${company(view)}` : ""}`;
@@ -2004,9 +2119,7 @@ export function bindEvents() {
     if (app.popoverOpen || app.subtitleMenuOpen || app.trayOpen) {
       cancelVideoClick();
       setTrayOpen(false);
-      app.popoverOpen = false;
-      $("room-popover").hidden = true;
-      $("presence-btn").setAttribute("aria-expanded", "false");
+      setPopoverOpen(false);
       setSubtitleMenuOpen(false);
       noteActivity();
       return;
@@ -2151,13 +2264,43 @@ export function bindEvents() {
     if (app.popoverOpen) setPopoverOpen(false);
     setTrayOpen(!app.trayOpen);
   });
+  $("talk-invite").addEventListener("click", () => {
+    noteActivity();
+    openTalk();
+  });
+  $("talk-form").addEventListener("submit", (event) => {
+    event.preventDefault();
+    noteActivity();
+    if (!say($("talk-input"))) return;
+    trimSaying();
+    setTrayOpen(false);
+  });
+  $("chat-form").addEventListener("submit", (event) => {
+    event.preventDefault();
+    noteActivity();
+    if (!say($("chat-input"))) return;
+    trimField($("chat-input"), $("chat-left"));
+    chat.toEnd();
+  });
+  $("chat-input").addEventListener("input", () => {
+    noteActivity();
+    trimField($("chat-input"), $("chat-left"));
+  });
+  $("tab-room").addEventListener("click", () => setChatTab(false));
+  $("tab-chat").addEventListener("click", () => setChatTab(true));
+  $("sayings-btn").addEventListener("click", () => {
+    noteActivity();
+    setQuiet(!app.quiet);
+  });
+  $("talk-input").addEventListener("input", () => {
+    noteActivity();
+    trimSaying();
+  });
   $("presence-btn").addEventListener("click", () => {
     noteActivity();
     setTrayOpen(false);
     if (app.subtitleMenuOpen) setSubtitleMenuOpen(false);
-    app.popoverOpen = !app.popoverOpen;
-    $("room-popover").hidden = !app.popoverOpen;
-    $("presence-btn").setAttribute("aria-expanded", String(app.popoverOpen));
+    setPopoverOpen(!app.popoverOpen);
   });
   $("subtitles-btn").addEventListener("click", () => {
     noteActivity();
@@ -2208,11 +2351,7 @@ export function bindEvents() {
     event.target.value = "";
     subtitles.loadLocalFile(file);
   });
-  $("popover-close").addEventListener("click", () => {
-    app.popoverOpen = false;
-    $("room-popover").hidden = true;
-    $("presence-btn").setAttribute("aria-expanded", "false");
-  });
+  $("popover-close").addEventListener("click", () => setPopoverOpen(false));
   $("stage").addEventListener("pointermove", noteActivity);
   $("stage").addEventListener("pointerdown", (event) => {
     if (event.pointerType === "touch" && event.target === $("video")) return;
@@ -2263,6 +2402,12 @@ export function bindEvents() {
       if (event.repeat) return;
       noteActivity();
       toggleMute();
+    } else if ((event.key === "c" || event.key === "C") && !event.shiftKey) {
+      if (isTextLike || !app.view?.can_talk) return;
+      event.preventDefault();
+      if (event.repeat) return;
+      noteActivity();
+      openTalk();
     } else if (/^[1-6]$/.test(event.key)) {
       if (isTextLike || event.repeat) return;
       react(FACES[Number(event.key) - 1][0]);
@@ -2286,9 +2431,7 @@ export function bindEvents() {
       }
     } else if (event.key === "Escape" && (app.popoverOpen || app.subtitleMenuOpen || app.trayOpen)) {
       setTrayOpen(false);
-      app.popoverOpen = false;
-      $("room-popover").hidden = true;
-      $("presence-btn").setAttribute("aria-expanded", "false");
+      setPopoverOpen(false);
       setSubtitleMenuOpen(false);
     }
   });

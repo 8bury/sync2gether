@@ -1,0 +1,75 @@
+namespace room
+
+pub const MAX_SAYING: u64 = 140
+priv const SAID_AT_ONCE: f64 = 5.0
+priv const SAID_EVERY_MS: f64 = 700.0
+priv const HEARD_AT_ONCE: f64 = 12.0
+priv const HEARD_EVERY_MS: f64 = 500.0
+
+@derive(Copy)
+pub struct Pace {
+    priv spent: f64 = 0.0
+    priv at: f64 = 0.0
+}
+
+fn Pace.allows(mut p: Pace, most: f64, every_ms: f64, now: f64) -> bool {
+    let spent = (p.spent - (now - p.at).max(0.0) / every_ms).max(0.0)
+    if spent + 1.0 > most { return false }
+    p.spent = spent + 1.0
+    p.at = now
+    true
+}
+
+priv fn turns_text(c: u32) -> bool { (c >= 0x202a && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069) || c == 0x2028 || c == 0x2029 }
+
+pub fn saying(typed: str) -> str {
+    let out = ""
+    let kept: u64 = 0
+    for c in trim(typed).chars() {
+        if turns_text(c) { continue }
+        if kept == MAX_SAYING { break }
+        std.text.push_scalar(mut out, if is_control(c) { 32 } else { c })
+        kept += 1
+    }
+    let clean = trim(out)
+    if is_blank(clean) { "" } else { clean }
+}
+
+pub fn valid_saying(text: str) -> bool { text.len() <= MAX_SAYING * 4 && !text.is_empty() && saying(text) == text }
+
+pub fn Host.can_talk(h: Host) -> bool { h.session.seats.any { seat => seat.connected && seat.presence.talks } }
+
+pub fn Host.say(mut h: Host, typed: str, now: f64) -> bool {
+    let text = saying(typed)
+    if text.is_empty() || !h.can_talk() || !h.pace.allows(SAID_AT_ONCE, SAID_EVERY_MS, now) { return false }
+    pass_on(mut h, 0, text)
+    true
+}
+
+priv fn guest_said(mut h: Host, who: u64, text: str, now: f64) {
+    let .Some(i) = h.session.seat_of(who) else { return }
+    if h.session.seats[i].pace.allows(HEARD_AT_ONCE, HEARD_EVERY_MS, now) { pass_on(mut h, who, text) }
+}
+
+priv fn pass_on(mut h: Host, who: u64, text: str) {
+    for to in h.guests() { if to != who { host_send(mut h, to, .Said { who, text: text.clone() }) } }
+    h.outputs.push(.Said { who, text: text.clone() })
+}
+
+pub fn Guest.can_talk(g: Guest) -> bool { g.connected && g.snapshot is .Some(state) && state.host.talks }
+
+pub fn Guest.say(mut g: Guest, typed: str, now: f64) -> bool {
+    let text = saying(typed)
+    if text.is_empty() || !g.can_talk() { return false }
+    let .Some(me) = g.me() else { return false }
+    if !g.pace.allows(SAID_AT_ONCE, SAID_EVERY_MS, now) { return false }
+    guest_send(mut g, .Say(text.clone()))
+    g.outputs.push(.Said { who: me, text })
+    true
+}
+
+priv fn hear_saying(mut g: Guest, who: u64, text: str) {
+    let .Some(state) = g.snapshot else { return }
+    let .Some(crowd) = state.crowd else { return }
+    if who != crowd.you && person(crowd.people, who).is_some() { g.outputs.push(.Said { who, text: text.clone() }) }
+}

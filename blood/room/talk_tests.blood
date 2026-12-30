@@ -1,0 +1,131 @@
+namespace room
+
+priv fn talker() -> Presence { Presence { talks: true, ..Presence.empty() } }
+
+priv fn circle(now: f64) -> Host {
+    let h = Host.new(0.0, now)
+    for (id, name) in [(1u64, "Ana"), (2u64, "Bia"), (3u64, "Léo")] {
+        h.on_connected(id, name, now)
+        h.receive_message(id, .Presence(if id == 3 { Presence.empty() } else { talker() }), now, now)
+    }
+    let _ = h.take_outputs()
+    h
+}
+
+priv fn sent(outputs: Vec<HostOutput>) -> Vec<str> {
+    let out: Vec<str> = []
+    for output in outputs { if output is .Send { to, message: .Said { who, text } } { out.push("$to<$who $text") } }
+    out
+}
+
+priv fn heard(outputs: Vec<HostOutput>) -> Vec<str> {
+    let out: Vec<str> = []
+    for output in outputs { if output is .Said { who, text } { out.push("$who $text") } }
+    out
+}
+
+priv fn at_table(talks: bool) -> Guest {
+    let g = Guest.new(false)
+    g.on_connected(0.0)
+    let host = Presence { stream_version: STREAM_VERSION, talks, ..Presence.empty() }
+    let people: Vec<Person> = [Person { id: 0, name: "Rafa", mood: .Here }, Person { id: 1, name: "Ana", mood: .Here }]
+    let state = Snapshot { revision: 1, position: 0.0, paused: true, host_ms: 0.0, transition: .None, host, guest: Presence.empty(), crowd: .Some(Crowd { people, you: 1 }) }
+    g.receive_message(.State(state), 10.0, 10.0)
+    let _ = g.take_outputs()
+    g
+}
+
+test "what a guest says reaches everyone else who understands it" {
+    let h = circle(0.0)
+    h.receive_message(1, .Say("Não vai olhar"), 10.0, 10.0)
+    let outputs = h.take_outputs()
+    assert sent(outputs) == ["2<1 Não vai olhar"]
+    assert heard(outputs) == ["1 Não vai olhar"]
+    assert h.is_here(1) && h.is_here(3)
+}
+
+test "what the host says goes to the guests, clean, and shows at home" {
+    let h = circle(0.0)
+    assert h.say("  ela vai\tolhar \n", 10.0)
+    let outputs = h.take_outputs()
+    assert sent(outputs) == ["1<0 ela vai olhar", "2<0 ela vai olhar"]
+    assert heard(outputs) == ["0 ela vai olhar"]
+    assert !h.say(" \n ", 5000.0)
+}
+
+test "two quick sayings both arrive, a flood does not" {
+    let h = circle(0.0)
+    for i in 0..40u64 { h.receive_message(1, .Say("a$i"), 10.0, 10.0) }
+    h.receive_message(2, .Say("oi"), 10.0, 10.0)
+    let said = heard(h.take_outputs())
+    assert said.len() == 13 && said[0] == "1 a0" && said[12] == "2 oi"
+    h.receive_message(1, .Say("depois"), 600.0, 600.0)
+    assert heard(h.take_outputs()) == ["1 depois"]
+}
+
+test "whoever writes is held back before the host would drop anything" {
+    let (h, g) = (circle(0.0), at_table(true))
+    let (went, arrived): (u64, u64) = (0, 0)
+    for i in 0..300u64 {
+        let now = 20.0 + i.to_f64() * 100.0
+        if g.say("oi", now) { went += 1 }
+    }
+    for output in g.take_outputs() { if output is .Send(.Say(_)) { arrived += 1 } }
+    assert went > 40 && arrived == went
+    let kept: u64 = 0
+    let pace = Pace {}
+    let slow = Pace {}
+    for i in 0..300u64 {
+        let now = 20.0 + i.to_f64() * 100.0
+        if pace.allows(SAID_AT_ONCE, SAID_EVERY_MS, now) { if slow.allows(HEARD_AT_ONCE, HEARD_EVERY_MS, now) { kept += 1 } }
+    }
+    assert kept == went
+    assert h.can_talk()
+}
+
+test "a saying is one clean line of limited length" {
+    assert saying("a\u{202e}b") == "ab"
+    let long = ""
+    for _ in 0..200u64 { long.push("é") }
+    let cut = saying(long)
+    assert cut.len() == MAX_SAYING * 2 && valid_saying(cut)
+    assert !valid_saying(long) && !valid_saying("") && !valid_saying(" a") && !valid_saying("a\nb") && valid_saying("👩‍🚀 sim")
+}
+
+test "a guest that sends a broken saying is hung up on" {
+    let h = circle(0.0)
+    h.receive_message(1, .Say("a\nb"), 10.0, 10.0)
+    assert !h.is_here(1) && heard(h.take_outputs()).is_empty()
+}
+
+test "a guest sees their own saying at once and sends it" {
+    let g = at_table(true)
+    assert g.say(" oi ", 20.0)
+    let outputs = g.take_outputs()
+    assert outputs.any { o => o is .Send(.Say(text)) && text == "oi" }
+    assert outputs.any { o => o is .Said { who: 1, text } && text == "oi" }
+}
+
+test "an older host or an older room is never sent a saying" {
+    let g = at_table(false)
+    assert !g.can_talk() && !g.say("oi", 20.0) && g.take_outputs().is_empty()
+    let h = Host.new(0.0, 0.0)
+    h.on_connected(1, "Ana", 0.0)
+    h.receive_message(1, .Presence(Presence.empty()), 0.0, 0.0)
+    assert !h.can_talk() && !h.say("oi", 10.0)
+}
+
+test "a guest hears people in the room, and only them" {
+    let g = at_table(true)
+    for who in [0u64, 9, 1] { g.receive_message(.Said { who, text: "oi" }, 20.0, 20.0) }
+    let outputs = g.take_outputs()
+    assert outputs.len() == 1 && outputs[0] is .Said { who: 0, .. }
+}
+
+test "sayings keep their names on the wire" {
+    let said: Message = .Say("diz \"oi\"")
+    assert said.encode() == "{\"Say\":{\"text\":\"diz \\\"oi\\\"\"}}"
+    let heard: Message = .Said { who: 2, text: "oi" }
+    assert heard.encode() == "{\"Said\":{\"who\":2,\"text\":\"oi\"}}"
+    assert Message.decode("{\"Said\":{\"who\":2,\"text\":\"oi\"}}")? is .Said { who: 2, text } && text == "oi"
+}

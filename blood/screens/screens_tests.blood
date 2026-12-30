@@ -114,6 +114,7 @@ priv fn order_name(order: desk.Command) -> str {
         .ContinueSitting { id, relay } => "continue ${id} ${relay}",
         .ForgetSitting(id) => "forget ${id}",
         .SetName(name) => "name ${name}",
+        .React(face) => "react $face",
         .StartStream => "stream",
         .StopStream => "stop stream",
         .Volume(level) => "volume ${level.round().to_i64()}",
@@ -1059,6 +1060,136 @@ test "a guest opens a subtitle just for this computer" {
     b.paint()
     assert b.click("Open subtitle on this PC")
     assert b.asked() == "own subtitle"
+}
+
+priv const FRAME_NS: u64 = 16_000_000
+
+priv fn cinema() -> desk.View {
+    let view = playing()
+    view.role = .Host
+    view.connected = true
+    view.matched = true
+    view.can_react = true
+    view.people = crowd([.Here, .Here, .Here])
+    view
+}
+
+priv fn Bench.pass(mut b: Bench, ms: u64) {
+    for _ in 0..ms / 16 {
+        b.clock += FRAME_NS
+        let _ = b.a.animate(b.clock)
+    }
+    b.paint()
+}
+
+priv fn Bench.feel(mut b: Bench, felt: Vec<(u64, room.Face)>) {
+    let view = b.a.view.clone()
+    let serial: u64 = 10
+    for each in view.reactions { serial = std.num.max(serial, each.serial) }
+    for (who, face) in felt {
+        serial += 1
+        view.reactions.push(desk.Reaction { serial, who, face, at: 0.0 })
+    }
+    b.adopt(view)
+    b.pass(700)
+}
+
+priv fn sizes(b: Bench, shown: bool) -> Vec<(u64, i64)> {
+    let out: Vec<(u64, i64)> = []
+    for seat in seats(b.a, 900.0, 880.0, shown) { out.push((seat.person.id, seat.size.round().to_i64())) }
+    out
+}
+
+priv fn digit(n: u32) -> ui.KeyIn { .Char { ch: 48 + n } }
+
+test "keys one to six react without bringing the controls back" {
+    let b = Bench.new()
+    b.adopt(cinema())
+    b.a.controls = false
+    b.paint()
+    for n in 1..7u32 { b.press(digit(n)) }
+    assert b.asked() == "react Face.Laugh, react Face.Cry, react Face.Scare, react Face.Love, react Face.Doubt, react Face.Sleep"
+    assert !b.a.controls
+    b.press(digit(7))
+    assert b.asked() == ""
+}
+
+test "the own circle opens the faces and the others open the room" {
+    let b = Bench.new()
+    b.adopt(cinema())
+    assert b.click("React · 1 to 6")
+    assert b.a.menu == Menu.Faces && !b.a.room_panel
+    assert b.click("Love")
+    assert b.asked() == "react Face.Love" && b.a.menu == Menu.Nothing
+    let .Some(crowd) = b.named("Room details") else { fail Missing {} }
+    b.click_at(crowd.x + crowd.w - 10.0, crowd.y + crowd.h * 0.5)
+    assert b.a.room_panel && b.asked() == ""
+}
+
+test "a room that cannot hear reactions offers none" {
+    let b = Bench.new()
+    let view = cinema()
+    view.can_react = false
+    b.adopt(view)
+    assert !b.has("React · 1 to 6")
+    b.press(digit(1))
+    assert b.asked() == ""
+}
+
+test "with the controls hidden only those who reacted appear and then leave" {
+    let b = Bench.new()
+    b.adopt(cinema())
+    b.feel([(1u64, room.Face.Scare)])
+    assert sizes(b, false).len() == 1 && sizes(b, true).len() == 3
+    let (who, size) = sizes(b, false)[0]
+    assert who == 1 && size > 60 && size < 69
+    b.pass(4200)
+    assert b.a.faces.is_empty()
+    assert !b.a.animate(b.clock + FRAME_NS)
+}
+
+test "the same reaction from everyone joins the faces, away people aside" {
+    let b = Bench.new()
+    let view = cinema()
+    view.people[2].mood = .Away
+    b.adopt(view)
+    b.feel([(0u64, room.Face.Cry), (1u64, room.Face.Laugh)])
+    assert !shown(b).contains("Everyone")
+    b.feel([(0u64, room.Face.Laugh)])
+    b.pass(1000)
+    assert shown(b).contains("Everyone")
+    for (_, size) in sizes(b, false) { assert size > 80 && size < 90 }
+    b.pass(4200)
+    assert b.a.faces.is_empty() && !shown(b).contains("Everyone")
+}
+
+test "a full room of faces fits a narrow window" {
+    let b = Bench.sized(.En, 480.0, 480.0)
+    let view = cinema()
+    view.people.clear()
+    let felt: Vec<(u64, room.Face)> = []
+    for id in 0..8u64 {
+        view.people.push(room.Person { id, name: "Ana", mood: .Here })
+        felt.push((id, room.Face.Love))
+    }
+    b.adopt(view)
+    b.feel(felt)
+    b.pass(1000)
+    let line = seats(b.a, 458.0, 442.0, false)
+    assert line.len() == 8 && line[7].x >= 0.0
+}
+
+test "a reaction already seen does not come back on another screen" {
+    let b = Bench.new()
+    let view = cinema()
+    view.watching = false
+    b.adopt(view)
+    b.feel([(1u64, room.Face.Doubt)])
+    assert b.a.faces.is_empty()
+    b.a.view.watching = true
+    b.adopt(b.a.view.clone())
+    b.pass(100)
+    assert b.a.faces.is_empty()
 }
 
 priv struct Missing {}

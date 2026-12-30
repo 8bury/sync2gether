@@ -28,9 +28,12 @@
       </button>
       <span class="stage-title" id="stage-title" hidden></span>
     </div>
-    <button class="presence" id="presence-btn" type="button" aria-label="Quem está na sala" aria-expanded="false" aria-controls="room-popover" hidden>
-      <span class="circles is-small" id="presence-people" role="img"></span>
-    </button>
+    <div class="presence-wrap">
+      <button class="presence" id="presence-btn" type="button" aria-label="Quem está na sala" aria-expanded="false" aria-controls="room-popover" hidden>
+        <span class="circles is-small" id="presence-people" role="img"></span>
+      </button>
+      <button class="react-btn" id="react-btn" type="button" aria-label="Reagir" title="Reagir · 1 a 6" aria-expanded="false" aria-controls="face-tray" hidden></button>
+    </div>
   </header>
 
   <main id="main">
@@ -127,6 +130,11 @@
           <span class="video-notice-text" id="notice"></span>
         </div>
 
+        <div class="reactions" id="reactions" aria-hidden="true" hidden>
+          <div class="reactions-row"></div>
+          <span class="reactions-all">Todo mundo</span>
+        </div>
+
         <div class="center-notice" id="center-notice" role="status" aria-live="polite" hidden>
           <span class="spinner" id="center-spinner" aria-hidden="true"></span>
           <p class="center-notice-title" id="center-notice-title"></p>
@@ -155,6 +163,8 @@
 
         <button class="overlay-btn primary" id="unlock" type="button" hidden>Toque para iniciar</button>
         <button class="overlay-btn primary small" id="unmute" type="button" hidden>Toque para ativar o som</button>
+
+        <div class="face-tray" id="face-tray" role="group" aria-label="Reagir" hidden></div>
 
         <aside class="room-popover" id="room-popover" hidden>
           <div class="popover-head">

@@ -59,6 +59,7 @@ pub struct HostView {
     pub scheduled_start_ms: Option<f64> = .None
     pub drift_ms: Option<f64> = .None
     pub generation: u64
+    @std.Json(omit_empty: true) pub can_react: Option<bool> = .None
 }
 
 priv struct Sending {
@@ -213,6 +214,14 @@ pub fn Host.control(mut h: Host, control: room.Control, now: f64) needs { secure
     h.feed()
     h.core.control(control, HOST_ID, now)
     h.settle()
+}
+
+pub fn Host.react(mut h: Host, face: room.Face, now: f64) -> bool needs { secure.Sodium } {
+    h.now = now
+    let went = h.core.react(face, now)
+    h.flush()
+    h.drain()
+    went
 }
 
 pub fn Host.set_loading(mut h: Host, file_name: Option<str>, check: Option<room.Verification>, now: f64) needs { secure.Sodium } {
@@ -440,6 +449,7 @@ priv fn Host.flush(mut h: Host) needs { secure.Sodium } {
             .WebStreamOffer { who, offer } => h.stream_asked(who, offer),
             .StreamStop { who, id, ended } => if h.sendings.any({ each => each.who == who && (ended || each.id == id) }) { h.stop_sending(who) },
             .SubtitleRequest { who, track } => { let _ = h.reply(who, .SubtitleFailed { track }) },
+            .Reacted { who, face } => h.orders.push(.Reacted { who, face }),
             .WebGuestJoined { .. } | .LoadEpisode { .. } => {},
         }
     }
@@ -515,6 +525,7 @@ pub fn Host.view(h: Host) -> HostView {
     if steps.scheduled { view.scheduled_start_ms = h.core.driver.scheduled_start_ms }
     let same = connected && presence.media.is_some() && presence.media == guest.media
     view.waiting_buffer = state.waiting_buffer
+    view.can_react = able(h.core.can_react())
     view.matched = h.core.session.has_film()
     view.ready = view.matched && h.core.session.can_play() && view.clock_ready && state.transition.is_none()
     if h.core.clock.host_now(h.now) is .Some(now) {

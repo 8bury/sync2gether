@@ -27,9 +27,11 @@ pub enum Scenario {
     Episodes
     EpisodeCountdown
     EpisodeMissing
+    Reacting
+    ReactingTogether
 }
 
-pub const SCENARIOS: [(str, Scenario); 25] = [
+pub const SCENARIOS: [(str, Scenario); 27] = [
     ("idle", Scenario.Idle),
     ("sittings", Scenario.Sittings),
     ("join", Scenario.Join),
@@ -55,6 +57,8 @@ pub const SCENARIOS: [(str, Scenario); 25] = [
     ("episodes", Scenario.Episodes),
     ("episode-countdown", Scenario.EpisodeCountdown),
     ("episode-missing", Scenario.EpisodeMissing),
+    ("reacting", Scenario.Reacting),
+    ("reacting-together", Scenario.ReactingTogether),
 ]
 
 pub fn Scenario.parse(name: str) -> Option<Scenario> {
@@ -89,6 +93,8 @@ pub fn Scenario.label(s: Scenario, t: words.States) -> str {
         .Episodes => t.episodes.clone(),
         .EpisodeCountdown => t.episode_countdown.clone(),
         .EpisodeMissing => t.episode_missing.clone(),
+        .Reacting => t.reacting.clone(),
+        .ReactingTogether => t.reacting_together.clone(),
     }
 }
 
@@ -139,7 +145,7 @@ priv fn crowd(moods: Vec<room.Mood>) -> Vec<room.Person> {
 
 priv fn alone(s: Scenario) -> bool { s == .Waiting || s == .Approval || s == .Choosing || s == .Verifying || s == .Settling || s == .PlayerError }
 
-priv fn on_screen(s: Scenario) -> bool { s == .Watching || s == .Paused || s == .Awaited || s == .Behind || s == .Reconnecting || s == .Ended || s == .EpisodeCountdown }
+priv fn on_screen(s: Scenario) -> bool { s == .Reacting || s == .ReactingTogether || s == .Watching || s == .Paused || s == .Awaited || s == .Behind || s == .Reconnecting || s == .Ended || s == .EpisodeCountdown }
 
 pub fn Scenario.view(s: Scenario, language: words.Language) -> desk.View {
     let t = language.text()
@@ -153,8 +159,9 @@ pub fn Scenario.view(s: Scenario, language: words.Language) -> desk.View {
     v.verified = true
     v.player.status.loaded = true
     v.player.status.duration = LENGTH
-    v.player.status.paused = !(s == .Watching || s == .Behind)
+    v.player.status.paused = !(s == .Watching || s == .Behind || s == .Reacting || s == .ReactingTogether)
     v.watching = on_screen(s)
+    v.can_react = v.watching && v.connected
     if v.watching {
         v.player.status.position = 1865.0
         v.shared_subtitle = .Some(t.demo.subtitle.clone())
@@ -173,6 +180,12 @@ priv fn show_queue(mut v: desk.View, names: [str; 4], copies: [desk.EpisodeCopy;
     v.peer_file = .Some(names[1].clone())
     v.player.status.duration = 2700.0
     desk.EpisodesView { rows, previous: .Some(1), next: .Some(3), editable: true }
+}
+
+priv fn felt(faces: Vec<(u64, room.Face)>) -> Vec<desk.Reaction> {
+    let out: Vec<desk.Reaction> = []
+    for (who, face) in faces { out.push(desk.Reaction { serial: out.len() + 1, who, face, at: 0.0 }) }
+    out
 }
 
 priv fn as_guest(mut v: desk.View, t: words.Strings) {
@@ -253,6 +266,8 @@ priv fn Scenario.adjust(s: Scenario, mut v: desk.View, t: words.Strings) {
             v.player.status.ended = true
             v.player.status.position = 2700.0
         },
+        .Reacting => v.reactions = felt([(1u64, room.Face.Scare), (2u64, room.Face.Laugh)]),
+        .ReactingTogether => v.reactions = felt([(0u64, room.Face.Cry), (1u64, room.Face.Cry), (2u64, room.Face.Cry), (3u64, room.Face.Cry)]),
         .EpisodeMissing => {
             let queue = show_queue(mut v, t.demo.episodes, [.Ready, .Missing, .Found, .Different])
             v.episodes = .Some(desk.EpisodesView { editable: false, missing: .Some(2), ..queue })
@@ -271,6 +286,7 @@ pub fn Menu.parse(name: str) -> Option<Menu> {
         "tracks" => .Some(.Tracks),
         "volume" => .Some(.Volume),
         "scenarios" => .Some(.Scenarios),
+        "faces" => .Some(.Faces),
         _ => .None,
     }
 }
@@ -279,12 +295,13 @@ pub fn App.reveal(mut a: App, name: str) -> bool {
     if name == "leave" { a.confirm = true } else if name == "details" {
         a.room_panel = true
         a.details = true
-    } else if name == "lan" { a.lan = true } else if Menu.parse(name) is .Some(menu) { a.menu = menu } else { return false }
+    } else if name == "calm" { a.controls = false } else if name == "lan" { a.lan = true } else if Menu.parse(name) is .Some(menu) { a.menu = menu } else { return false }
     true
 }
 
 pub fn App.show(mut a: App, s: Scenario) {
     a.scenario = .Some(s)
+    a.faces = Faces.new()
     a.joining = s == Scenario.Connecting
     a.place = if s == Scenario.Browsing { .Browse } else if s == Scenario.Join || s == Scenario.Connecting { .Join } else { .Home }
     a.code.set(if a.place == Place.Join && s == Scenario.Connecting { a.text().common.example_code.clone() } else { "" })

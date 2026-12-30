@@ -1,4 +1,4 @@
-import { askInvite, bindEvents, renderRoom, setAudioTracks, setPopoverOpen, setRefused, setSubtitleMenuOpen, show, showEnded, showEntry, showRoom, start, subtitles } from "./app.js";
+import { askInvite, bindEvents, renderRoom, setAudioTracks, setPopoverOpen, setRefused, setSubtitleMenuOpen, setTrayOpen, show, showEnded, showEntry, showReaction, showRoom, start, subtitles } from "./app.js";
 import { today } from "./sittings.js";
 
 const FILM = { hash: "a".repeat(64), bytes: 1_450_000_000 };
@@ -66,6 +66,9 @@ const ROOMS = {
   "guest-ended": { ...base, paused: true, playing: false, position: 6720 },
   episodes: { ...base, ...waiting, host_file_name: EPISODES[1].name, episodes: queue },
   countdown: { ...base, host_file_name: EPISODES[1].name, paused: true, playing: false, episodes: { ...queue, countdown_ms: 7000 } },
+  reacting: { ...base, people: FOUR, can_react: true },
+  "reacting-together": { ...base, people: FOUR, can_react: true },
+  faces: { ...base, people: FOUR, can_react: true },
   "audio-menu": base,
   subtitles: base,
   "subtitles-menu": base,
@@ -90,6 +93,9 @@ const SCREENS = {
 
 const MORE = {
   panel: () => setPopoverOpen(true),
+  faces: () => setTrayOpen(true),
+  reacting: () => keepReacting([[0, "scare"], [2, "laugh"]]),
+  "reacting-together": () => keepReacting(FOUR.map(({ id }) => [id, "cry"])),
   "host-panel": () => setPopoverOpen(true),
   ended: () => renderRoom(ROOMS.ended, true),
   "guest-ended": () => renderRoom(ROOMS["guest-ended"], true),
@@ -110,6 +116,12 @@ const MORE = {
   subtitles: () => showSubtitle(false),
   "subtitles-menu": () => showSubtitle(true),
 };
+
+function keepReacting(felt) {
+  const again = () => felt.forEach(([who, face]) => showReaction({ who, face }));
+  again();
+  setInterval(again, 2000);
+}
 
 function showSubtitle(open) {
   subtitles.setHost("Aurora.pt-BR.srt", VTT);

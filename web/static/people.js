@@ -59,12 +59,26 @@ export function moodText(person, view) {
   return view.watching ? watching : ready;
 }
 
+export function initial(name) {
+  return (Array.from(name.trim())[0] || "?").toLocaleUpperCase("pt-BR");
+}
+
+export function toneOf(index) {
+  return SHADES[index % SHADES.length];
+}
+
+export function lineUp(view) {
+  const numbered = people(view).map((person, index) => [person, index]);
+  return [...numbered.filter(([p]) => !STRAYS.has(p.mood)), ...numbered.filter(([p]) => STRAYS.has(p.mood))];
+}
+
 function circle(person, index) {
   const el = document.createElement("span");
   el.className = "circle";
   el.dataset.mood = person.mood;
-  el.style.setProperty("--shade", `${person.mood === "here" ? SHADES[index % 4] : 52 + SHADES[index % 4] * 0.4}%`);
-  el.textContent = (Array.from(person.name.trim())[0] || "?").toLocaleUpperCase("pt-BR");
+  el.style.setProperty("--shade", `${person.mood === "here" ? toneOf(index) : 52 + toneOf(index) * 0.4}%`);
+  el.dataset.id = String(person.id);
+  el.textContent = initial(person.name);
   return el;
 }
 
@@ -73,9 +87,7 @@ export function drawCircles(el, view, more = false) {
   const key = `${more ? 1 : 0}|${list.map((person) => `${person.id}:${person.mood}:${person.name}`).join("|")}`;
   if (el.dataset.key === key) return;
   el.dataset.key = key;
-  const numbered = list.map((person, index) => [person, index]);
-  const line = [...numbered.filter(([p]) => !STRAYS.has(p.mood)), ...numbered.filter(([p]) => STRAYS.has(p.mood))];
-  const drawn = line.map(([person, index]) => circle(person, index));
+  const drawn = lineUp(view).map(([person, index]) => circle(person, index));
   if (more) {
     const empty = document.createElement("span");
     empty.className = "circle is-empty";

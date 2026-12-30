@@ -767,6 +767,212 @@ body.in-player.controls-hidden .controls {
   transform: none;
 }
 
+.presence-wrap {
+  position: relative;
+  display: flex;
+  flex: none;
+}
+.react-btn {
+  position: absolute;
+  top: 50%;
+  width: 32px;
+  height: 32px;
+  min-height: 0;
+  margin-top: -16px;
+  padding: 0;
+  border: 2px solid transparent;
+  border-radius: 50%;
+  background: transparent;
+}
+.react-btn:hover:not(:disabled),
+.react-btn[aria-expanded="true"] {
+  background: transparent;
+  border-color: #fff;
+}
+.react-btn:focus-visible {
+  outline-color: #fff;
+}
+body.reacting-now #presence-people {
+  visibility: hidden;
+}
+
+.reactions {
+  --side: var(--player-side-wide);
+  --big: min(64px, calc((100vw - 2 * var(--side)) / var(--count, 1) - 14px));
+  position: absolute;
+  top: 18px;
+  right: calc(var(--side) + 6px);
+  z-index: 24;
+  pointer-events: none;
+  text-align: center;
+}
+.reactions.is-together {
+  --big: min(84px, calc((100vw - 2 * var(--side)) / var(--count, 1)));
+}
+.reactions-row {
+  display: flex;
+  justify-content: flex-end;
+  align-items: flex-start;
+}
+.reacting {
+  --size: 28px;
+  position: relative;
+  flex: none;
+  width: var(--size);
+  margin-left: -6.7px;
+  transition: width 0.42s cubic-bezier(0.3, 1.5, 0.5, 1), margin 0.35s ease, opacity 0.2s ease;
+}
+.reacting:first-child {
+  margin-left: 0;
+}
+.reacting.is-live {
+  --size: var(--big);
+  margin: 0 7px;
+}
+.reacting.is-live:last-child {
+  margin-right: 0;
+}
+body:not(.controls-hidden) .reacting.is-live + .reacting:not(.is-live) {
+  margin-left: 7px;
+}
+.is-together .reacting.is-live {
+  margin: 0;
+}
+body.controls-hidden .reacting:not(.is-live) {
+  width: 0;
+  margin: 0;
+  opacity: 0;
+}
+.reacting-head {
+  position: relative;
+  display: block;
+  width: 100%;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: color-mix(in srgb, #161616 var(--shade, 0%), #eeeeec);
+}
+.reacting-letter,
+.reacting-face {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+}
+.reacting-letter {
+  color: #141414;
+  font-size: 10.4px;
+  font-weight: 500;
+  line-height: 1;
+}
+.reacting-face {
+  transform: scale(0);
+  opacity: 0;
+  transition: transform 0.2s ease, opacity 0.15s ease;
+}
+.is-live .reacting-letter {
+  opacity: 0;
+}
+.is-live .reacting-face {
+  transform: none;
+  opacity: 1;
+  transition: transform 0.45s cubic-bezier(0.3, 1.7, 0.5, 1) 0.09s, opacity 0.1s ease 0.09s;
+}
+.face {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+.reacting-name,
+.reactions-all {
+  display: inline-block;
+  padding: 1px 7px;
+  border-radius: 9px;
+  background: rgba(0, 0, 0, 0.62);
+  color: #fff;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 18px;
+  white-space: nowrap;
+  opacity: 0;
+  transition: opacity 0.2s ease;
+}
+.reacting-name {
+  position: absolute;
+  top: calc(100% + 7px);
+  left: 50%;
+  max-width: calc(var(--big) + 12px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transform: translateX(-50%);
+}
+.reacting.is-live .reacting-name,
+.is-together .reactions-all {
+  opacity: 1;
+}
+.is-together .reacting .reacting-name {
+  opacity: 0;
+}
+.reactions-all {
+  margin-top: 8px;
+}
+
+.face-tray {
+  position: absolute;
+  top: 58px;
+  right: var(--player-side-wide);
+  z-index: 26;
+  display: flex;
+  padding: 8px;
+  border: 1px solid #2d2d2d;
+  border-radius: var(--radius-window);
+  background: #202020;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+.face-choice {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  width: 51px;
+  height: auto;
+  padding: 6px 0;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: #a4a4a1;
+}
+.face-choice:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.1);
+}
+.face-disc {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  background: #eeeeec;
+}
+.face-choice:hover .face-disc {
+  transform: scale(1.08);
+}
+.face-key {
+  font: 11px/1 var(--font-mono);
+}
+
+.move-shake { animation: face-shake 0.9s ease-in-out infinite; }
+.move-beat { animation: face-beat 0.9s ease-in-out infinite; }
+.move-fall { animation: face-fall 1.8s linear -0.3s infinite; }
+.move-fall.is-right { animation-delay: -1.2s; }
+.move-tremble { animation: face-tremble 0.24s linear infinite; }
+.move-lift { animation: face-lift 1.8s ease-in-out infinite; }
+.move-drift { animation: face-drift 1.8s ease-in-out infinite; }
+.face-tray :is(.move-shake, .move-beat, .move-fall, .move-tremble, .move-lift, .move-drift) { animation-play-state: paused; }
+@keyframes face-shake { 50% { transform: translateY(3px); } }
+@keyframes face-beat { 30% { transform: scale(1.18); } 60% { transform: none; } }
+@keyframes face-fall { 0% { transform: scale(0); } 15% { transform: translateY(3px); } 100% { transform: translateY(22px) scale(0.65); } }
+@keyframes face-tremble { 25% { transform: translateX(0.8px); } 75% { transform: translateX(-0.8px); } }
+@keyframes face-lift { 50% { transform: translateY(-4px); } }
+@keyframes face-drift { 50% { transform: translate(2px, -3px); } }
+
 .room-popover {
   position: absolute;
   top: 64px;
@@ -1168,7 +1374,10 @@ body.in-player.controls-hidden .controls {
 @keyframes spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) {
   .spinner,
-  .lobby-note::before { animation: none; }
+  .lobby-note::before,
+  .face g { animation: none; }
+  .reacting,
+  .reacting-face { transition: none !important; }
 }
 
 .foot {
@@ -1334,14 +1543,24 @@ body.in-player.controls-hidden .episode-countdown {
     padding: 8px var(--player-side-narrow) 12px;
   }
   .room-popover,
-  .subtitle-popover {
+  .subtitle-popover,
+  .face-tray {
     right: var(--player-side-narrow);
+  }
+  .reactions {
+    --side: var(--player-side-narrow);
   }
 }
 
 @media (max-width: 520px) {
   .top {
     height: 52px;
+  }
+  .reactions {
+    top: 12px;
+  }
+  .face-tray {
+    top: 50px;
   }
   body.in-player .back-label {
     display: none;

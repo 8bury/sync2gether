@@ -1,0 +1,104 @@
+namespace room
+
+priv fn fond() -> Presence { Presence { reactions: true, ..Presence.empty() } }
+
+priv fn party(now: f64) -> Host {
+    let h = Host.new(0.0, now)
+    for (id, name) in [(1u64, "Ana"), (2u64, "Bia"), (3u64, "Léo")] {
+        h.on_connected(id, name, now)
+        h.receive_message(id, .Presence(if id == 3 { Presence.empty() } else { fond() }), now, now)
+    }
+    let _ = h.take_outputs()
+    h
+}
+
+priv fn told(outputs: Vec<HostOutput>) -> Vec<(u64, u64, Face)> {
+    let out: Vec<(u64, u64, Face)> = []
+    for output in outputs { if output is .Send { to, message: .Reacted { who, face } } { out.push((to, who, face)) } }
+    out
+}
+
+priv fn shown(outputs: Vec<HostOutput>) -> Vec<(u64, Face)> {
+    let out: Vec<(u64, Face)> = []
+    for output in outputs { if output is .Reacted { who, face } { out.push((who, face)) } }
+    out
+}
+
+test "a guest's reaction reaches everyone else who understands it" {
+    let h = party(0.0)
+    h.receive_message(1, .React(.Scare), 10.0, 10.0)
+    let outputs = h.take_outputs()
+    assert told(outputs) == [(2u64, 1u64, Face.Scare)]
+    assert shown(outputs) == [(1u64, Face.Scare)]
+    assert h.is_here(1) && h.is_here(3)
+}
+
+test "the host's reaction goes to the guests and shows at home" {
+    let h = party(0.0)
+    assert h.react(.Love, 10.0)
+    let outputs = h.take_outputs()
+    assert told(outputs) == [(1u64, 0u64, Face.Love), (2u64, 0u64, Face.Love)]
+    assert shown(outputs) == [(0u64, Face.Love)]
+}
+
+test "reactions in a burst are held back, each person on their own" {
+    let h = party(0.0)
+    assert h.react(.Laugh, 10.0)
+    assert !h.react(.Laugh, 200.0)
+    h.receive_message(1, .React(.Laugh), 200.0, 200.0)
+    h.receive_message(1, .React(.Cry), 300.0, 300.0)
+    assert shown(h.take_outputs()) == [(0u64, Face.Laugh), (1u64, Face.Laugh)]
+    assert h.react(.Cry, 260.0)
+}
+
+test "nobody reacts to a room that would not understand" {
+    let h = Host.new(0.0, 0.0)
+    assert !h.react(.Laugh, 0.0)
+    h.on_connected(1, "Ana", 0.0)
+    h.receive_message(1, .Presence(Presence.empty()), 0.0, 0.0)
+    assert !h.can_react() && !h.react(.Laugh, 10.0)
+}
+
+priv fn seated(reactions: bool) -> Guest {
+    let g = Guest.new(false)
+    g.on_connected(0.0)
+    let host = Presence { stream_version: STREAM_VERSION, reactions, ..Presence.empty() }
+    let people: Vec<Person> = [Person { id: 0, name: "Rafa", mood: .Here }, Person { id: 1, name: "Ana", mood: .Here }]
+    let state = Snapshot { revision: 1, position: 0.0, paused: true, host_ms: 0.0, transition: .None, host, guest: Presence.empty(), crowd: .Some(Crowd { people, you: 1 }) }
+    g.receive_message(.State(state), 10.0, 10.0)
+    let _ = g.take_outputs()
+    g
+}
+
+test "a guest sees their own reaction at once and sends it" {
+    let g = seated(true)
+    assert g.react(.Doubt, 20.0)
+    let outputs = g.take_outputs()
+    assert outputs.any { o => o is .Send(.React(.Doubt)) }
+    assert outputs.any { o => o is .Reacted { who: 1, face: .Doubt } }
+    assert !g.react(.Doubt, 100.0)
+}
+
+test "an older host is never sent a reaction, since it would hang up" {
+    let g = seated(false)
+    assert !g.can_react() && !g.react(.Laugh, 20.0)
+    assert g.take_outputs().is_empty()
+}
+
+test "a guest shows the reactions of people in the room, and only theirs" {
+    let g = seated(true)
+    g.receive_message(.Reacted { who: 0, face: .Sleep }, 20.0, 20.0)
+    g.receive_message(.Reacted { who: 9, face: .Sleep }, 20.0, 20.0)
+    g.receive_message(.Reacted { who: 1, face: .Sleep }, 20.0, 20.0)
+    let outputs = g.take_outputs()
+    assert outputs.len() == 1 && outputs[0] is .Reacted { who: 0, face: .Sleep }
+    assert g.is_connected()
+}
+
+test "reactions keep their names on the wire" {
+    let said: Message = .React(.Laugh)
+    assert said.encode() == "{\"React\":{\"face\":\"laugh\"}}"
+    let heard: Message = .Reacted { who: 2, face: .Scare }
+    assert heard.encode() == "{\"Reacted\":{\"who\":2,\"face\":\"scare\"}}"
+    assert Message.decode("{\"Reacted\":{\"who\":2,\"face\":\"scare\"}}")? is .Reacted { who: 2, face: .Scare }
+}

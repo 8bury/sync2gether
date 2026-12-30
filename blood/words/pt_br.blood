@@ -38,6 +38,8 @@ pub const PT_BR: Strings = Strings {
         seek: "voltar / avançar 10 s",
         fullscreen: "tela cheia",
         mute: "silenciar",
+        react_keys: "1 a 6",
+        react: "reagir",
         previous_episode: "episódio anterior",
         next_episode: "próximo episódio",
         exit: "sair da tela cheia",
@@ -101,6 +103,11 @@ pub const PT_BR: Strings = Strings {
         many_returned: "{} voltaram",
         one_stranded: "{} está sem o filme",
         many_stranded: "{} estão sem o filme",
+    },
+    reactions: Reactions {
+        react: "Reagir · 1 a 6",
+        everyone: "Todo mundo",
+        faces: ["Rir", "Chorar", "Susto", "Amor", "Dúvida", "Sono"],
     },
     lobby: Lobby {
         choose: "Escolha o filme",
@@ -296,6 +303,8 @@ pub const PT_BR: Strings = Strings {
         episodes: "Episódios",
         episode_countdown: "Próximo episódio",
         episode_missing: "Episódio ausente",
+        reacting: "Reagindo",
+        reacting_together: "Todos com a mesma reação",
     },
     demo: Demo {
         badge: "DEMO OFFLINE",

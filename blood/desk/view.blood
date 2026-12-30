@@ -135,6 +135,14 @@ pub struct Headline {
     pub at: f64
 }
 
+@derive(Copy, Eq)
+pub struct Reaction {
+    pub serial: u64
+    pub who: u64
+    pub face: room.Face
+    pub at: f64
+}
+
 @derive(Eq)
 pub struct View {
     pub role: Role = .Local
@@ -151,6 +159,8 @@ pub struct View {
     pub me: u64 = 0
     pub my_name: str = ""
     pub news: Vec<Headline> = []
+    pub reactions: Vec<Reaction> = []
+    pub can_react: bool = false
     pub paused_name: Option<str> = .None
     pub watching: bool = false
     pub connected: bool = false
@@ -253,6 +263,7 @@ pub enum Command {
     SubtitleTrack(Option<i64>)
     SetLanguage(words.Language)
     SetName(str)
+    React(room.Face)
 }
 
 pub enum PlayerOrder {

@@ -52,6 +52,7 @@ pub struct GuestView {
     pub drift_ms: Option<f64> = .None
     pub generation: u64
     pub episodes: Option<EpisodesView> = .None
+    @std.Json(omit_empty: true) pub can_react: Option<bool> = .None
 }
 
 priv struct Streaming {
@@ -184,6 +185,13 @@ pub fn Guest.control(mut g: Guest, control: room.Control, now: f64) needs { secu
 priv fn Guest.forget_stream(mut g: Guest) {
     g.follow_stream = false
     g.streamed_for = .None
+}
+
+pub fn Guest.react(mut g: Guest, face: room.Face, now: f64) -> bool needs { secure.Sodium } {
+    g.now = now
+    let went = g.core.react(face, now)
+    g.flush()
+    went
 }
 
 pub fn Guest.set_media(mut g: Guest, media: Option<room.Media>, file_name: Option<str>) -> u64 {
@@ -428,6 +436,7 @@ fn Guest.flush(mut g: Guest) needs { secure.Sodium } {
                 g.orders.push(.SubtitleCleared)
             },
             .SubtitleFailed { track } => g.orders.push(.SubtitleFailed { track }),
+            .Reacted { who, face } => g.orders.push(.Reacted { who, face }),
         }
     }
 }
@@ -481,6 +490,7 @@ pub fn Guest.view(g: Guest) -> GuestView {
     }
     let .Some(state) = g.core.snapshot else { return view }
     let host = state.host
+    view.can_react = able(g.core.can_react())
     view.host_media = host.media.clone()
     view.host_file_name = host.file_name.clone()
     view.host_duration = host.duration

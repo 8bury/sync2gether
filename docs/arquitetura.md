@@ -154,6 +154,21 @@ quadro-chave.
 Como proteção para anfitriões antigos e arquivos com defeito, `mse.js` salta
 buracos de até 1,5 s em segmentos que já chegaram por inteiro.
 
+## Reações
+
+`room/reaction.blood` cuida das reações, sem I/O. Quem reage mostra a própria cara na
+hora e envia `React`; o anfitrião repassa `Reacted`, com o número de quem reagiu, para os
+outros. Uma versão que não conhece essas mensagens cairia ao recebê-las, então cada lado
+anuncia `Presence.reactions` e só recebe reações quem anunciou. O limite é de uma reação a
+cada 250 ms por pessoa, conferido por quem envia e pelo anfitrião. O tempo em que o rosto
+fica na tela é decidido por cada tela (`screens/reactions.blood` e
+`web/static/reactions.js`); nada é guardado.
+
+O decodificador que o Blood 0.0.20 gera para `Message` deixa de compilar quando o tipo
+cresce demais (`inconsistent unit input`). Por isso `room/message.blood` lê à mão a chave
+das mensagens grandes (`State`, `Presence` e `WebStreamAnswer`), como já fazia com
+`Request`, sem mudar o formato delas.
+
 ### Fila de episódios
 
 A fila pertence ao anfitrião e vive em `room/episodes.blood` (sem I/O):

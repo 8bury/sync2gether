@@ -49,6 +49,17 @@ await visit(async (first) => {
   const names = JSON.parse(await bia.evaluate("JSON.stringify([...document.querySelectorAll('#popover-people .person-name')].map((name) => name.textContent))"));
   if (names.slice(1).join() !== "Ana,Bia,Rui" || (!invited && names[0] !== "Pedro")) throw new Error(`names: ${names}`);
   console.log("ok everyone sees who is in the room");
+  const faces = (count) => `document.querySelectorAll('#reactions .reacting.is-live').length === ${count}`;
+  const press = (key) => `window.dispatchEvent(new KeyboardEvent('keydown', { key: '${key}' }))`;
+  await ana.run(press(3));
+  for (const tab of [...crew, ana, bia, rui]) await tab.until("a reaction reaches everyone", faces(1), 5);
+  await bia.until("the reaction leaves on its own", "document.getElementById('reactions').hidden", 8);
+  if (!invited) {
+    await first.run("document.getElementById('react-btn').click()");
+    await first.run("document.querySelectorAll('#face-tray .face-choice')[1].click()");
+    for (const tab of [ana, bia, rui]) await tab.run(press(2));
+    for (const tab of [first, ana, bia, rui]) await tab.until("the same reaction joins everyone", "document.querySelector('#reactions.is-together') !== null", 5);
+  }
   await together("the latecomer plays with them", [...crew, ana, bia, rui]);
   await ana.seek(12);
   for (const tab of [...crew, ana, bia, rui]) await tab.until("a jump takes everyone", video("v.currentTime >= 11.5 && v.readyState >= 3"));

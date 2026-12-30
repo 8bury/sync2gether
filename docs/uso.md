@@ -243,6 +243,16 @@ nos campos da sala:
 | F | Alternar tela cheia |
 | Esc | Sair da tela cheia, depois de fechar menus abertos |
 | M | Silenciar ou restaurar o volume local |
+| 1 a 6 | Reagir: rir, chorar, susto, amor, dúvida e sono |
+
+Durante o filme, cada pessoa pode reagir com uma das seis caras pelas teclas de 1 a 6
+ou clicando no próprio círculo, no canto superior direito. O círculo de quem reagiu
+cresce e vira um rosto por 4 segundos, com o nome embaixo, em todas as telas da sala.
+Com os controles escondidos, só aparece quem reagiu, longe da legenda, e as teclas não
+trazem os controles de volta. Quando todos os presentes têm a mesma cara ao mesmo tempo,
+os rostos se juntam com o texto **Todo mundo**. Clicar nos outros círculos continua
+abrindo o painel da sala. Reações não pausam o filme nem ficam guardadas. Quem está numa
+versão anterior do app continua na sala, mas não vê nem envia reações.
 
 Com a barra de volume focada pelo teclado, ← e → ajustam o volume em 5%.
 

@@ -771,7 +771,10 @@ priv struct Group {
     now: f64 = 1000.0
 }
 
-priv fn note(mut news: Vec<str>, order: Order) { if order is .PersonNews { name, change } { news.push("$name $change") } }
+priv fn note(mut news: Vec<str>, order: Order) { 
+    if order is .PersonNews { name, change } { news.push("$name $change") }
+    if order is .Reacted { who, face } { news.push("$who $face") }
+}
 
 priv fn act(mut p: FakePlayer, now: f64) -> (Option<u64>, Option<(u64, f64)>) {
     hold(mut p, now)
@@ -1030,5 +1033,21 @@ test "someone without the film does not hold the others back" {
         g.host.control(.Play, g.now)
         turn(mut g, 300)
         assert g.host.view().playing && !g.watchers[0].player.paused
+    }
+}
+
+test "a reaction reaches every page once, the sender's own included" {
+    provide { secure.Sodium } {
+        let g = group(["Ana", "Bia"])?
+        assert g.host.view().can_react == .Some(true) && g.watchers[0].guest.view().can_react == .Some(true)
+        g.news.clear()
+        for i in 0..2u64 { g.watchers[i].news.clear() }
+        assert g.watchers[0].guest.react(.Scare, g.now)
+        assert !g.watchers[0].guest.react(.Scare, g.now)
+        turn(mut g, 30)
+        assert g.host.react(.Love, g.now)
+        turn(mut g, 30)
+        assert g.news == ["1 Face.Scare", "0 Face.Love"]
+        assert g.watchers[0].news == ["1 Face.Scare", "0 Face.Love"] && g.watchers[1].news == ["1 Face.Scare", "0 Face.Love"]
     }
 }

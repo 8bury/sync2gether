@@ -44,11 +44,13 @@ priv fn player(a: App, mut v: ui.View<Msg>, wide: f32, high: f32) {
         }
         touch(a, mut v)
         if shown { chrome(a, mut v, at, wide, high) }
+        reaction_layer(a, mut v, wide, high, shown)
         if at != .Ended { toast(a, mut v, wide, CONTROLS + 14.0) }
         countdown_card(a, mut v, wide, high, CONTROLS + 12.0)
     }
     if a.menu == Menu.Nothing && !a.confirm {
         v.key(.Space, ui.Mods {}, .Toggle)
+        reaction_keys(mut v)
         v.key(.Left, ui.Mods {}, .Skip(-10.0))
         v.key(.Right, ui.Mods {}, .Skip(10.0))
         v.key(.Char { ch: 102 }, ui.Mods {}, .Fullscreen)
@@ -145,11 +147,28 @@ priv fn title_bar(a: App, mut v: ui.View<Msg>, width: f32) {
     single(mut v, "title", title, medium(15.0), white(1.0), std.num.max<f32>(width - 42.0 - crowd - 14.0, 12.0))
     v.spacer("gap", .Fill, pt(1.0))
     if people.is_empty() { return icon_button(mut v, "panel-open", .Info, strings.player.room_details, 36.0, 16.0, c, .Panel) }
-    let look = v.style(ui.Style { bg: .Some(if a.room_panel { white(0.1) } else { ui.Color.clear() }), hover_bg: .Some(white(0.1)), radius: 20.0, pad: ui.Insets.xy(6.0, 0.0) })
+    let look = v.style(ui.Style { bg: .Some(if a.room_panel && a.faces.is_empty() { white(0.1) } else { ui.Color.clear() }), hover_bg: .Some(white(if a.faces.is_empty() { 0.1 } else { 0.0 })), radius: 20.0, pad: ui.Insets.xy(6.0, 0.0) })
     v.row("panel-open", ui.Box { style: look, w: pt(crowd), h: pt(40.0), align: .Center }) { mut v =>
         v.on_click(.Panel)
         v.describe(0, strings.player.room_details)
-        circles(mut v, "people", people, false, ring, c)
+        v.stack("crowd", ui.Box { w: pt(crowd - 12.0), h: pt(ring.size) }) { mut v =>
+            if a.faces.is_empty() { circles(mut v, "people", people, false, ring, c) }
+            if reacts(a) { own_circle(a, mut v, ring) }
+        }
+    }
+}
+
+priv fn own_circle(a: App, mut v: ui.View<Msg>, ring: Ring) {
+    let (line, _) = lined_up(a.view.people, ring)
+    for spot in line {
+        if spot.person.id != a.view.me { continue }
+        let look = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_border: .Some(white(1.0)), border: .Some(ui.Color.clear()), border_w: 2.0, radius: ring.size * 0.5 })
+        v.row("own", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.spacer("before", pt(spot.x), pt(1.0))
+            v.rect("mine", ui.Box { style: look, w: pt(ring.size), h: pt(ring.size) })
+            v.on_click(.Open(.Faces))
+            v.describe(0, a.text().reactions.react)
+        }
     }
 }
 

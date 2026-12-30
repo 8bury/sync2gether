@@ -47,6 +47,7 @@ pub struct Seat {
     priv stranded: bool = false
     priv sent_revision: u64 = 0
     priv sent_at: Option<f64> = .None
+    priv reacted_at: Option<f64> = .None
     priv outbox: EpisodeOutbox = EpisodeOutbox {}
 }
 

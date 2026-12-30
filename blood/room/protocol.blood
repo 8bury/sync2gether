@@ -395,6 +395,7 @@ pub struct Presence {
     pub stream_invite: bool = false
     pub stream_version: u32 = 0
     pub episodes: bool = false
+    pub reactions: bool = false
 }
 
 pub fn Presence.empty() -> Presence {

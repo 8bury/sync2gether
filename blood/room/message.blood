@@ -42,9 +42,9 @@ pub enum Message {
     Busy
     Hello { version: u32, key: str }
     Welcome { version: u32 }
-    Presence { @std.Json(flatten: true) value: Presence }
+    Presence { value: Presence }
     Request { value: Control }
-    State { @std.Json(flatten: true) value: Snapshot }
+    State { value: Snapshot }
     Prepared { id: u64 }
     Armed { id: u64 }
     Failed { id: u64 }
@@ -55,24 +55,33 @@ pub enum Message {
     StreamStop { id: u64, ended: bool = false }
     Bye
     WebStreamOffer { @std.Json(flatten: true) value: WebStreamOffer }
-    WebStreamAnswer { @std.Json(flatten: true) value: WebStreamAnswer }
+    WebStreamAnswer { value: WebStreamAnswer }
     SubtitleChunk { @std.Json(flatten: true) value: SubtitleChunk }
     SubtitleClear
     SubtitleRequest { track: u8 }
     SubtitleFailed { track: u8 }
     Episodes { @std.Json(flatten: true) value: EpisodePage }
     EpisodeRequest { value: EpisodeControl }
+    React { face: Face }
+    Reacted { who: u64, face: Face }
 }
 
 pub fn Message.encode(m: Message) -> str {
     match m {
         .Request(control) => "{\"Request\":${std.json.encode(control)}}",
+        .Presence(presence) => "{\"Presence\":${std.json.encode(presence)}}",
+        .WebStreamAnswer(answer) => "{\"WebStreamAnswer\":${std.json.encode(answer)}}",
+        .State(state) => "{\"State\":${std.json.encode(state)}}",
         .EpisodeRequest(control) => "{\"EpisodeRequest\":${std.json.encode(control)}}",
         _ => std.json.encode(m),
     }
 }
 
-priv fn may_be_request(bytes: [u8]) -> bool {
+priv const READ_BY_HAND: [str; 5] = ["Request", "EpisodeRequest", "State", "Presence", "WebStreamAnswer"]
+
+priv fn same(a: [u8], b: [u8]) -> bool { a == b }
+
+priv fn is_read_by_hand(bytes: [u8]) -> bool {
     let at = std.json.skip_ws(bytes, 0)
     if at >= bytes.len() || bytes[at] != '{' { return false }
     at = std.json.skip_ws(bytes, at + 1) + 1
@@ -81,11 +90,11 @@ priv fn may_be_request(bytes: [u8]) -> bool {
         if bytes[at] == '\\' { return true }
         at += 1
     }
-    from < at && (bytes[from..at] == b"Request" || bytes[from..at] == b"EpisodeRequest")
+    from < at && READ_BY_HAND.any { name => same(bytes[from..at], name) }
 }
 
 pub fn Message.decode(bytes: [u8]) -> Message fails { std.json.Bad } {
-    if !may_be_request(bytes) { return std.json.decode_bytes<Message>(bytes)? }
+    if !is_read_by_hand(bytes) { return std.json.decode_bytes<Message>(bytes)? }
     let end: u64 = 0
     std.json.skip_value(bytes, mut end)?
     end = std.json.skip_ws(bytes, end)
@@ -94,13 +103,16 @@ pub fn Message.decode(bytes: [u8]) -> Message fails { std.json.Bad } {
     }
     let cursor = std.json.Cursor.new(bytes)
     if !(cursor.kind()? is .Object) { return std.json.decode_bytes<Message>(bytes)? }
-    let control = cursor.get_field("Request")?
-    let episode = cursor.get_field("EpisodeRequest")?
-    if control.is_none() && episode.is_none() { return std.json.decode_bytes<Message>(bytes)? }
+    let known: Option<str> = .None
+    for name in READ_BY_HAND { if cursor.get_field(name)?.is_some() { known = .Some(name.clone()) } }
+    let .Some(name) = known else { return std.json.decode_bytes<Message>(bytes)? }
     let fields: u64 = 0
     while cursor.next_field()? is .Some(_) { fields += 1 }
     if fields != 1 { fail std.json.Bad { at: 0, expected: "one message", found: .Other } }
-    if control is .Some(value) { return .Request(value.decode<Control>()?) }
-    if episode is .Some(value) { return .EpisodeRequest(value.decode<EpisodeControl>()?) }
-    fail std.json.Bad { at: 0, expected: "one message", found: .Other }
+    let value = std.json.Cursor.new(bytes).field(name)?
+    if name == "Request" { return .Request(value.decode<Control>()?) }
+    if name == "EpisodeRequest" { return .EpisodeRequest(value.decode<EpisodeControl>()?) }
+    if name == "State" { return .State(value.decode<Snapshot>()?) }
+    if name == "Presence" { return .Presence(value.decode<Presence>()?) }
+    .WebStreamAnswer(value.decode<WebStreamAnswer>()?)
 }

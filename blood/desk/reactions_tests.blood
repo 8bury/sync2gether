@@ -1,0 +1,41 @@
+namespace desk
+
+priv fn lively(name: str) -> room.Presence { room.Presence { reactions: true, ..described(name) } }
+
+test "a guest's reaction shows once and goes away on its own" {
+    let d = hosting(0)
+    assert !d.view.can_react
+    visit(mut d, 1, "Ana", lively("1.mkv"))
+    d.refresh()
+    assert d.view.can_react
+    d.heard(.Message { who: 1, message: .React(.Love), at: d.now })
+    d.refresh()
+    assert d.view.reactions.len() == 1 && d.view.reactions[0].who == 1 && d.view.reactions[0].face == .Love
+    let first = d.view.reactions[0].serial
+    d.now += 400.0
+    d.heard(.Message { who: 1, message: .React(.Cry), at: d.now })
+    d.refresh()
+    assert d.view.reactions.len() == 1 && d.view.reactions[0].face == .Cry && d.view.reactions[0].serial > first
+    d.now += 6000.0
+    d.refresh()
+    assert d.view.reactions.is_empty()
+}
+
+test "the host's reaction goes only to those who understand it" {
+    let d = hosting(1)
+    visit(mut d, 2, "Bia", lively("2.mkv"))
+    d.refresh()
+    d.lines.clear()
+    d.command(.React(.Sleep))
+    let told: Vec<u64> = []
+    for line in d.lines { if line is .Send { to, message: .Reacted { .. } } { told.push(to) } }
+    assert told == [2u64]
+    assert d.view.reactions.len() == 1 && d.view.reactions[0].who == 0
+}
+
+test "there is nobody to react to outside a room" {
+    let d = with_film()
+    d.command(.React(.Laugh))
+    d.refresh()
+    assert !d.view.can_react && d.view.reactions.is_empty() && d.lines.is_empty()
+}

@@ -9,6 +9,8 @@ import { purgeNamespace, sweepStaleCaches } from "./segment-store.js";
 import { EpisodesController, matchTrackPreference, supportsFolderPicker } from "./episodes.js";
 import { canStart, renderInvite, renderLobby } from "./lobby.js";
 import { company, drawCircles, drawPeople, newsText, others } from "./people.js";
+import { Reactions } from "./reactions.js";
+import { FACES } from "./faces.js";
 import { Sittings, dayLabel, today } from "./sittings.js";
 import {
   ICON_ALERT,
@@ -177,6 +179,7 @@ const hostCtrl = new HostController({
     hostStream.handleRemoteStop(id);
   },
   onPersonNews: showPersonNews,
+  onReacted: showReaction,
   onTick: () => {
     hostStream.pump();
     app.hostLocalMse?.pump();
@@ -705,6 +708,32 @@ function setToast(message) {
   app.toastUntil = now() + TOAST_MS;
 }
 
+const reactions = new Reactions($("reactions"), $("face-tray"), (face) => react(face));
+
+export function showReaction({ who, face }) {
+  reactions.show(who, face);
+}
+
+function react(face) {
+  setTrayOpen(false);
+  if (app.view?.can_react) dispatch((s) => s.react(face, now()));
+}
+
+export function setTrayOpen(open) {
+  app.trayOpen = Boolean(open) && Boolean(app.view?.can_react);
+  $("face-tray").hidden = !app.trayOpen;
+  $("react-btn").setAttribute("aria-expanded", String(app.trayOpen));
+}
+
+function renderReactions(view) {
+  const button = $("react-btn");
+  button.hidden = !view.can_react;
+  if (!view.can_react && app.trayOpen) setTrayOpen(false);
+  const own = $("presence-people").querySelector(`[data-id="${view.me}"]`);
+  if (own && !button.hidden) button.style.left = `${$("presence-btn").offsetLeft + own.offsetLeft}px`;
+  reactions.update(view);
+}
+
 function showPersonNews(news) {
   const text = newsText(news);
   if (text) setToast(text);
@@ -835,6 +864,8 @@ function pump() {
       }
     } else if (command.kind === "person_news") {
       showPersonNews(command);
+    } else if (command.kind === "reacted") {
+      showReaction(command);
     } else if (command.kind === "subtitle_cleared") {
       subtitles.clearHost();
     } else if (command.kind === "subtitle_failed") {
@@ -1349,6 +1380,9 @@ function setPlayerMode(active) {
     cancelVideoClick();
     clearOverlays();
     document.body.classList.remove("controls-hidden");
+    setTrayOpen(false);
+    $("react-btn").hidden = true;
+    reactions.clear();
     app.popoverOpen = false;
     $("room-popover").hidden = true;
     $("presence-btn").setAttribute("aria-expanded", "false");
@@ -1470,6 +1504,7 @@ function hiddenHint() {
 function updateControlsVisibility(view) {
   if (!document.body.classList.contains("in-player")) return;
   const keep = app.popoverOpen
+    || app.trayOpen
     || app.subtitleMenuOpen
     || app.dragging
     || !view.playing
@@ -1660,6 +1695,7 @@ function renderCentre(view, { isHost, film, over }) {
 function renderPlayer(view, shown) {
   const localPaused = localVideoPaused(view);
   drawCircles($("presence-people"), view);
+  renderReactions(view);
   renderPanel(view, shown);
   renderCentre(view, shown);
   renderBanner(view);
@@ -1965,8 +2001,9 @@ export function bindEvents() {
     }
   });
   $("video").addEventListener("click", (event) => {
-    if (app.popoverOpen || app.subtitleMenuOpen) {
+    if (app.popoverOpen || app.subtitleMenuOpen || app.trayOpen) {
       cancelVideoClick();
+      setTrayOpen(false);
       app.popoverOpen = false;
       $("room-popover").hidden = true;
       $("presence-btn").setAttribute("aria-expanded", "false");
@@ -2108,8 +2145,15 @@ export function bindEvents() {
     syncVolumeIcon();
   });
 
+  $("react-btn").addEventListener("click", () => {
+    noteActivity();
+    if (app.subtitleMenuOpen) setSubtitleMenuOpen(false);
+    if (app.popoverOpen) setPopoverOpen(false);
+    setTrayOpen(!app.trayOpen);
+  });
   $("presence-btn").addEventListener("click", () => {
     noteActivity();
+    setTrayOpen(false);
     if (app.subtitleMenuOpen) setSubtitleMenuOpen(false);
     app.popoverOpen = !app.popoverOpen;
     $("room-popover").hidden = !app.popoverOpen;
@@ -2117,6 +2161,7 @@ export function bindEvents() {
   });
   $("subtitles-btn").addEventListener("click", () => {
     noteActivity();
+    setTrayOpen(false);
     setSubtitleMenuOpen(!app.subtitleMenuOpen);
   });
   $("subtitle-close").addEventListener("click", () => {
@@ -2218,6 +2263,9 @@ export function bindEvents() {
       if (event.repeat) return;
       noteActivity();
       toggleMute();
+    } else if (/^[1-6]$/.test(event.key)) {
+      if (isTextLike || event.repeat) return;
+      react(FACES[Number(event.key) - 1][0]);
     } else if (event.shiftKey && (event.key === "N" || event.key === "n")) {
       if (isTextLike) return;
       const next = app.view?.episodes?.next;
@@ -2236,7 +2284,8 @@ export function bindEvents() {
         noteActivity();
         goEpisode(prev);
       }
-    } else if (event.key === "Escape" && (app.popoverOpen || app.subtitleMenuOpen)) {
+    } else if (event.key === "Escape" && (app.popoverOpen || app.subtitleMenuOpen || app.trayOpen)) {
+      setTrayOpen(false);
       app.popoverOpen = false;
       $("room-popover").hidden = true;
       $("presence-btn").setAttribute("aria-expanded", "false");

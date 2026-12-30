@@ -38,6 +38,8 @@ pub const EN: Strings = Strings {
         seek: "back / forward 10 s",
         fullscreen: "full screen",
         mute: "mute",
+        react_keys: "1 to 6",
+        react: "react",
         previous_episode: "previous episode",
         next_episode: "next episode",
         exit: "exit full screen",
@@ -101,6 +103,11 @@ pub const EN: Strings = Strings {
         many_returned: "{} are back",
         one_stranded: "{} is without the movie",
         many_stranded: "{} are without the movie",
+    },
+    reactions: Reactions {
+        react: "React · 1 to 6",
+        everyone: "Everyone",
+        faces: ["Laugh", "Cry", "Scare", "Love", "Doubt", "Sleep"],
     },
     lobby: Lobby {
         choose: "Choose the movie",
@@ -296,6 +303,8 @@ pub const EN: Strings = Strings {
         episodes: "Episodes",
         episode_countdown: "Next episode",
         episode_missing: "Missing episode",
+        reacting: "Reacting",
+        reacting_together: "Everyone reacting the same",
     },
     demo: Demo {
         badge: "OFFLINE DEMO",

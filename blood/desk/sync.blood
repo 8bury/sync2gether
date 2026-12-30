@@ -59,6 +59,7 @@ pub fn Desk.flush_host(mut d: Desk) {
             .StreamStop { who, id, ended } => d.guest_stopped(who, id, ended),
             .SubtitleRequest { who, track } => d.wants_embedded(who, track),
             .LoadEpisode { id } => load = .Some(id),
+            .Reacted { who, face } => d.show_reaction(who, face),
         }
     }
     if load is .Some(id) { d.load_episode(id) }
@@ -136,6 +137,7 @@ pub fn Desk.flush_guest(mut d: Desk) {
             .SubtitleChunk(chunk) => d.receive_caption(move chunk),
             .SubtitleClear => d.clear_caption(),
             .SubtitleFailed { .. } => {},
+            .Reacted { who, face } => d.show_reaction(who, face),
         }
     }
 }

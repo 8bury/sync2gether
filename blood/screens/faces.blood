@@ -1,0 +1,138 @@
+namespace screens
+
+priv const HALF_TURN: f32 = 3.1415927
+priv const CURVE_STEPS: u64 = 10
+
+@derive(Copy)
+priv struct Brush {
+    x: f32
+    y: f32
+    scale: f32
+}
+
+@derive(Copy)
+priv struct Spotlight {
+    ink: ui.Color
+    red: ui.Color
+    blue: ui.Color
+    white: ui.Color
+}
+
+priv fn Spotlight.new() -> Spotlight {
+    Spotlight {
+        ink: ui.Color.srgb(22, 22, 22, 1.0),
+        red: ui.Color.srgb(229, 72, 77, 1.0),
+        blue: ui.Color.srgb(63, 143, 224, 1.0),
+        white: ui.Color.srgb(255, 255, 255, 1.0),
+    }
+}
+
+priv fn Brush.at(b: Brush, x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt.new(b.x + (x - 50.0) * b.scale, b.y + (y - 50.0) * b.scale) }
+
+priv fn Brush.line(b: Brush, mut c: ui.canvas.Ctx, from: (f32, f32), to: (f32, f32), width: f32, ink: ui.Color) {
+    let (ax, ay) = from
+    let (bx, by) = to
+    c.line(b.at(ax, ay), b.at(bx, by), ui.canvas.StrokeStyle { width: width * b.scale, ink, caps: ui.CAP_ROUND })
+}
+
+priv fn Brush.curve(b: Brush, mut c: ui.canvas.Ctx, from: (f32, f32), bend: (f32, f32), to: (f32, f32), width: f32, ink: ui.Color) {
+    let (ax, ay) = from
+    let (bx, by) = bend
+    let (cx, cy) = to
+    let last = from
+    for i in 1..CURVE_STEPS + 1 {
+        let t: f32 = i.to_f32() / CURVE_STEPS.to_f32()
+        let u: f32 = 1.0 - t
+        let next = (u * u * ax + 2.0 * u * t * bx + t * t * cx, u * u * ay + 2.0 * u * t * by + t * t * cy)
+        b.line(mut c, last, next, width, ink)
+        last = next
+    }
+}
+
+priv fn Brush.oval(b: Brush, mut c: ui.canvas.Ctx, x: f32, y: f32, rx: f32, ry: f32, ink: ui.Color) {
+    let long: f32 = std.num.max<f32>(ry - rx, 0.05)
+    b.line(mut c, (x, y - long), (x, y + long), rx * 2.0, ink)
+}
+
+priv fn Brush.heart(b: Brush, mut c: ui.canvas.Ctx, x: f32, y: f32, size: f32, ink: ui.Color) {
+    for side in [-1.0f32, 1.0f32] { b.line(mut c, (x + side * 5.4 * size, y - 3.2 * size), (x, y + 3.4 * size), 10.8 * size, ink) }
+}
+
+priv fn Brush.tear(b: Brush, mut c: ui.canvas.Ctx, x: f32, phase: f32, ink: ui.Color) {
+    let size: f32 = if phase < 0.15 { phase / 0.15 } else { 1.0 - phase * 0.35 }
+    if size <= 0.02 { return }
+    let y: f32 = 55.0 + phase * 22.0
+    for i in 0..8u64 {
+        let down: f32 = i.to_f32() / 7.0
+        let at: f32 = y + (-7.0 + down * 11.0) * size
+        b.line(mut c, (x, at), (x, at + 0.4 * size), (2.0 + 9.5 * down * std.f32.sqrt(down)) * size, ink)
+    }
+}
+
+priv fn laugh(b: Brush, mut c: ui.canvas.Ctx, s: Spotlight, phase: f32) {
+    let shake: f32 = std.f32.sin(phase * TAU) * 1.5
+    b.curve(mut c, (22.0, 44.0 + shake), (32.0, 30.0 + shake), (42.0, 44.0 + shake), 6.0, s.ink)
+    b.curve(mut c, (58.0, 44.0 + shake), (68.0, 30.0 + shake), (78.0, 44.0 + shake), 6.0, s.ink)
+    c.arc(b.at(50.0, 57.0 + shake), 12.5 * b.scale, 0.0, HALF_TURN, ui.canvas.StrokeStyle { width: 25.0 * b.scale, ink: s.ink })
+    b.line(mut c, (44.0, 75.0 + shake), (56.0, 75.0 + shake), 8.5, s.red)
+}
+
+priv fn cry(b: Brush, mut c: ui.canvas.Ctx, s: Spotlight, phase: f32) {
+    b.curve(mut c, (22.0, 42.0), (32.0, 50.0), (42.0, 42.0), 6.0, s.ink)
+    b.curve(mut c, (58.0, 42.0), (68.0, 50.0), (78.0, 42.0), 6.0, s.ink)
+    b.line(mut c, (24.0, 30.0), (36.0, 25.0), 5.0, s.ink)
+    b.line(mut c, (76.0, 30.0), (64.0, 25.0), 5.0, s.ink)
+    b.curve(mut c, (36.0, 76.0), (50.0, 60.0), (64.0, 76.0), 6.0, s.ink)
+    b.tear(mut c, 29.0, phase, s.blue)
+    b.tear(mut c, 71.0, if phase < 0.5 { phase + 0.5 } else { phase - 0.5 }, s.blue)
+}
+
+priv fn scare(b: Brush, mut c: ui.canvas.Ctx, s: Spotlight, phase: f32) {
+    let shake: f32 = std.f32.sin(phase * TAU * 4.0) * 0.8
+    for x in [32.0f32, 68.0f32] {
+        b.oval(mut c, x, 40.0, 12.0, 14.0, s.white)
+        b.oval(mut c, x + shake, 40.0, 4.6, 5.6, s.ink)
+    }
+    b.curve(mut c, (22.0, 20.0), (30.0, 13.0), (38.0, 17.0), 5.0, s.ink)
+    b.curve(mut c, (78.0, 20.0), (70.0, 13.0), (62.0, 17.0), 5.0, s.ink)
+    b.oval(mut c, 50.0, 73.0, 10.0, 14.0 + shake, s.ink)
+}
+
+priv fn love(b: Brush, mut c: ui.canvas.Ctx, s: Spotlight, phase: f32) {
+    let beat: f32 = 1.22 + std.num.max<f32>(std.f32.sin(phase * TAU * 2.0), 0.0) * 0.22
+    b.heart(mut c, 31.0, 42.0, beat, s.red)
+    b.heart(mut c, 69.0, 42.0, beat, s.red)
+    b.curve(mut c, (30.0, 64.0), (50.0, 84.0), (70.0, 64.0), 6.0, s.ink)
+}
+
+priv fn doubt(b: Brush, mut c: ui.canvas.Ctx, s: Spotlight, phase: f32) {
+    let lift: f32 = std.f32.sin(phase * TAU) * 3.0
+    b.oval(mut c, 32.0, 46.0, 5.5, 5.5, s.ink)
+    b.oval(mut c, 68.0, 46.0, 5.5, 5.5, s.ink)
+    b.line(mut c, (22.0, 36.0), (42.0, 36.0), 6.0, s.ink)
+    b.curve(mut c, (58.0, 27.0 - lift), (68.0, 19.0 - lift), (78.0, 27.0 - lift), 6.0, s.ink)
+    b.line(mut c, (36.0, 74.0), (64.0, 67.0), 6.0, s.ink)
+}
+
+priv fn sleep(b: Brush, mut c: ui.canvas.Ctx, s: Spotlight, phase: f32) {
+    let breath: f32 = 6.0 + std.f32.sin(phase * TAU) * 2.0
+    b.curve(mut c, (21.0, 48.0), (31.0, 55.0), (41.0, 48.0), 6.0, s.ink)
+    b.curve(mut c, (59.0, 48.0), (69.0, 55.0), (79.0, 48.0), 6.0, s.ink)
+    b.oval(mut c, 50.0, 72.0, breath, breath, s.ink)
+    b.line(mut c, (69.0, 14.0), (81.0, 14.0), 5.0, s.ink)
+    b.line(mut c, (81.0, 14.0), (69.0, 28.0), 5.0, s.ink)
+    b.line(mut c, (69.0, 28.0), (81.0, 28.0), 5.0, s.ink)
+}
+
+pub fn draw_face(mut c: ui.canvas.Ctx, face: room.Face, middle: f32, size: f32, phase: f32) {
+    let b = Brush { x: middle, y: middle, scale: size / 100.0 }
+    let s = Spotlight.new()
+    match face {
+        .Laugh => laugh(b, mut c, s, phase),
+        .Cry => cry(b, mut c, s, phase),
+        .Scare => scare(b, mut c, s, phase),
+        .Love => love(b, mut c, s, phase),
+        .Doubt => doubt(b, mut c, s, phase),
+        .Sleep => sleep(b, mut c, s, phase),
+    }
+}

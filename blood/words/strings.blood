@@ -6,6 +6,7 @@ pub struct Strings {
     pub home: Home
     pub dates: Dates
     pub people: People
+    pub reactions: Reactions
     pub lobby: Lobby
     pub ending: Ending
     pub browse: Browse
@@ -58,6 +59,8 @@ pub struct Settings {
     pub seek: str
     pub fullscreen: str
     pub mute: str
+    pub react_keys: str
+    pub react: str
     pub previous_episode: str
     pub next_episode: str
     pub exit: str
@@ -96,6 +99,12 @@ pub struct Dates {
     pub months: [str; 12]
     pub month_day: str
     pub month_first: bool
+}
+
+pub struct Reactions {
+    pub react: str
+    pub everyone: str
+    pub faces: [str; 6]
 }
 
 pub struct People {
@@ -327,6 +336,8 @@ pub struct States {
     pub episodes: str
     pub episode_countdown: str
     pub episode_missing: str
+    pub reacting: str
+    pub reacting_together: str
 }
 
 pub struct Demo {

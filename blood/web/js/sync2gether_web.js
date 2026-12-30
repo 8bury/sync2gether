@@ -218,6 +218,7 @@ export class WebGuest extends Room {
   resume_with(key) { this.ask("resume_with", {}, key); }
   go_episode(id, now) { return this.flag("go_episode", { id: whole(id), now }); }
   cancel_countdown(now) { return this.flag("cancel_countdown", { now }); }
+  react(face, now) { return this.flag("react", { face, now }); }
   set_local_files(files) { this.ask("set_local_files", {}, encoder.encode(files)); }
   local_file_hashed(local, hash) { this.ask("local_file_hashed", { local: whole(local), hash: text(hash) }); }
   current_awaits_hash() { return this.flag("current_awaits_hash"); }
@@ -272,6 +273,7 @@ export class WebHost extends Room {
   stream_over(id, now) { this.ask("stream_over", { id: whole(id), now }); }
   stop_stream(id, now) { this.ask("stop_stream", { id: whole(id), now }); }
   end_stream(now) { this.ask("end_stream", { now }); }
+  react(face, now) { return this.flag("react", { face, now }); }
   set_name(name, now) { this.ask("set_name", { name: String(name), now }); }
 }
 

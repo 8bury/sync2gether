@@ -30,6 +30,7 @@ priv enum GuestCall {
     RequestSubtitle { track: u8, now: f64 }
     GoEpisode { id: u64, now: f64 }
     CancelCountdown { now: f64 }
+    React { face: room.Face, now: f64 }
     SetLocalFiles
     LocalFileHashed { local: u64, hash: Option<str> }
     CurrentAwaitsHash
@@ -76,6 +77,7 @@ priv enum HostCall {
     StreamOver { id: u64, now: f64 }
     StopStream { id: u64, now: f64 }
     EndStream { now: f64 }
+    React { face: room.Face, now: f64 }
     SetName { name: str, now: f64 }
 }
 
@@ -166,6 +168,7 @@ priv fn on_guest(mut g: page.Guest, move call: GuestCall, data: [u8]) -> Reply n
         .RequestSubtitle { track, now } => g.request_subtitle(track, now),
         .GoEpisode { id, now } => return .Flag(g.go_episode(id, now)),
         .CancelCountdown { now } => return .Flag(g.cancel_countdown(now)),
+        .React { face, now } => return .Flag(g.react(face, now)),
         .SetLocalFiles => {
             if (try std.json.decode_bytes<Vec<page.FileEntry>>(data)) is .Ok(files) { g.set_local_files(files) }
         },
@@ -229,6 +232,7 @@ priv fn on_host(mut h: page.Host, move call: HostCall, data: [u8]) -> Reply need
         .StopStream { id, now } => h.stop_stream(id, now),
         .EndStream { now } => h.end_stream(now),
         .SetName { name, now } => h.set_name(name, now),
+        .React { face, now } => return .Flag(h.react(face, now)),
     }
     .Nothing
 }

@@ -20,6 +20,7 @@ priv fn shell(a: App, mut v: ui.View<Msg>) {
         if a.menu == Menu.Settings { settings_menu(a, mut v, wide, c) }
         if a.menu == Menu.Scenarios { scenario_menu(a, mut v, c) }
         if a.menu == Menu.Tracks { track_menu(a, mut v) }
+        if a.menu == Menu.Faces && a.watching() { face_menu(a, mut v) }
         if a.menu == Menu.Volume { volume_menu(a, mut v) }
         if a.watching() && a.room_panel && wide < 720.0 { floating_panel(a, mut v, wide, high, c) }
         if a.confirm { confirm_leave(a, mut v, wide, c) }

@@ -264,6 +264,7 @@ pub fn Desk.command(mut d: Desk, command: Command) {
             d.chose_subtitle(id)
             d.player.push(PlayerOrder.SubtitleTrack(id))
         },
+        .React(face) => d.react(face),
         .SetLanguage(language) => {
             d.view.language = language
             d.keep_preferences()

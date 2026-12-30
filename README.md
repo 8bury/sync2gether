@@ -116,7 +116,7 @@ O tema claro fica em **Configurações**, no ícone de engrenagem.
   filme não chega e a pessoa precisa ter o próprio arquivo.
 
 Veja o [guia de uso](docs/uso.md) para fila de episódios, rede local,
-controles e atalhos (`Espaço`, `← / →`, `Shift+P` / `Shift+N`, `F`, `Esc`, `M`). Chamadas de voz podem acontecer em um aplicativo separado.
+reações, controles e atalhos (`1` a `6`, `Espaço`, `← / →`, `Shift+P` / `Shift+N`, `F`, `Esc`, `M`). Chamadas de voz podem acontecer em um aplicativo separado.
 
 ## Desenvolvimento
 

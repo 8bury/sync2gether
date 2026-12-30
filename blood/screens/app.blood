@@ -7,7 +7,7 @@ pub enum Place { Home, Join, Browse, Lobby, Watching }
 pub enum Body { Home, Join, Browse, Connecting, Lobby }
 
 @derive(Copy, Eq)
-pub enum Menu { Nothing, Settings, Tracks, Volume, Scenarios }
+pub enum Menu { Nothing, Settings, Tracks, Volume, Scenarios, Faces }
 
 @derive(Copy, Eq)
 priv enum Touch { Waiting, Paused, Played, AfterFocus }
@@ -63,6 +63,7 @@ pub enum Msg {
     VolumeHold(f64)
     VolumeDrop
     Mute
+    React(room.Face)
     Fullscreen
     Escape
     Stir(bool)
@@ -83,6 +84,7 @@ pub struct App {
     pub scenario: Option<Scenario>
     pub controls: bool
     pub refocused: bool
+    pub faces: Faces
     priv web_url: Option<str>
     priv link: Option<str>
     priv invited: bool
@@ -136,6 +138,7 @@ pub fn App.new(language: words.Language) -> App {
         scenario: .None,
         controls: true,
         refocused: false,
+        faces: Faces.new(),
         web_url: .None,
         link: .None,
         invited: false,
@@ -304,7 +307,7 @@ pub fn App.must_show_controls(a: App) -> bool {
     a.room_panel || centre(v) != Centre.Nothing || v.player.status.paused || v.player.status.blocked || v.preparing || v.scheduled || a.seek.is_some() || a.held_volume || a.menu != Menu.Nothing
 }
 
-priv fn App.do(mut a: App, move order: desk.Command) { if a.scenario.is_none() { a.orders.push(order) } }
+fn App.do(mut a: App, move order: desk.Command) { if a.scenario.is_none() { a.orders.push(order) } }
 
 priv fn App.request_leave(mut a: App) {
     if a.view.role != desk.Role.Local && a.view.in_room() && !others(a.view).is_empty() {
@@ -583,6 +586,7 @@ impl ui.App<Msg> for App {
                 }
                 a.do(order.clone())
             },
+            .React(face) => a.react(face),
             .Panel => a.room_panel = !a.room_panel,
             .Details => a.details = !a.details,
             .Escape => a.escape(),

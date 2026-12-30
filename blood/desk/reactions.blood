@@ -1,0 +1,35 @@
+namespace desk
+
+priv const REACTION_MS: f64 = 5000.0
+
+pub fn Desk.react(mut d: Desk, face: room.Face) {
+    match d.view.role {
+        .Host => {
+            d.feed_host()
+            let _ = d.host.react(face, d.now)
+            d.flush_host()
+        },
+        .Guest => {
+            d.feed_guest()
+            let _ = d.guest.react(face, d.now)
+            d.flush_guest()
+        },
+        .Local => {},
+    }
+}
+
+fn Desk.show_reaction(mut d: Desk, who: u64, face: room.Face) {
+    d.serial += 1
+    d.view.reactions.retain { each => each.who != who }
+    d.view.reactions.push(Reaction { serial: d.serial, who, face, at: d.now })
+}
+
+fn Desk.keep_reactions(mut d: Desk) {
+    d.view.can_react = match d.view.role {
+        .Host => d.host.can_react(),
+        .Guest => d.guest.can_react(),
+        .Local => false,
+    }
+    d.view.reactions.retain { each => d.now - each.at < REACTION_MS }
+    if d.view.role is .Local { d.view.reactions.clear() }
+}

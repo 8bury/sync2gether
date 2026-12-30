@@ -8,6 +8,8 @@ priv fn meet(mut known: Vec<room.Person>, snapshot: Option<room.Snapshot>, mut o
     for person in crowd.people { known.push(person.clone()) }
 }
 
+priv fn able(can: bool) -> Option<bool> { if can { .Some(true) } else { .None } }
+
 priv struct Company {
     people: Vec<room.Person> = []
     me: u64 = 0

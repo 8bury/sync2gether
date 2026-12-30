@@ -183,6 +183,9 @@ No player do navegador:
   episódio e `Shift+P` para o anterior) são ignorados quando um
   campo de texto ou controle deslizante (volume, barra de progresso) está em
   foco, e buscas por repetição de tecla são limitadas para não inundar a sala.
+- As teclas de `1` a `6`, ou um toque no próprio círculo, enviam uma reação, com as
+  mesmas regras do [app](uso.md). Com a preferência do sistema por menos movimento, as
+  caras aparecem sem animação.
 - Em telas sensíveis ao toque, tocar sobre o vídeo mostra ou esconde os
   controles sem pausar a sala. No computador, um clique simples alterna
   reprodução após o intervalo de duplo clique, e dois cliques abrem ou saem da
@@ -286,7 +289,8 @@ Os cenários de `web/preview/` são:
   `host-refused`;
 - quem entrou: `guest-choosing`, `guest-ready`, `guest-own`, `guest-different` e `episodes`;
 - filme: `player`, `panel`, `host-panel`, `paused`, `awaited`, `loading`, `reconnecting`,
-  `ended`, `guest-ended`, `countdown`, `audio-menu`, `subtitles` e `subtitles-menu`.
+  `ended`, `guest-ended`, `countdown`, `faces`, `reacting`,
+  `reacting-together`, `audio-menu`, `subtitles` e `subtitles-menu`.
 
 `&theme=light` e `&theme=dark` são opcionais. O build padrão
 (`bash scripts/build-web.sh`) e o `web/Dockerfile` nunca incluem `web/preview/` e ignoram
